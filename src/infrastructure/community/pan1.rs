@@ -37,7 +37,7 @@ impl CommunityCatalog for Pan1CommunityCatalog {
         let mut page = parse_thread_html(&html, tid, self.client.base_url());
         if !page.logged_in {
             return Err(AppError::Unauthorized(
-                "pan1.me 未登录，请在 config.yaml 填写 pan1.cookie".into(),
+                "123panfx.com 未登录，请在 config.yaml 填写 pan1.cookie".into(),
             ));
         }
 
