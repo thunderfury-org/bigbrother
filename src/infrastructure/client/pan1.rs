@@ -136,7 +136,7 @@ mod tests {
 
     #[tokio::test]
     async fn reply_without_cookie_is_unauthorized() {
-        let client = Client::new("https://pan1.me", "", "");
+        let client = Client::new("https://123panfx.com", "", "");
         let err = client.reply(1).await.unwrap_err();
         assert!(matches!(err, RequestError::Unauthorized));
     }

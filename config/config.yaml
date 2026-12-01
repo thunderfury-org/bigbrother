@@ -8,8 +8,8 @@ pan123:
   auth_server_base_url: "https://api.oplist.org"
 
 pan1:
-  # 123分享社区（pan1.me）登录 Cookie，用于搜索帖子并在导入时解锁隐藏分享链接
-  base_url: "https://pan1.me"
+  # 123分享社区（123panfx.com）登录 Cookie，用于搜索帖子并在导入时解锁隐藏分享链接
+  base_url: "https://123panfx.com"
   cookie: ""
   reply_message: "感谢分享,太棒了！"
 

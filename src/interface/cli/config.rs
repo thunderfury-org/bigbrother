@@ -104,7 +104,7 @@ pub struct Pan1Config {
 impl Default for Pan1Config {
     fn default() -> Self {
         Self {
-            base_url: "https://pan1.me".to_string(),
+            base_url: "https://123panfx.com".to_string(),
             cookie: String::new(),
             reply_message: "感谢分享,太棒了！".to_string(),
         }
@@ -570,7 +570,7 @@ pan115:
 
         let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
         let pan1 = config.get_pan1_config();
-        assert_eq!(pan1.base_url, "https://pan1.me");
+        assert_eq!(pan1.base_url, "https://123panfx.com");
         assert!(pan1.cookie.is_empty());
         assert_eq!(pan1.reply_message, "感谢分享,太棒了！");
     }

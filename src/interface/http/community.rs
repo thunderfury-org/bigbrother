@@ -198,7 +198,7 @@ mod tests {
             posted_at: "2026-01-06 10:13".into(),
             comments: 104,
             likes: 1,
-            url: "https://pan1.me/?thread-50570.htm".into(),
+            url: "https://123panfx.com/?thread-50570.htm".into(),
         }
     }
 

@@ -329,14 +329,14 @@ mod tests {
         assert_eq!(xn_urlencode("黑镜"), "_E9_BB_91_E9_95_9C");
         assert_eq!(xn_urlencode("a_b"), "a_5fb");
         assert_eq!(
-            search_url("https://pan1.me", "黑镜"),
-            "https://pan1.me/?search-_E9_BB_91_E9_95_9C-1.htm"
+            search_url("https://123panfx.com", "黑镜"),
+            "https://123panfx.com/?search-_E9_BB_91_E9_95_9C-1.htm"
         );
     }
 
     #[test]
     fn parses_search_thread_cards() {
-        let threads = parse_search_html(SEARCH_HTML, "https://pan1.me");
+        let threads = parse_search_html(SEARCH_HTML, "https://123panfx.com");
         assert_eq!(threads.len(), 1);
         let thread = &threads[0];
         assert_eq!(thread.tid, 50570);
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(thread.posted_at, "2026-01-06 10:13");
         assert_eq!(thread.comments, 104);
         assert_eq!(thread.likes, 1);
-        assert_eq!(thread.url, "https://pan1.me/?thread-50570.htm");
+        assert_eq!(thread.url, "https://123panfx.com/?thread-50570.htm");
     }
 
     #[test]
@@ -360,7 +360,7 @@ var uid = 25729;
 </div>
 <ul class="list-unstyled  postlist"></ul>
 "#;
-        let page = parse_thread_html(html, 50570, "https://pan1.me");
+        let page = parse_thread_html(html, 50570, "https://123panfx.com");
         assert!(page.logged_in);
         assert!(page.hidden);
         assert!(page.share_urls.is_empty());
@@ -377,7 +377,7 @@ var uid = 25729;
   <p>提取码：pass</p>
 </div>
 "#;
-        let page = parse_thread_html(html, 1, "https://pan1.me");
+        let page = parse_thread_html(html, 1, "https://123panfx.com");
         assert!(page.logged_in);
         assert!(!page.hidden);
         assert_eq!(
@@ -389,7 +389,7 @@ var uid = 25729;
     #[test]
     fn treats_uid_zero_as_logged_out() {
         let html = "var uid = 0;\n<div class=\"message\">hello</div>";
-        let page = parse_thread_html(html, 1, "https://pan1.me");
+        let page = parse_thread_html(html, 1, "https://123panfx.com");
         assert!(!page.logged_in);
     }
 }
