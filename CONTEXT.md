@@ -65,6 +65,22 @@ A user-registered TMDB target (a movie or a whole TV series) that acts as the so
   - direct messages bypass both layers and are imported regardless of subscriptions (treated as explicit operator intent).
 _Avoid_: follow, watch, auto-tracking (these imply active fetching, which this system does not do); keyword (which this concept replaces).
 
+**Library Drive**:
+The cloud drive where BigBrother writes imported media, manages the library directory tree, and resolves playback download URLs (currently Pan123), as distinct from share-only sources (such as Pan115).
+_Avoid_: target pan, storage backend
+
+**Drive Credential**:
+Operator-supplied long-lived identity input used to obtain authorization for the **Library Drive**.
+_Avoid_: token, auth cache, login state
+
+**Drive Authorization**:
+A short-lived, refreshable access grant obtained from a **Drive Credential** that can expire, be reissued, or be cleared independently; configuring a **Drive Credential** does not mean a valid **Drive Authorization** exists.
+_Avoid_: credential, login config, cache
+
+**Community Source**:
+An external forum or thread catalog (such as the 123 sharing community) accessed with an operator session cookie to unlock hidden share links; it is neither a cloud drive nor a **Supported Share Link** provider.
+_Avoid_: pan1 drive, cloud drive
+
 ## Relationships
 
 - A Telegram message may contain zero or more **Media Sources**
@@ -83,6 +99,11 @@ _Avoid_: follow, watch, auto-tracking (these imply active fetching, which this s
 - A **Source Tag** may appear inside a raw media filename but is not part of any parsed title candidate
 - A channel-post **Media Source** is imported only if both its description text matches some **Subscription** title AND its resolved `tmdb_id` is covered by a **Subscription**
 - A direct-message **Media Source** is imported regardless of **Subscriptions**
+- BigBrother has one **Library Drive** used for media import, directory management, and playback URL resolution
+- A **Drive Credential** is used to establish or renew a **Drive Authorization** for the **Library Drive**
+- A **Drive Authorization** may be valid, expired, or absent independently of whether a **Drive Credential** is configured
+- Changing the identity of a **Drive Credential** invalidates any previously obtained **Drive Authorization**
+- A **Community Source** may yield one or more **Supported Share Links** after unlocking a thread, but is not itself a **Library Drive** or share-link provider
 
 ## Example dialogue
 
@@ -92,6 +113,12 @@ _Avoid_: follow, watch, auto-tracking (these imply active fetching, which this s
 > **Dev:** "Quark reports a file with MD5, and another source later reports what seems to be the same file with SHA1. Should BigBrother merge them?"
 > **Domain expert:** "No. Those are two **File Fingerprints** in the **File Index**. BigBrother may show both, because the index records observations, not a canonical logical file."
 
+> **Dev:** "The operator just saved their Pan123 username and password. Does that mean the **Library Drive** is authorized?"
+> **Domain expert:** "Not yet. They only saved a **Drive Credential**. A valid **Drive Authorization** still has to be obtained from it, and clearing that **Drive Authorization** later does not delete the saved **Drive Credential**."
+
+> **Dev:** "Should we group the 123 sharing forum cookie under drive authentication alongside Pan123?"
+> **Domain expert:** "No. Pan123 is our **Library Drive**. The 123 sharing forum is a **Community Source** whose session cookie unlocks threads to reveal **Supported Share Links**."
+
 ## Flagged ambiguities
 
 - "无效链接" was ambiguous between **Unsupported Link** and **Import Failure** — resolved: unsupported provider URLs are ignored during source extraction, while failures on supported sources remain visible to the user.
@@ -99,3 +126,6 @@ _Avoid_: follow, watch, auto-tracking (these imply active fetching, which this s
 - "`etag`" was ambiguous with HTTP terminology — resolved: the domain concept is **File Hash**, a single algorithm-tagged file fingerprint value.
 - "导入 JSON" was ambiguous between ingesting a prebuilt index dump and replaying historical Telegram exports — resolved: this flow consumes a **Source Record** and tracks work per **Media Source Observation**.
 - "`DSNP` 这类词" was ambiguous between title text and source metadata — resolved: treat it as a **Source Tag**, not as a title candidate or release group.
+- "网盘认证" was ambiguous between configured account input and active access state — resolved: separate **Drive Credential** (long-lived operator input) from **Drive Authorization** (short-lived, refreshable, clearable access grant).
+- "`pan1` 社区" was ambiguous with cloud drive providers — resolved: treat it as a **Community Source** that unlocks threads to reveal **Supported Share Links**, not a cloud drive.
+- Supported share-link providers after removing `pan189` — resolved: **Supported Share Links** cover Pan123 and Pan115; Pan189 is no longer supported (see `docs/adr/0005-remove-pan189-support.md`).
