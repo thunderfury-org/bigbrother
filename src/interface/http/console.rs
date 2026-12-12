@@ -1605,7 +1605,16 @@ mod tests {
         .unwrap();
         let id = inserted.last_insert_id;
 
-        let router = router_with(SeaOrmImportRecordRepository::new(db)).await;
+        let repo = SeaOrmImportRecordRepository::new(db);
+        repo.create(&ImportRecordCreate {
+            source_kind: ImportSourceKind::Pan123,
+            source: "https://www.123684.com/s/other123".to_owned(),
+            created_at: Utc.timestamp_opt(1_700_000_100, 0).unwrap(),
+        })
+        .await
+        .unwrap();
+
+        let router = router_with(repo).await;
 
         let list_response = router
             .clone()
@@ -1615,11 +1624,24 @@ mod tests {
         assert_eq!(list_response.status(), StatusCode::OK);
         let list_body = json_body(list_response).await;
         let items = list_body["items"].as_array().unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0]["id"], id);
-        assert_eq!(items[0]["source_kind"], "other");
-        assert_eq!(items[0]["source"], "https://cloud.189.cn/t/legacy189");
-        assert_eq!(items[0]["title"], "TestMovie");
+        assert_eq!(items.len(), 2);
+        let legacy_item = items.iter().find(|item| item["id"] == id).unwrap();
+        assert_eq!(legacy_item["source_kind"], "other");
+        assert_eq!(legacy_item["source"], "https://cloud.189.cn/t/legacy189");
+        assert_eq!(legacy_item["title"], "TestMovie");
+
+        let other_filtered = router
+            .clone()
+            .oneshot(request("/api/imports?source_kind=other"))
+            .await
+            .unwrap();
+        assert_eq!(other_filtered.status(), StatusCode::OK);
+        let other_body = json_body(other_filtered).await;
+        let other_items = other_body["items"].as_array().unwrap();
+        assert_eq!(other_items.len(), 1);
+        assert_eq!(other_items[0]["id"], id);
+        assert_eq!(other_items[0]["source_kind"], "other");
+        assert_eq!(other_items[0]["source"], "https://cloud.189.cn/t/legacy189");
 
         let detail_response = router
             .oneshot(request(&format!("/api/imports/{id}")))

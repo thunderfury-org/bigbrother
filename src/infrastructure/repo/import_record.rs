@@ -367,5 +367,46 @@ mod tests {
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].source_kind, ImportSourceKind::Other);
         assert_eq!(page.items[0].source, "https://cloud.189.cn/t/legacy189");
+
+        repo.create(&ImportRecordCreate {
+            source_kind: ImportSourceKind::Other,
+            source: "123FSLinkV2$other".into(),
+            created_at: Utc.timestamp_opt(1_700_000_100, 0).unwrap(),
+        })
+        .await
+        .unwrap();
+        repo.create(&ImportRecordCreate {
+            source_kind: ImportSourceKind::Pan123,
+            source: "https://www.123684.com/s/abc".into(),
+            created_at: Utc.timestamp_opt(1_700_000_200, 0).unwrap(),
+        })
+        .await
+        .unwrap();
+
+        let other_page = repo
+            .list(
+                &ImportRecordFilter {
+                    source_kind: Some(ImportSourceKind::Other),
+                    ..Default::default()
+                },
+                ImportRecordPaging {
+                    cursor: None,
+                    limit: 10,
+                },
+            )
+            .await
+            .unwrap();
+        let other_sources: Vec<_> = other_page
+            .items
+            .iter()
+            .map(|item| (item.source_kind, item.source.as_str()))
+            .collect();
+        assert_eq!(
+            other_sources,
+            vec![
+                (ImportSourceKind::Other, "123FSLinkV2$other"),
+                (ImportSourceKind::Other, "https://cloud.189.cn/t/legacy189"),
+            ]
+        );
     }
 }

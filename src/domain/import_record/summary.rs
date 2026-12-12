@@ -17,7 +17,14 @@ pub(crate) enum ImportSourceKind {
 }
 
 impl ImportSourceKind {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub(crate) const KNOWN_NON_OTHER_STRS: [&'static str; 4] = [
+        Self::Pan123.as_str(),
+        Self::Pan115.as_str(),
+        Self::Telegram.as_str(),
+        Self::FileIndex.as_str(),
+    ];
+
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Pan123 => "pan123",
             Self::Pan115 => "pan115",
@@ -370,6 +377,21 @@ mod tests {
             serde_json::from_str::<ImportSourceKind>("\"pan189\"").unwrap(),
             ImportSourceKind::Other
         );
+    }
+
+    #[test]
+    fn known_non_other_strs_covers_only_non_other_variants() {
+        assert!(
+            !ImportSourceKind::KNOWN_NON_OTHER_STRS.contains(&ImportSourceKind::Other.as_str())
+        );
+        for kind in [
+            ImportSourceKind::Pan123,
+            ImportSourceKind::Pan115,
+            ImportSourceKind::Telegram,
+            ImportSourceKind::FileIndex,
+        ] {
+            assert!(ImportSourceKind::KNOWN_NON_OTHER_STRS.contains(&kind.as_str()));
+        }
     }
 
     #[test]
