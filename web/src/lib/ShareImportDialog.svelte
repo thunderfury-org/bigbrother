@@ -151,7 +151,7 @@
               <input
                 class="input"
                 bind:value={url}
-                placeholder="https://www.123684.com/s/xxxx?pwd= 或 189 / 115 分享链接"
+                placeholder="https://www.123684.com/s/xxxx?pwd= 或 115 分享链接"
                 disabled={importing}
               />
             </label>

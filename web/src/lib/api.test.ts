@@ -145,13 +145,13 @@ describe('importShareUrl', () => {
   });
 
   test('omits description when not provided', async () => {
-    const fetchMock = stubFetchOnce({ url: 'https://cloud.189.cn/t/share189', status: 'skipped' });
+    const fetchMock = stubFetchOnce({ url: 'https://115.com/s/share115?rc=recv', status: 'skipped' });
 
-    await importShareUrl('https://cloud.189.cn/t/share189');
+    await importShareUrl('https://115.com/s/share115?rc=recv');
 
     const [, init] = fetchMock.mock.calls[0];
     expect(JSON.parse(String(init?.body))).toEqual({
-      url: 'https://cloud.189.cn/t/share189',
+      url: 'https://115.com/s/share115?rc=recv',
     });
   });
 

@@ -7,14 +7,13 @@ use crate::{
         subscription::manage::ManageSubscriptionsService,
     },
     infrastructure::{
-        client::{pan115, pan123, pan189},
+        client::{pan115, pan123},
         event::publisher::EventBusPublisher,
         share::resolver::ShareResolverService,
     },
 };
 
-pub type ShareResolverRuntimeService =
-    ShareResolverService<pan123::Client, pan189::Client, pan115::Client>;
+pub type ShareResolverRuntimeService = ShareResolverService<pan123::Client, pan115::Client>;
 pub type ImportService = TransferWorkflow;
 pub type IdentifyService = MediaIdentifyService;
 pub type NotifyService = EventBusPublisher;

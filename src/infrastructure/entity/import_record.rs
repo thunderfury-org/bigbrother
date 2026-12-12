@@ -90,7 +90,12 @@ where
         query = query.filter(import_record::Column::Status.eq(status.as_str()));
     }
     if let Some(source_kind) = filter.source_kind {
-        query = query.filter(import_record::Column::SourceKind.eq(source_kind.as_str()));
+        query = match source_kind {
+            ImportSourceKind::Other => query.filter(
+                import_record::Column::SourceKind.is_not_in(ImportSourceKind::KNOWN_NON_OTHER_STRS),
+            ),
+            known => query.filter(import_record::Column::SourceKind.eq(known.as_str())),
+        };
     }
     if let Some(since) = filter.since {
         query = query.filter(import_record::Column::CreatedAt.gte(since));

@@ -13,7 +13,7 @@ pub mod file_index;
 pub(crate) mod handler;
 
 const NO_VALID_MEDIA_SOURCE_MESSAGE: &str =
-    "未发现有效分享链接，仅支持 Pan123、天翼、115 分享链接，或 fslink、.json/.cas 文件";
+    "未发现有效分享链接，仅支持 Pan123、115 分享链接，或 fslink、.json/.cas 文件";
 
 #[derive(Debug, PartialEq, Eq)]
 enum SourceHandling {
@@ -366,13 +366,32 @@ mod tests {
         );
         assert_eq!(
             NO_VALID_MEDIA_SOURCE_MESSAGE,
-            "未发现有效分享链接，仅支持 Pan123、天翼、115 分享链接，或 fslink、.json/.cas 文件"
+            "未发现有效分享链接，仅支持 Pan123、115 分享链接，或 fslink、.json/.cas 文件"
         );
     }
 
     #[test]
     fn channel_post_without_media_sources_is_silently_ignored() {
         assert_eq!(decide_source_handling(true, &[]), SourceHandling::Ignore);
+    }
+
+    #[test]
+    fn pan189_urls_are_ignored_in_channels_and_rejected_in_private_messages() {
+        for url in [
+            "https://cloud.189.cn/t/share189",
+            "https://cloud.189.cn/web/share?code=share189",
+        ] {
+            let sources = extract_media_sources(&private_text_message(url));
+            assert!(sources.is_empty(), "expected no media sources for {url}");
+            assert_eq!(
+                decide_source_handling(true, &sources),
+                SourceHandling::Ignore
+            );
+            assert_eq!(
+                decide_source_handling(false, &sources),
+                SourceHandling::NotifyNoValidMediaSource
+            );
+        }
     }
 
     fn private_text_message(text: &str) -> Message {

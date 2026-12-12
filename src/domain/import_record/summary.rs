@@ -9,7 +9,6 @@ use super::status::ImportStatus;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ImportSourceKind {
     Pan123,
-    Pan189,
     Pan115,
     Telegram,
     FileIndex,
@@ -18,10 +17,16 @@ pub(crate) enum ImportSourceKind {
 }
 
 impl ImportSourceKind {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub(crate) const KNOWN_NON_OTHER_STRS: [&'static str; 4] = [
+        Self::Pan123.as_str(),
+        Self::Pan115.as_str(),
+        Self::Telegram.as_str(),
+        Self::FileIndex.as_str(),
+    ];
+
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Pan123 => "pan123",
-            Self::Pan189 => "pan189",
             Self::Pan115 => "pan115",
             Self::Telegram => "telegram",
             Self::FileIndex => "file_index",
@@ -32,7 +37,6 @@ impl ImportSourceKind {
     pub(crate) fn from_str(value: &str) -> Self {
         match value {
             "pan123" => Self::Pan123,
-            "pan189" => Self::Pan189,
             "pan115" => Self::Pan115,
             "telegram" => Self::Telegram,
             "file_index" => Self::FileIndex,
@@ -353,7 +357,6 @@ mod tests {
     fn source_kind_round_trips_through_string() {
         for kind in [
             ImportSourceKind::Pan123,
-            ImportSourceKind::Pan189,
             ImportSourceKind::Pan115,
             ImportSourceKind::Telegram,
             ImportSourceKind::FileIndex,
@@ -366,6 +369,29 @@ mod tests {
     #[test]
     fn unknown_source_kind_string_maps_to_other() {
         assert_eq!(ImportSourceKind::from_str("wat"), ImportSourceKind::Other);
+        assert_eq!(
+            ImportSourceKind::from_str("pan189"),
+            ImportSourceKind::Other
+        );
+        assert_eq!(
+            serde_json::from_str::<ImportSourceKind>("\"pan189\"").unwrap(),
+            ImportSourceKind::Other
+        );
+    }
+
+    #[test]
+    fn known_non_other_strs_covers_only_non_other_variants() {
+        assert!(
+            !ImportSourceKind::KNOWN_NON_OTHER_STRS.contains(&ImportSourceKind::Other.as_str())
+        );
+        for kind in [
+            ImportSourceKind::Pan123,
+            ImportSourceKind::Pan115,
+            ImportSourceKind::Telegram,
+            ImportSourceKind::FileIndex,
+        ] {
+            assert!(ImportSourceKind::KNOWN_NON_OTHER_STRS.contains(&kind.as_str()));
+        }
     }
 
     #[test]

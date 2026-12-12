@@ -4,7 +4,7 @@ BigBrother is a Rust app for importing media from cloud shares into a local libr
 
 ## What it does
 
-- Imports media from pan123, pan189, and pan115 share links, fslinks, or JSON files sent to the Telegram bot
+- Imports media from pan123 and pan115 share links, fslinks, or JSON files sent to the Telegram bot
 - Gates channel imports through stored subscriptions
 - Parses and normalizes media names before saving library data
 - Serves an optional web console for import history, file index, subscriptions, and media directories
@@ -17,14 +17,14 @@ BigBrother is a Rust app for importing media from cloud shares into a local libr
 - Rust toolchain with Cargo
 - A Telegram bot token and your Telegram user ID
 - A TMDB API key
-- Credentials for the cloud drives you use (pan123, pan189, and/or pan115)
+- Pan123 credentials (Library Drive)
 - A writable data directory for config, logs, cache, and SQLite data
 
 ## Configuration
 
 The application reads configuration from `<data-dir>/config/config.yaml`. If the file does not exist, the app starts with empty defaults, but bot, import, and sync features will not work until required values are set.
 
-Copy [`config/config.yaml`](config/config.yaml) to `./data/config/config.yaml` or another `--data-dir` location and fill in the sections you need: `pan123`, `pan115`, `pan189`, `tmdb`, `telegram`, `library`, `media_server`, `console`, `emby`, `emby_proxy`, and `openai`.
+Copy [`config/config.yaml`](config/config.yaml) to `./data/config/config.yaml` or another `--data-dir` location and fill in the sections you need: `pan123`, `pan115`, `tmdb`, `telegram`, `library`, `media_server`, `console`, `emby`, `emby_proxy`, and `openai`.
 
 ## Running
 
@@ -51,7 +51,7 @@ The bot accepts direct messages from the configured `telegram.user_id` and can a
 
 Supported message inputs:
 
-- pan123, pan189, and pan115 share URLs
+- pan123 and pan115 share URLs
 - fslink lines
 - `.json` files up to 10 MB
 

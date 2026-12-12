@@ -386,7 +386,7 @@ async fn resolve_share_url_raw_files(
 ) -> AppResult<Vec<crate::domain::share::RawFile>> {
     resolver.raw_files_from_url(url).await?.ok_or_else(|| {
         error::AppError::InvalidParameter(format!(
-            "unsupported share url '{url}', expected pan123, pan189, or pan115 share link"
+            "unsupported share url '{url}', expected pan123 or pan115 share link"
         ))
     })
 }
@@ -475,6 +475,40 @@ mod tests {
 
         assert!(matches!(err, crate::error::AppError::InvalidParameter(_)));
         assert!(err.to_string().contains("unsupported share url"));
+    }
+
+    #[tokio::test]
+    async fn resolve_share_url_raw_files_rejects_pan189_url() {
+        use crate::infrastructure::{
+            client::{pan115, pan123},
+            share::{
+                pan115::Pan115ShareService, pan123::Pan123ShareService,
+                resolver::ShareResolverService,
+            },
+        };
+
+        let resolver = ShareResolverService::new(
+            Pan123ShareService::new(pan123::Client::new(
+                "",
+                "",
+                "https://api.oplist.org",
+                "/tmp/unused",
+            )),
+            Pan115ShareService::new(pan115::Client::new()),
+        );
+
+        for url in [
+            "https://cloud.189.cn/t/share189",
+            "https://cloud.189.cn/web/share?code=share189",
+        ] {
+            let err = resolve_share_url_raw_files(&resolver, url)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, crate::error::AppError::InvalidParameter(_)));
+            let message = err.to_string();
+            assert!(message.contains("pan123 or pan115"), "{message}");
+            assert!(!message.contains("pan189"), "{message}");
+        }
     }
 
     #[test]

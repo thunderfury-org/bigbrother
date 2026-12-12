@@ -505,18 +505,24 @@ mod tests {
 
     #[test]
     fn extract_media_sources_ignores_unsupported_links() {
-        let msg: Message = serde_json::from_value(json!({
-            "message_id": 1,
-            "date": 1_700_000_000,
-            "chat": {
-                "id": 42,
-                "type": "private"
-            },
-            "text": "https://www.themoviedb.org/tv/314784"
-        }))
-        .unwrap();
+        for text in [
+            "https://www.themoviedb.org/tv/314784",
+            "https://cloud.189.cn/t/share189",
+            "https://cloud.189.cn/web/share?code=share189",
+        ] {
+            let msg: Message = serde_json::from_value(json!({
+                "message_id": 1,
+                "date": 1_700_000_000,
+                "chat": {
+                    "id": 42,
+                    "type": "private"
+                },
+                "text": text
+            }))
+            .unwrap();
 
-        assert!(extract_media_sources(&msg).is_empty());
+            assert!(extract_media_sources(&msg).is_empty(), "{text}");
+        }
     }
 
     #[test]
