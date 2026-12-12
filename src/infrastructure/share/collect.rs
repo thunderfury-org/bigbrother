@@ -1,6 +1,6 @@
 use crate::{
     domain::share::RawFile,
-    infrastructure::client::{pan115, pan123, pan189},
+    infrastructure::client::{pan115, pan123},
 };
 
 use super::traversal::{DirectoryEntries, child_share_path};
@@ -25,35 +25,6 @@ pub(crate) fn collect_pan123_directory_entries(
             });
         }
     }
-
-    DirectoryEntries::new(child_dirs, raw_files)
-}
-
-pub(crate) fn collect_pan189_directory_entries(
-    folders: &[pan189::Folder],
-    files: &[pan189::File],
-    parent_path: &str,
-) -> DirectoryEntries<String> {
-    let child_dirs = folders
-        .iter()
-        .map(|folder| {
-            (
-                folder.id.to_owned(),
-                child_share_path(parent_path, &folder.name),
-            )
-        })
-        .collect();
-
-    let raw_files = files
-        .iter()
-        .map(|file| RawFile {
-            id: None,
-            name: file.name.to_owned(),
-            hash: file.md5.as_str().into(),
-            size: file.size,
-            path: parent_path.to_owned(),
-        })
-        .collect();
 
     DirectoryEntries::new(child_dirs, raw_files)
 }
@@ -85,7 +56,6 @@ pub(crate) fn collect_pan115_directory_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::share::FileHash;
 
     #[test]
     fn collect_pan123_directory_entries_splits_dirs_and_files() {
@@ -115,29 +85,6 @@ mod tests {
         assert_eq!(entries.child_dirs, vec![(1, "/root/Season 01".into())]);
         assert_eq!(entries.raw_files.len(), 1);
         assert_eq!(entries.raw_files[0].name, "movie.mkv");
-    }
-
-    #[test]
-    fn collect_pan189_directory_entries_tracks_folders_and_files() {
-        let folders = vec![pan189::Folder {
-            id: "next".into(),
-            name: "folder".into(),
-        }];
-        let files = vec![pan189::File {
-            id: "file".into(),
-            name: "episode.mkv".into(),
-            size: 200,
-            md5: "md5".into(),
-        }];
-
-        let entries = collect_pan189_directory_entries(&folders, &files, "/parent");
-
-        assert_eq!(
-            entries.child_dirs,
-            vec![("next".into(), "/parent/folder".into())]
-        );
-        assert_eq!(entries.raw_files.len(), 1);
-        assert!(matches!(&entries.raw_files[0].hash, FileHash::Md5(value) if value == "md5"));
     }
 
     #[test]

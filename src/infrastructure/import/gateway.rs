@@ -724,10 +724,6 @@ mod tests {
             AppError::ExternalService(message, false) if message.contains("too many requests")
         ));
         assert!(matches!(
-            map_download_url_error(RequestError::ShareAuditNotPass),
-            AppError::ExternalService(message, false) if message.contains("share audit not pass")
-        ));
-        assert!(matches!(
             map_download_url_error(RequestError::BadRequest("bad".to_string())),
             AppError::ExternalService(message, false) if message.contains("bad")
         ));

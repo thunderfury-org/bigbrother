@@ -55,9 +55,9 @@ impl From<serde_json::Error> for AppError {
 impl From<RequestError> for AppError {
     fn from(e: RequestError) -> Self {
         match e {
-            RequestError::ShareAuditNotPass
-            | RequestError::ShareCancelled(_)
-            | RequestError::NotFound(_) => Self::ExternalService(e.to_string(), false),
+            RequestError::ShareCancelled(_) | RequestError::NotFound(_) => {
+                Self::ExternalService(e.to_string(), false)
+            }
             RequestError::Unauthorized
             | RequestError::TooManyRequests
             | RequestError::ServerError(_) => Self::ExternalService(e.to_string(), true),
@@ -73,14 +73,6 @@ impl From<RequestError> for AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn share_audit_not_pass_maps_to_external_service_not_retryable() {
-        let error = AppError::from(RequestError::ShareAuditNotPass);
-
-        assert!(matches!(error, AppError::ExternalService(_, false)));
-        assert!(!error.is_retryable());
-    }
 
     #[test]
     fn share_cancelled_maps_to_external_service_not_retryable() {

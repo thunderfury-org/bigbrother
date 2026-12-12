@@ -5,37 +5,26 @@ use crate::{
     infrastructure::share::{
         pan115::{self, Pan115ShareService, Pan115ShareSource},
         pan123::{self, Pan123ShareService, Pan123ShareSource},
-        pan189::{self, Pan189ShareService, Pan189ShareSource},
     },
 };
 use tracing::info;
 
 #[derive(Clone)]
-pub struct ShareResolverService<P123, P189, P115> {
+pub struct ShareResolverService<P123, P115> {
     pan123: Pan123ShareService<P123>,
-    pan189: Pan189ShareService<P189>,
     pan115: Pan115ShareService<P115>,
 }
 
-impl<P123, P189, P115> ShareResolverService<P123, P189, P115> {
-    pub fn new(
-        pan123: Pan123ShareService<P123>,
-        pan189: Pan189ShareService<P189>,
-        pan115: Pan115ShareService<P115>,
-    ) -> Self {
-        Self {
-            pan123,
-            pan189,
-            pan115,
-        }
+impl<P123, P115> ShareResolverService<P123, P115> {
+    pub fn new(pan123: Pan123ShareService<P123>, pan115: Pan115ShareService<P115>) -> Self {
+        Self { pan123, pan115 }
     }
 }
 
 #[async_trait::async_trait]
-impl<P123, P189, P115> ShareResolver for ShareResolverService<P123, P189, P115>
+impl<P123, P115> ShareResolver for ShareResolverService<P123, P115>
 where
     P123: Pan123ShareSource + Send + Sync,
-    P189: Pan189ShareSource + Send + Sync,
     P115: Pan115ShareSource + Send + Sync,
 {
     async fn raw_files_from_url(&self, url: &str) -> AppResult<Option<Vec<RawFile>>> {
@@ -47,12 +36,6 @@ where
             info!("Resolving supported share url with provider pan123");
             self.pan123
                 .raw_files_from_share(&share_key, &password)
-                .await
-                .map(Some)
-        } else if let Some(share_code) = pan189::parse_share_code(&url) {
-            info!("Resolving supported share url with provider pan189");
-            self.pan189
-                .raw_files_from_share_code(&share_code)
                 .await
                 .map(Some)
         } else if let Some((share_code, receive_code)) = pan115::parse_share_parts(&url) {
@@ -75,11 +58,10 @@ mod tests {
     use crate::{
         error::AppResult,
         infrastructure::{
-            client::{pan115, pan123, pan189},
+            client::{pan115, pan123},
             share::{
                 pan115::{Pan115ShareService, Pan115ShareSource},
                 pan123::{Pan123ShareService, Pan123ShareSource},
-                pan189::{Pan189ShareService, Pan189ShareSource},
             },
         },
     };
@@ -105,32 +87,6 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct FakePan189ShareSource;
-
-    impl Pan189ShareSource for FakePan189ShareSource {
-        async fn get_share_info(&self, _share_code: &str) -> AppResult<pan189::ShareInfo> {
-            Ok(pan189::ShareInfo::fake("", "", 0, 0))
-        }
-
-        async fn list_share_files(
-            &self,
-            _share_id: i64,
-            _share_mode: i32,
-            _parent_id: &str,
-        ) -> AppResult<(Vec<pan189::Folder>, Vec<pan189::File>)> {
-            Ok((Vec::new(), Vec::new()))
-        }
-
-        async fn download_share_file(
-            &self,
-            _share_id: i64,
-            _file: &pan189::File,
-        ) -> AppResult<Vec<u8>> {
-            Ok(Vec::new())
-        }
-    }
-
-    #[derive(Clone, Default)]
     struct FakePan115ShareSource;
 
     impl Pan115ShareSource for FakePan115ShareSource {
@@ -148,16 +104,17 @@ mod tests {
     async fn returns_none_for_unsupported_url() {
         let resolver = ShareResolverService::new(
             Pan123ShareService::new(FakePan123ShareSource::default()),
-            Pan189ShareService::new(FakePan189ShareSource),
             Pan115ShareService::new(FakePan115ShareSource),
         );
 
-        let result = resolver
-            .raw_files_from_url("https://example.com/share")
-            .await
-            .unwrap();
-
-        assert!(result.is_none());
+        for url in [
+            "https://example.com/share",
+            "https://cloud.189.cn/t/share189",
+            "https://cloud.189.cn/web/share?code=share189",
+        ] {
+            let result = resolver.raw_files_from_url(url).await.unwrap();
+            assert!(result.is_none(), "expected Ok(None) for {url}");
+        }
     }
 
     #[tokio::test]
@@ -177,7 +134,6 @@ mod tests {
                     }],
                 )]),
             }),
-            Pan189ShareService::new(FakePan189ShareSource),
             Pan115ShareService::new(FakePan115ShareSource),
         );
 
@@ -196,7 +152,6 @@ mod tests {
     async fn rejects_invalid_url() {
         let resolver = ShareResolverService::new(
             Pan123ShareService::new(FakePan123ShareSource::default()),
-            Pan189ShareService::new(FakePan189ShareSource),
             Pan115ShareService::new(FakePan115ShareSource),
         );
 

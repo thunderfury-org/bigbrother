@@ -20,9 +20,7 @@ use crate::{
             subscription::SeaOrmSubscriptionRepository,
             telegram_export_state::SeaOrmTelegramExportStateRepository,
         },
-        share::{
-            pan115::Pan115ShareService, pan123::Pan123ShareService, pan189::Pan189ShareService,
-        },
+        share::{pan115::Pan115ShareService, pan123::Pan123ShareService},
         title_extractor::TitleExtractorService,
     },
     interface::runtime::{
@@ -39,7 +37,6 @@ pub(super) struct CliContext {
     pan115: client::pan115::Client,
     pan123: client::pan123::Client,
     pan1: client::pan1::Client,
-    pan189: client::pan189::Client,
     tmdb: client::tmdb::Client,
     library_gateway: PanLibraryGateway,
 }
@@ -63,11 +60,6 @@ impl CliContext {
             &pan1_config.cookie,
             &pan1_config.reply_message,
         );
-        let pan189 = client::pan189::Client::new(client::pan189::AuthConfig {
-            username: config.get_pan189_config().username.clone(),
-            password: config.get_pan189_config().password.clone(),
-            cache_dir: format!("{}/pan189", config.get_cache_dir()),
-        });
         let tmdb = client::tmdb::Client::new(&config.get_tmdb_config().api_key);
         let library_gateway = PanLibraryGateway::new(pan123.clone());
 
@@ -77,7 +69,6 @@ impl CliContext {
             pan115,
             pan123,
             pan1,
-            pan189,
             tmdb,
             library_gateway,
         })
@@ -107,10 +98,6 @@ impl CliContext {
 
     pub(super) fn community_catalog(&self) -> Pan1CommunityCatalog {
         Pan1CommunityCatalog::new(self.pan1())
-    }
-
-    pub(super) fn pan189(&self) -> client::pan189::Client {
-        self.pan189.clone()
     }
 
     pub(super) fn tmdb(&self) -> client::tmdb::Client {
@@ -145,7 +132,6 @@ impl CliContext {
     pub(super) fn share_resolver(&self) -> ShareResolverRuntimeService {
         ShareResolverRuntimeService::new(
             Pan123ShareService::new(self.pan123()),
-            Pan189ShareService::new(self.pan189()),
             Pan115ShareService::new(self.pan115()),
         )
     }

@@ -231,7 +231,7 @@ mod tests {
     fn source_for_share_url_uses_share_module_provider_detection() {
         assert_eq!(
             source_for_share_url("https://cloud.189.cn/t/share189").kind,
-            ImportSourceKind::Pan189
+            ImportSourceKind::Other
         );
         assert_eq!(
             source_for_share_url("https://115.com/s/share115?rc=recv").kind,

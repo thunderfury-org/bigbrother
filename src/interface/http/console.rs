@@ -181,6 +181,23 @@ impl ConsoleContext {
         ctx.library_sync = Some(Arc::new(library_sync));
         ctx
     }
+
+    #[cfg(test)]
+    pub(super) fn new_with_share_import(
+        repo: SeaOrmImportRecordRepository,
+        file_index_service: FileIndexService,
+        import_service: ImportService,
+        identify_service: IdentifyService,
+        share_resolver: ShareResolverHandle,
+    ) -> Self {
+        let mut ctx = Self::new_without_import(repo, file_index_service);
+        let recorded_import = Arc::new(RecordedImportService::new(ctx.repo.as_ref().clone()));
+        ctx.import_service = Some(Arc::new(import_service));
+        ctx.identify_service = Some(Arc::new(identify_service));
+        ctx.recorded_import = Some(recorded_import);
+        ctx.share_resolver = Some(share_resolver);
+        ctx
+    }
 }
 
 pub(crate) fn new_router(ctx: ConsoleContext) -> Router {
@@ -637,8 +654,8 @@ mod tests {
     ) -> i64 {
         let id = repo
             .create(&ImportRecordCreate {
-                source_kind: ImportSourceKind::Pan189,
-                source: format!("https://cloud.189.cn/t/{seconds}"),
+                source_kind: ImportSourceKind::Pan123,
+                source: format!("https://www.123684.com/s/{seconds}"),
                 created_at: Utc.timestamp_opt(seconds, 0).unwrap(),
             })
             .await
@@ -1548,5 +1565,72 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn legacy_pan189_import_record_remains_readable_via_list_and_detail_apis() {
+        use crate::infrastructure::entity::model::import_record as import_record_model;
+        use sea_orm::{ActiveValue::Set, EntityTrait};
+
+        let db = fresh_db().await;
+        let created_at = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
+        let finished_at = Utc.timestamp_opt(1_700_000_050, 0).unwrap();
+        let summary = RecordSummary {
+            items: vec![SummaryItem::Movie {
+                title: "TestMovie".into(),
+                year: "2024".into(),
+                size: 1_000_000_000,
+                cost_ms: 5000,
+                succeeded: true,
+            }],
+            total_size: 1_000_000_000,
+            total_cost_ms: 5000,
+            skipped_files: vec![],
+        };
+
+        let inserted = import_record_model::Entity::insert(import_record_model::ActiveModel {
+            source_kind: Set("pan189".to_owned()),
+            source: Set("https://cloud.189.cn/t/legacy189".to_owned()),
+            status: Set(ImportStatus::Succeeded.as_str().to_owned()),
+            summary_json: Set(Some(serde_json::to_string(&summary).unwrap())),
+            error_kind: Set(None),
+            error_message: Set(None),
+            created_at: Set(created_at),
+            updated_at: Set(finished_at),
+            finished_at: Set(Some(finished_at)),
+            ..Default::default()
+        })
+        .exec(&db)
+        .await
+        .unwrap();
+        let id = inserted.last_insert_id;
+
+        let router = router_with(SeaOrmImportRecordRepository::new(db)).await;
+
+        let list_response = router
+            .clone()
+            .oneshot(request("/api/imports"))
+            .await
+            .unwrap();
+        assert_eq!(list_response.status(), StatusCode::OK);
+        let list_body = json_body(list_response).await;
+        let items = list_body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], id);
+        assert_eq!(items[0]["source_kind"], "other");
+        assert_eq!(items[0]["source"], "https://cloud.189.cn/t/legacy189");
+        assert_eq!(items[0]["title"], "TestMovie");
+
+        let detail_response = router
+            .oneshot(request(&format!("/api/imports/{id}")))
+            .await
+            .unwrap();
+        assert_eq!(detail_response.status(), StatusCode::OK);
+        let detail_body = json_body(detail_response).await;
+        assert_eq!(detail_body["id"], id);
+        assert_eq!(detail_body["source_kind"], "other");
+        assert_eq!(detail_body["source"], "https://cloud.189.cn/t/legacy189");
+        assert!(detail_body["summary"].is_object());
+        assert_eq!(detail_body["summary"]["items"][0]["title"], "TestMovie");
     }
 }

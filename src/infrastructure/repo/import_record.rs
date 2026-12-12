@@ -46,26 +46,31 @@ impl ImportRecordRepository for SeaOrmImportRecordRepository {
 
 #[cfg(test)]
 mod tests {
+    use crate::infrastructure::entity::model::import_record as import_record_model;
     use crate::migration::{Migrator, MigratorTrait};
     use chrono::{Duration, TimeZone, Utc};
-    use sea_orm::{ConnectOptions, Database};
+    use sea_orm::{ActiveValue::Set, ConnectOptions, Database, EntityTrait};
 
     use crate::domain::import_record::{ImportSourceKind, ImportStatus};
 
     use super::*;
 
-    async fn repo() -> SeaOrmImportRecordRepository {
+    async fn db() -> DatabaseConnection {
         let mut options = ConnectOptions::new("sqlite::memory:");
         options.sqlx_logging(false);
         let db = Database::connect(options).await.unwrap();
         Migrator::up(&db, None).await.unwrap();
-        SeaOrmImportRecordRepository::new(db)
+        db
     }
 
-    fn pan189_at(seconds: i64) -> ImportRecordCreate {
+    async fn repo() -> SeaOrmImportRecordRepository {
+        SeaOrmImportRecordRepository::new(db().await)
+    }
+
+    fn pan115_at(seconds: i64) -> ImportRecordCreate {
         ImportRecordCreate {
-            source_kind: ImportSourceKind::Pan189,
-            source: format!("https://cloud.189.cn/t/{seconds}"),
+            source_kind: ImportSourceKind::Pan115,
+            source: format!("https://115cdn.com/s/{seconds}"),
             created_at: Utc.timestamp_opt(seconds, 0).unwrap(),
         }
     }
@@ -73,12 +78,12 @@ mod tests {
     #[tokio::test]
     async fn create_returns_id_and_get_finds_running_record() {
         let repo = repo().await;
-        let input = pan189_at(1_700_000_000);
+        let input = pan115_at(1_700_000_000);
         let id = repo.create(&input).await.unwrap();
 
         let view = repo.get(id).await.unwrap().unwrap();
         assert_eq!(view.id, id);
-        assert_eq!(view.source_kind, ImportSourceKind::Pan189);
+        assert_eq!(view.source_kind, ImportSourceKind::Pan115);
         assert_eq!(view.source, input.source);
         assert_eq!(view.status, ImportStatus::Running);
         assert!(view.summary_json.is_none());
@@ -90,7 +95,7 @@ mod tests {
     #[tokio::test]
     async fn finalize_writes_terminal_status_and_summary_and_finished_at() {
         let repo = repo().await;
-        let id = repo.create(&pan189_at(1_700_000_000)).await.unwrap();
+        let id = repo.create(&pan115_at(1_700_000_000)).await.unwrap();
 
         let finished_at = Utc.timestamp_opt(1_700_000_500, 0).unwrap();
         repo.finalize(
@@ -115,7 +120,7 @@ mod tests {
     #[tokio::test]
     async fn finalize_persists_failure_error_classification() {
         let repo = repo().await;
-        let id = repo.create(&pan189_at(1_700_000_000)).await.unwrap();
+        let id = repo.create(&pan115_at(1_700_000_000)).await.unwrap();
 
         repo.finalize(
             id,
@@ -140,7 +145,7 @@ mod tests {
     async fn list_returns_newest_first_by_default() {
         let repo = repo().await;
         for seconds in [1_700_000_000_i64, 1_700_000_100, 1_700_000_200] {
-            repo.create(&pan189_at(seconds)).await.unwrap();
+            repo.create(&pan115_at(seconds)).await.unwrap();
         }
 
         let page = repo
@@ -158,9 +163,9 @@ mod tests {
         assert_eq!(
             sources,
             vec![
-                "https://cloud.189.cn/t/1700000200",
-                "https://cloud.189.cn/t/1700000100",
-                "https://cloud.189.cn/t/1700000000",
+                "https://115cdn.com/s/1700000200",
+                "https://115cdn.com/s/1700000100",
+                "https://115cdn.com/s/1700000000",
             ]
         );
         assert_eq!(page.next_cursor, None);
@@ -169,8 +174,8 @@ mod tests {
     #[tokio::test]
     async fn list_filters_by_status() {
         let repo = repo().await;
-        let succeeded_id = repo.create(&pan189_at(1_700_000_000)).await.unwrap();
-        let _running_id = repo.create(&pan189_at(1_700_000_100)).await.unwrap();
+        let succeeded_id = repo.create(&pan115_at(1_700_000_000)).await.unwrap();
+        let _running_id = repo.create(&pan115_at(1_700_000_100)).await.unwrap();
         repo.finalize(
             succeeded_id,
             &ImportRecordFinalize {
@@ -205,7 +210,7 @@ mod tests {
     #[tokio::test]
     async fn list_filters_by_source_kind() {
         let repo = repo().await;
-        repo.create(&pan189_at(1_700_000_000)).await.unwrap();
+        repo.create(&pan115_at(1_700_000_000)).await.unwrap();
         repo.create(&ImportRecordCreate {
             source_kind: ImportSourceKind::Pan123,
             source: "https://www.123pan.com/s/abc".into(),
@@ -236,7 +241,7 @@ mod tests {
     async fn list_filters_by_created_at_since_and_until() {
         let repo = repo().await;
         for seconds in [1_700_000_000_i64, 1_700_000_100, 1_700_000_200] {
-            repo.create(&pan189_at(seconds)).await.unwrap();
+            repo.create(&pan115_at(seconds)).await.unwrap();
         }
 
         let page = repo
@@ -266,7 +271,7 @@ mod tests {
         let mut ids = Vec::new();
         for seconds in 0..5_i64 {
             ids.push(
-                repo.create(&pan189_at(1_700_000_000 + seconds * 10))
+                repo.create(&pan115_at(1_700_000_000 + seconds * 10))
                     .await
                     .unwrap(),
             );
@@ -321,5 +326,46 @@ mod tests {
     async fn get_returns_none_for_unknown_id() {
         let repo = repo().await;
         assert!(repo.get(9999).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn reads_legacy_pan189_rows_as_other() {
+        let conn = db().await;
+        let now = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
+        let inserted = import_record_model::Entity::insert(import_record_model::ActiveModel {
+            source_kind: Set("pan189".to_owned()),
+            source: Set("https://cloud.189.cn/t/legacy189".to_owned()),
+            status: Set(ImportStatus::Succeeded.as_str().to_owned()),
+            summary_json: Set(Some("{\"items\":[]}".to_owned())),
+            error_kind: Set(None),
+            error_message: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            finished_at: Set(Some(now)),
+            ..Default::default()
+        })
+        .exec(&conn)
+        .await
+        .unwrap();
+        let id = inserted.last_insert_id;
+
+        let repo = SeaOrmImportRecordRepository::new(conn);
+        let view = repo.get(id).await.unwrap().unwrap();
+        assert_eq!(view.source_kind, ImportSourceKind::Other);
+        assert_eq!(view.source, "https://cloud.189.cn/t/legacy189");
+
+        let page = repo
+            .list(
+                &ImportRecordFilter::default(),
+                ImportRecordPaging {
+                    cursor: None,
+                    limit: 10,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].source_kind, ImportSourceKind::Other);
+        assert_eq!(page.items[0].source, "https://cloud.189.cn/t/legacy189");
     }
 }

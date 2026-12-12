@@ -12,7 +12,6 @@ struct AppConfig {
     pub pan115: Pan115Config,
     pub pan123: Pan123Config,
     pub pan1: Pan1Config,
-    pub pan189: Pan189Config,
     pub tmdb: TmdbConfig,
     pub openai: OpenaiConfig,
     pub telegram: TelegramConfig,
@@ -113,13 +112,6 @@ impl Default for Pan1Config {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
-pub struct Pan189Config {
-    pub username: String,
-    pub password: String,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
 pub struct LibraryConfig {
     pub remote_path: String,
     pub local_path: String,
@@ -207,10 +199,6 @@ impl Manager {
 
     pub fn get_pan115_config(&self) -> &Pan115Config {
         &self.app_config.pan115
-    }
-
-    pub fn get_pan189_config(&self) -> &Pan189Config {
-        &self.app_config.pan189
     }
 
     pub fn get_tmdb_config(&self) -> &TmdbConfig {
@@ -651,5 +639,28 @@ telegram:
         let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
         let telegram = config.get_telegram_config();
         assert_eq!(telegram.get_api_url(), None);
+    }
+
+    #[test]
+    fn ignores_legacy_pan189_section_on_load() {
+        let data_dir = TempConfigDir::new();
+        data_dir.write_config(
+            r#"
+pan115:
+  request_interval_ms: 900
+pan123:
+  username: "13800000000"
+  password: "secret"
+  auth_server_base_url: "https://api.oplist.org"
+pan189:
+  username: "legacy@189.cn"
+  password: "legacy-password"
+"#,
+        );
+
+        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+        assert_eq!(config.get_pan115_config().get_request_interval_ms(), 900);
+        assert_eq!(config.get_pan123_config().username, "13800000000");
+        assert_eq!(config.get_pan123_config().password, "secret");
     }
 }

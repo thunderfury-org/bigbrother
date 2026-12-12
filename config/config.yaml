@@ -13,11 +13,6 @@ pan1:
   cookie: ""
   reply_message: "感谢分享,太棒了！"
 
-pan189:
-  # 天翼云盘账号密码；用于自动获取 PC 客户端 session
-  username: ""
-  password: ""
-
 tmdb:
   api_key: ""
 

@@ -235,8 +235,6 @@ fn source_for_url(raw_url: &str) -> ImportSource {
             let host = parsed.host_str()?.to_ascii_lowercase();
             if host.contains("123") {
                 Some(ImportSourceKind::Pan123)
-            } else if host.contains("189") {
-                Some(ImportSourceKind::Pan189)
             } else if host.contains("115") {
                 Some(ImportSourceKind::Pan115)
             } else {
@@ -501,6 +499,12 @@ mod tests {
     fn source_for_url_maps_pan123_host() {
         let source = source_for_url("https://www.123684.com/s/share-key?pwd=pass");
         assert_eq!(source.kind, ImportSourceKind::Pan123);
+    }
+
+    #[test]
+    fn source_for_url_treats_pan189_host_as_other() {
+        let source = source_for_url("https://cloud.189.cn/t/share189");
+        assert_eq!(source.kind, ImportSourceKind::Other);
     }
 
     #[tokio::test]

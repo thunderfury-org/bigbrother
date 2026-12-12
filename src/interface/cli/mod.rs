@@ -452,6 +452,23 @@ pan115:
         assert_eq!(ctx.pan115().min_request_interval().await.as_millis(), 900);
     }
 
+    #[tokio::test]
+    async fn cli_context_loads_legacy_config_with_pan189_section() {
+        let data_dir = TempCliDataDir::new();
+        data_dir.write_config(
+            r#"
+pan189:
+  username: "legacy@189.cn"
+  password: "legacy-password"
+pan115:
+  request_interval_ms: 1200
+"#,
+        );
+
+        let ctx = CliContext::new(data_dir.path().to_str().unwrap()).unwrap();
+        assert_eq!(ctx.pan115().min_request_interval().await.as_millis(), 1200);
+    }
+
     #[test]
     fn parses_auth_pan123_command() {
         let cli = Cli::parse_from([

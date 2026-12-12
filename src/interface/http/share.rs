@@ -129,4 +129,87 @@ mod tests {
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         assert_eq!(bytes.as_ref(), b"import service not available");
     }
+
+    #[tokio::test]
+    async fn import_share_rejects_pan189_url_with_400() {
+        use std::sync::Arc;
+
+        use crate::{
+            application::{
+                import_local_store::ImportLocalStore,
+                ports::{
+                    ImportRecordFilter, ImportRecordPaging, ImportRecordRepository,
+                    NoopLibraryUpdateNotifier,
+                },
+            },
+            infrastructure::{
+                client::{pan115, pan123, tmdb},
+                fs::tokio_file_store::TokioFileStore,
+                import::gateway::{PanLibraryGateway, TmdbMetadataGateway},
+                share::{
+                    pan115::Pan115ShareService, pan123::Pan123ShareService,
+                    resolver::ShareResolverService,
+                },
+                title_extractor::TitleExtractorService,
+            },
+            interface::runtime::{IdentifyService, ImportService, ShareResolverRuntimeService},
+        };
+
+        let db = fresh_db().await;
+        let repo = SeaOrmImportRecordRepository::new(db.clone());
+        let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db.clone()));
+        let pan123_client = pan123::Client::new("", "", "https://api.oplist.org", "/tmp/unused");
+        let pan115_client = pan115::Client::new();
+        let import_service = ImportService::new(
+            PanLibraryGateway::new(pan123_client.clone()),
+            ImportLocalStore::new(
+                TokioFileStore,
+                "/remote".into(),
+                "/local".into(),
+                "http://127.0.0.1:3100/d".into(),
+            ),
+            Arc::new(NoopLibraryUpdateNotifier),
+        );
+        let identify_service = IdentifyService::new(
+            TmdbMetadataGateway::new(tmdb::Client::new("test")),
+            TitleExtractorService::new(None, db),
+        );
+        let share_resolver: Arc<ShareResolverRuntimeService> = Arc::new(ShareResolverService::new(
+            Pan123ShareService::new(pan123_client),
+            Pan115ShareService::new(pan115_client),
+        ));
+
+        let router = new_router(ConsoleContext::new_with_share_import(
+            repo.clone(),
+            files,
+            import_service,
+            identify_service,
+            share_resolver,
+        ));
+
+        let response = router
+            .oneshot(post_json(
+                "/api/shares/import",
+                r#"{"url":"https://cloud.189.cn/t/share189"}"#,
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(body.contains("unsupported share url"), "{body}");
+
+        let page = repo
+            .list(
+                &ImportRecordFilter::default(),
+                ImportRecordPaging {
+                    cursor: None,
+                    limit: 10,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(page.items.is_empty());
+    }
 }

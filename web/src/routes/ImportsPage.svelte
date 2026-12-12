@@ -159,11 +159,11 @@
   function sourceLabel(kind: string): string {
     switch (kind) {
       case 'pan123': return '123云盘';
-      case 'pan189': return '天翼云盘';
       case 'pan115': return '115网盘';
       case 'quark': return '夸克网盘';
       case 'telegram': return 'Telegram';
       case 'file_index': return '文件索引';
+      case 'other': return '其他';
       default: return kind;
     }
   }
@@ -236,7 +236,6 @@
       <select bind:value={form.source_kind} class="select">
         <option value="">全部来源</option>
         <option value="pan123">123云盘</option>
-        <option value="pan189">天翼云盘</option>
         <option value="pan115">115网盘</option>
         <option value="quark">夸克网盘</option>
         <option value="telegram">Telegram</option>
