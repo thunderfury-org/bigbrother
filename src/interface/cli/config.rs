@@ -1,10 +1,12 @@
-use serde::Deserialize;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
-struct AppConfig {
+pub(crate) struct AppConfig {
     pub media_server: MediaServerConfig,
     pub emby: EmbyConfig,
     pub emby_proxy: EmbyProxyConfig,
@@ -18,49 +20,72 @@ struct AppConfig {
     pub library: LibraryConfig,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case")]
 pub struct MediaServerConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub advertise_base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub strm_path_prefix: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case")]
 pub struct EmbyConfig {
     pub enable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub server_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
     pub path_mapping: EmbyPathMappingConfig,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case")]
 pub struct EmbyPathMappingConfig {
     pub local_prefix: String,
     pub emby_prefix: String,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case")]
 pub struct EmbyProxyConfig {
     pub enable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream_base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case")]
 pub struct ConsoleConfig {
     pub enable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
 }
 
-#[derive(Debug, Deserialize)]
+impl Default for ConsoleConfig {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            host: None,
+            port: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct Pan115Config {
     pub request_interval_ms: u64,
@@ -74,7 +99,7 @@ impl Default for Pan115Config {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct Pan123Config {
     pub username: String,
@@ -92,7 +117,7 @@ impl Default for Pan123Config {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct Pan1Config {
     pub base_url: String,
@@ -110,18 +135,19 @@ impl Default for Pan1Config {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct LibraryConfig {
     pub remote_path: String,
     pub local_path: String,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct TelegramConfig {
     pub bot_token: String,
     pub user_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub api_url: Option<String>,
 }
 
@@ -134,13 +160,13 @@ impl TelegramConfig {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct TmdbConfig {
     pub api_key: String,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct OpenaiConfig {
     pub api_key: String,
@@ -216,6 +242,16 @@ impl Manager {
     pub fn get_library_config(&self) -> &LibraryConfig {
         &self.app_config.library
     }
+
+    pub fn config_file_path(&self) -> PathBuf {
+        PathBuf::from(&self.data_dir)
+            .join("config")
+            .join("config.yaml")
+    }
+
+    pub fn app_config(&self) -> &AppConfig {
+        &self.app_config
+    }
 }
 
 impl TryFrom<&str> for Manager {
@@ -249,14 +285,29 @@ impl TryFrom<&str> for Manager {
     }
 }
 
+fn trimmed_non_empty(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn normalized_or_default<'a>(raw: Option<&'a str>, default: &'a str) -> &'a str {
+    trimmed_non_empty(raw).unwrap_or(default)
+}
+
+fn normalized_url(raw: Option<&str>) -> Option<String> {
+    trimmed_non_empty(raw)
+        .map(|url| url.trim_end_matches('/'))
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+}
+
 impl MediaServerConfig {
     #[inline]
-    fn get_host(&self) -> &str {
-        self.host.as_deref().unwrap_or("0.0.0.0")
+    pub fn get_host(&self) -> &str {
+        normalized_or_default(self.host.as_deref(), "0.0.0.0")
     }
 
     #[inline]
-    fn get_port(&self) -> u16 {
+    pub fn get_port(&self) -> u16 {
         self.port.unwrap_or(3100)
     }
 
@@ -264,15 +315,17 @@ impl MediaServerConfig {
         format!("{}:{}", self.get_host(), self.get_port())
     }
 
+    pub fn get_custom_advertise_base_url(&self) -> Option<String> {
+        normalized_url(self.advertise_base_url.as_deref())
+    }
+
     pub fn get_advertise_base_url(&self) -> String {
-        self.advertise_base_url.as_ref().map_or_else(
-            || format!("http://{}", self.get_addr()),
-            |u| u.trim_end_matches('/').to_owned(),
-        )
+        self.get_custom_advertise_base_url()
+            .unwrap_or_else(|| format!("http://{}", self.get_addr()))
     }
 
     pub fn get_strm_path_prefix(&self) -> &str {
-        self.strm_path_prefix.as_deref().unwrap_or("/d")
+        normalized_or_default(self.strm_path_prefix.as_deref(), "/d")
     }
 
     pub fn get_strm_download_url(&self) -> String {
@@ -290,14 +343,11 @@ impl EmbyConfig {
     }
 
     pub fn get_server_url(&self) -> Option<String> {
-        self.server_url
-            .as_ref()
-            .map(|url| url.trim_end_matches('/').to_owned())
-            .filter(|url| !url.is_empty())
+        normalized_url(self.server_url.as_deref())
     }
 
     pub fn get_api_key(&self) -> Option<&str> {
-        self.api_key.as_deref().filter(|value| !value.is_empty())
+        trimmed_non_empty(self.api_key.as_deref())
     }
 
     pub fn get_local_prefix(&self) -> &str {
@@ -314,11 +364,11 @@ impl EmbyProxyConfig {
         self.enable
     }
 
-    fn get_host(&self) -> &str {
-        self.host.as_deref().unwrap_or("0.0.0.0")
+    pub fn get_host(&self) -> &str {
+        normalized_or_default(self.host.as_deref(), "0.0.0.0")
     }
 
-    fn get_port(&self) -> u16 {
+    pub fn get_port(&self) -> u16 {
         self.port.unwrap_or(8097)
     }
 
@@ -327,14 +377,11 @@ impl EmbyProxyConfig {
     }
 
     pub fn get_upstream_base_url(&self) -> Option<String> {
-        self.upstream_base_url
-            .as_ref()
-            .map(|url| url.trim_end_matches('/').to_owned())
-            .filter(|url| !url.is_empty())
+        normalized_url(self.upstream_base_url.as_deref())
     }
 
     pub fn get_api_key(&self) -> Option<&str> {
-        self.api_key.as_deref().filter(|value| !value.is_empty())
+        trimmed_non_empty(self.api_key.as_deref())
     }
 }
 
@@ -343,11 +390,11 @@ impl ConsoleConfig {
         self.enable
     }
 
-    fn get_host(&self) -> &str {
-        self.host.as_deref().unwrap_or("0.0.0.0")
+    pub fn get_host(&self) -> &str {
+        normalized_or_default(self.host.as_deref(), "0.0.0.0")
     }
 
-    fn get_port(&self) -> u16 {
+    pub fn get_port(&self) -> u16 {
         self.port.unwrap_or(3200)
     }
 
@@ -500,13 +547,78 @@ emby_proxy:
     }
 
     #[test]
-    fn console_defaults_to_disabled_on_port_3200() {
+    fn console_defaults_to_enabled_on_port_3200() {
         let data_dir = TempConfigDir::new();
         data_dir.write_config("");
         let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
         let console = config.get_console_config();
-        assert!(!console.is_enabled());
+        assert!(console.is_enabled());
         assert_eq!(console.get_addr(), "0.0.0.0:3200");
+    }
+
+    #[test]
+    fn missing_config_file_defaults_to_console_enabled() {
+        let counter = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "bigbrother-missing-config-{}-{counter}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+
+        let config = Manager::try_from(root.to_str().unwrap()).unwrap();
+        assert!(config.get_console_config().is_enabled());
+        assert_eq!(config.get_console_config().get_addr(), "0.0.0.0:3200");
+        assert_eq!(config.config_file_path(), root.join("config/config.yaml"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn console_can_be_explicitly_disabled_in_yaml() {
+        let data_dir = TempConfigDir::new();
+        data_dir.write_config(
+            r#"
+console:
+  enable: false
+"#,
+        );
+        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+        assert!(!config.get_console_config().is_enabled());
+        assert_eq!(config.get_console_config().get_addr(), "0.0.0.0:3200");
+    }
+
+    #[test]
+    fn partial_console_config_preserves_default_enable_true() {
+        let data_dir = TempConfigDir::new();
+        data_dir.write_config(
+            r#"
+console:
+  port: 3300
+"#,
+        );
+        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+        let console = config.get_console_config();
+        assert!(console.is_enabled());
+        assert_eq!(console.get_addr(), "0.0.0.0:3300");
+    }
+
+    #[test]
+    fn media_server_empty_advertise_base_url_falls_back_to_host_port() {
+        let data_dir = TempConfigDir::new();
+        data_dir.write_config(
+            r#"
+media_server:
+  host: 127.0.0.1
+  port: 3105
+  advertise_base_url: ""
+  strm_path_prefix: ""
+"#,
+        );
+        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+        let ms = config.get_media_server_config();
+        assert_eq!(ms.get_custom_advertise_base_url(), None);
+        assert_eq!(ms.get_advertise_base_url(), "http://127.0.0.1:3105");
+        assert_eq!(ms.get_strm_path_prefix(), "/d");
     }
 
     #[test]

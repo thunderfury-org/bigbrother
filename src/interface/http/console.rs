@@ -5,7 +5,7 @@ use axum::{
     extract::{OriginalUri, Path, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use chrono::{DateTime, Utc};
 use rust_embed::Embed;
@@ -30,6 +30,7 @@ use crate::{
     infrastructure::repo::{
         import_record::SeaOrmImportRecordRepository, subscription::SeaOrmSubscriptionRepository,
     },
+    interface::config_coordinator::ConfigCoordinator,
     interface::http::console_assets::{AssetFile, resolve_asset},
     interface::import::format_episodes,
     interface::library_sync::LibrarySyncController,
@@ -64,6 +65,7 @@ pub(crate) struct ConsoleContext {
     pub(super) community_catalog: Option<CommunityCatalogHandle>,
     pub(super) share_resolver: Option<ShareResolverHandle>,
     pub(super) library_sync: Option<Arc<LibrarySyncController>>,
+    pub(super) config_coordinator: Option<Arc<ConfigCoordinator>>,
 }
 
 impl ConsoleContext {
@@ -79,6 +81,7 @@ impl ConsoleContext {
         community_catalog: CommunityCatalogHandle,
         share_resolver: ShareResolverHandle,
         library_sync: LibrarySyncController,
+        config_coordinator: ConfigCoordinator,
     ) -> Self {
         let repo = Arc::new(repo);
         let recorded_import = Arc::new(RecordedImportService::new(repo.as_ref().clone()));
@@ -94,6 +97,7 @@ impl ConsoleContext {
             community_catalog: Some(community_catalog),
             share_resolver: Some(share_resolver),
             library_sync: Some(Arc::new(library_sync)),
+            config_coordinator: Some(Arc::new(config_coordinator)),
         }
     }
 
@@ -114,6 +118,7 @@ impl ConsoleContext {
             community_catalog: None,
             share_resolver: None,
             library_sync: None,
+            config_coordinator: None,
         }
     }
 
@@ -136,6 +141,7 @@ impl ConsoleContext {
             community_catalog: None,
             share_resolver: None,
             library_sync: None,
+            config_coordinator: None,
         }
     }
 
@@ -157,6 +163,7 @@ impl ConsoleContext {
             community_catalog: None,
             share_resolver: None,
             library_sync: None,
+            config_coordinator: None,
         }
     }
 
@@ -179,6 +186,17 @@ impl ConsoleContext {
     ) -> Self {
         let mut ctx = Self::new_without_import(repo, file_index_service);
         ctx.library_sync = Some(Arc::new(library_sync));
+        ctx
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_with_config(
+        repo: SeaOrmImportRecordRepository,
+        file_index_service: FileIndexService,
+        config_coordinator: ConfigCoordinator,
+    ) -> Self {
+        let mut ctx = Self::new_without_import(repo, file_index_service);
+        ctx.config_coordinator = Some(Arc::new(config_coordinator));
         ctx
     }
 
@@ -236,6 +254,11 @@ pub(crate) fn new_router(ctx: ConsoleContext) -> Router {
         .route(
             "/api/library/sync",
             post(super::library::start_library_sync),
+        )
+        .route("/api/config", get(super::config::get_config))
+        .route(
+            "/api/config/{section}",
+            put(super::config::update_config_section),
         )
         .fallback(get(static_handler))
         .with_state(ctx)

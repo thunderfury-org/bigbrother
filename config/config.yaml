@@ -46,3 +46,17 @@ emby_proxy:
   port: 8097
   upstream_base_url: http://127.0.0.1:8096
   api_key: ""
+
+# 本地 STRM 重定向服务监听配置（修改后需重启服务生效）。
+# advertise_base_url 留空时默认使用 http://<host>:<port>，远程访问时建议填写外部可达基地址。
+media_server:
+  host: 0.0.0.0
+  port: 3100
+  advertise_base_url: ""
+  strm_path_prefix: "/d"
+
+# Web 控制台监听配置（默认启用；为防自锁在 Web 中只读，如需更改或关闭请直接编辑本文件并重启服务）。
+console:
+  enable: true
+  host: 0.0.0.0
+  port: 3200

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { ApiError, deleteMediaDirs, getImport, getLibrarySync, importCommunityThreads, importShareUrl, listImports, listMediaDirs, searchCommunityThreads, searchFiles, searchMediaDirs, startLibrarySync } from './api';
+import { ApiError, deleteMediaDirs, getConfig, getImport, getLibrarySync, importCommunityThreads, importShareUrl, listImports, listMediaDirs, searchCommunityThreads, searchFiles, searchMediaDirs, startLibrarySync, updateConfigSection } from './api';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -310,6 +310,73 @@ describe('error handling', () => {
     await expect(getImport(1)).rejects.toMatchObject({
       status: 500,
       body: 'internal',
+    });
+  });
+});
+
+describe('config settings API', () => {
+  test('getConfig calls GET /api/config', async () => {
+    const payload = {
+      config_path: './data/config/config.yaml',
+      pending_restart_sections: [],
+      readonly_sections: ['console'],
+      sections: {
+        pan123: {
+          username: 'alice',
+          password: { configured: true, preview: null },
+          auth_server_base_url: 'https://api.oplist.org',
+        },
+      },
+    };
+    const fetchMock = stubFetchOnce(payload);
+
+    await expect(getConfig()).resolves.toEqual(payload);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/config');
+  });
+
+  test('updateConfigSection sends PUT /api/config/{section} with JSON payload', async () => {
+    const updated = {
+      config_path: './data/config/config.yaml',
+      pending_restart_sections: ['media_server'],
+      readonly_sections: ['console'],
+      sections: {},
+    };
+    const fetchMock = stubFetchOnce(updated);
+
+    const resp = await updateConfigSection('media_server', {
+      host: '0.0.0.0',
+      port: 3101,
+      advertise_base_url: 'https://media.example.com',
+      strm_path_prefix: '/d',
+    });
+
+    expect(resp).toEqual(updated);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/config/media_server');
+    expect(init).toMatchObject({
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    expect(JSON.parse(String(init?.body))).toEqual({
+      host: '0.0.0.0',
+      port: 3101,
+      advertise_base_url: 'https://media.example.com',
+      strm_path_prefix: '/d',
+    });
+  });
+
+  test('updateConfigSection surfaces 400 validation errors via ApiError', async () => {
+    const errorBody = JSON.stringify({
+      error: 'port: 端口必须在 1 到 65535 之间',
+      errors: [{ field: 'port', message: '端口必须在 1 到 65535 之间' }],
+    });
+    stubFetchPlainOnce(errorBody, { status: 400 });
+
+    await expect(
+      updateConfigSection('pan115', { request_interval_ms: -1 }),
+    ).rejects.toMatchObject({
+      status: 400,
+      body: errorBody,
     });
   });
 });

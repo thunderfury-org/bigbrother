@@ -4,10 +4,12 @@
   import Search from '@lucide/svelte/icons/search';
   import FolderTree from '@lucide/svelte/icons/folder-tree';
   import ListPlus from '@lucide/svelte/icons/list-plus';
+  import Settings from '@lucide/svelte/icons/settings';
   import ImportsPage from './routes/ImportsPage.svelte';
   import FilesPage from './routes/FilesPage.svelte';
   import MediaDirsPage from './routes/MediaDirsPage.svelte';
   import SubscriptionsPage from './routes/SubscriptionsPage.svelte';
+  import SettingsPage from './routes/SettingsPage.svelte';
   import ToastContainer from './lib/ToastContainer.svelte';
   import ShareImportDialog from './lib/ShareImportDialog.svelte';
 
@@ -69,6 +71,17 @@
               <FolderTree size={16} />
               <span>媒体目录</span>
             </Link>
+            <Link
+              to="/settings"
+              getProps={({ location }) => ({
+                class: location.pathname.startsWith('/settings')
+                  ? 'nav-link is-active'
+                  : 'nav-link',
+              })}
+            >
+              <Settings size={16} />
+              <span>系统设置</span>
+            </Link>
           </div>
           <div class="header-right">
             <ShareImportDialog />
@@ -82,6 +95,7 @@
       <Route path="/imports/*"><ImportsPage /></Route>
       <Route path="/files"><FilesPage /></Route>
       <Route path="/media"><MediaDirsPage /></Route>
+      <Route path="/settings"><SettingsPage /></Route>
       <Route path="/"><SubscriptionsPage /></Route>
     </main>
   </Router>
