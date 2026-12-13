@@ -44,7 +44,7 @@ pub(super) async fn list_media_dirs(
     State(ctx): State<ConsoleContext>,
     Query(query): Query<ListMediaDirsQuery>,
 ) -> Response {
-    let Some(svc) = ctx.delete_media_service.as_ref() else {
+    let Some(svc) = ctx.snapshot_delete_media_service() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "delete media service not available",
@@ -77,7 +77,7 @@ pub(super) async fn delete_media_dirs(
     State(ctx): State<ConsoleContext>,
     axum::Json(body): axum::Json<DeleteMediaDirsRequest>,
 ) -> Response {
-    let Some(svc) = ctx.delete_media_service.as_ref() else {
+    let Some(svc) = ctx.snapshot_delete_media_service() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "delete media service not available",

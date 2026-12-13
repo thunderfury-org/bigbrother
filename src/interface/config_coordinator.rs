@@ -59,7 +59,7 @@ impl From<AppError> for ConfigUpdateError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EditableSection {
+pub(crate) enum EditableSection {
     Pan123,
     Pan115,
     Pan1,
@@ -70,6 +70,16 @@ enum EditableSection {
     Emby,
     MediaServer,
     EmbyProxy,
+}
+
+#[async_trait::async_trait]
+pub(crate) trait ConfigReloadHandler: Send + Sync {
+    async fn on_section_updated(
+        &self,
+        section: EditableSection,
+        previous: &AppConfig,
+        current: &AppConfig,
+    );
 }
 
 impl EditableSection {
@@ -302,6 +312,7 @@ pub(crate) struct ConfigCoordinator {
     startup_snapshot: AppConfig,
     current: Arc<RwLock<AppConfig>>,
     write_lock: Arc<Mutex<()>>,
+    reload_handlers: Vec<Arc<dyn ConfigReloadHandler>>,
 }
 
 impl ConfigCoordinator {
@@ -311,18 +322,25 @@ impl ConfigCoordinator {
             current: Arc::new(RwLock::new(startup_snapshot.clone())),
             startup_snapshot,
             write_lock: Arc::new(Mutex::new(())),
+            reload_handlers: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_reload_handler(mut self, handler: Arc<dyn ConfigReloadHandler>) -> Self {
+        self.reload_handlers.push(handler);
+        self
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn current_config(&self) -> AppConfig {
+        self.current
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     pub(crate) fn read_view(&self) -> AppResult<ConfigView> {
         let disk_config = self.load_from_disk()?;
-        {
-            let mut guard = self
-                .current
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *guard = disk_config.clone();
-        }
         Ok(self.build_view(&disk_config))
     }
 
@@ -352,12 +370,18 @@ impl ConfigCoordinator {
                 )))
             })??;
 
-        {
+        let previous_runtime = {
             let mut guard = self
                 .current
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *guard = candidate.clone();
+            std::mem::replace(&mut *guard, candidate.clone())
+        };
+
+        for handler in &self.reload_handlers {
+            handler
+                .on_section_updated(parsed_section, &previous_runtime, &candidate)
+                .await;
         }
 
         Ok(self.build_view(&candidate))
@@ -1018,5 +1042,85 @@ mod tests {
                 preview: Some("密钥测试...三四五六".to_owned()),
             }
         );
+    }
+
+    #[tokio::test]
+    async fn reload_handler_receives_previous_and_current_and_read_view_does_not_overwrite_runtime()
+    {
+        use std::sync::atomic::AtomicUsize;
+
+        struct RecordingHandler {
+            events: std::sync::Mutex<Vec<(EditableSection, u64, u64)>>,
+        }
+
+        #[async_trait::async_trait]
+        impl ConfigReloadHandler for RecordingHandler {
+            async fn on_section_updated(
+                &self,
+                section: EditableSection,
+                previous: &AppConfig,
+                current: &AppConfig,
+            ) {
+                self.events.lock().unwrap().push((
+                    section,
+                    previous.pan115.get_request_interval_ms(),
+                    current.pan115.get_request_interval_ms(),
+                ));
+            }
+        }
+
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bigbrother-coordinator-test-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(dir.join("config")).unwrap();
+        let config_path = dir.join("config/config.yaml");
+        fs::write(&config_path, "pan115:\n  request_interval_ms: 1500\n").unwrap();
+
+        let startup = AppConfig {
+            pan115: crate::interface::cli::config::Pan115Config {
+                request_interval_ms: 1500,
+            },
+            ..AppConfig::default()
+        };
+        let handler = Arc::new(RecordingHandler {
+            events: std::sync::Mutex::new(Vec::new()),
+        });
+        let coordinator = ConfigCoordinator::new(config_path.clone(), startup)
+            .with_reload_handler(handler.clone());
+
+        // External file edit should be visible in read_view without overwriting current_config()
+        fs::write(&config_path, "pan115:\n  request_interval_ms: 900\n").unwrap();
+        let view = coordinator.read_view().unwrap();
+        assert_eq!(view.sections.pan115.request_interval_ms, 900);
+        assert_eq!(
+            coordinator
+                .current_config()
+                .pan115
+                .get_request_interval_ms(),
+            1500
+        );
+
+        // Saving via update_section invokes reload handler with previous runtime (1500) -> new (2200)
+        coordinator
+            .update_section("pan115", serde_json::json!({ "request_interval_ms": 2200 }))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            coordinator
+                .current_config()
+                .pan115
+                .get_request_interval_ms(),
+            2200
+        );
+        assert_eq!(
+            *handler.events.lock().unwrap(),
+            vec![(EditableSection::Pan115, 1500, 2200)]
+        );
+
+        let _ = fs::remove_dir_all(dir);
     }
 }

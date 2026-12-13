@@ -18,7 +18,7 @@ const MAX_TELEGRAM_DOCUMENT_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct ProcessMediaSourcesHandler {
-    pub processor: ObservationProcessor,
+    pub processor_factory: std::sync::Arc<dyn Fn() -> ObservationProcessor + Send + Sync>,
     pub notify_service: NotifyService,
     pub share_resolver: ShareResolverRuntimeService,
     pub bot: teloxide::Bot,
@@ -28,6 +28,8 @@ pub async fn on_process_media_sources(
     handler: ProcessMediaSourcesHandler,
     payload: ProcessMediaSources,
 ) -> AppResult<()> {
+    // Capture task snapshot at entry before share resolution & identification run.
+    let processor = (handler.processor_factory)();
     let reply_to = payload.source_reply_to_message_id();
     let source_context = payload.source_context().cloned();
     let error_prefix = error_prefix(&payload.source);
@@ -64,8 +66,7 @@ pub async fn on_process_media_sources(
         "Fetched raw files for media source observation"
     );
 
-    let notice = handler
-        .processor
+    let notice = processor
         .process(observation_from_payload(&payload, raw_files))
         .await?;
     deliver_observation_notice(
@@ -404,5 +405,200 @@ mod tests {
         .await;
 
         assert!(payloads.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn on_process_media_sources_captures_processor_snapshot_before_share_resolve() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use sea_orm::{ConnectOptions, Database};
+        use tokio::sync::Notify;
+        use wiremock::{
+            Mock, MockServer, Request, Respond, ResponseTemplate,
+            matchers::{method, path, query_param},
+        };
+
+        use super::{ProcessMediaSourcesHandler, on_process_media_sources};
+        use crate::{
+            application::{
+                file_index::FileIndexService,
+                import::{
+                    ImportedMedia, MediaIdentifier, MediaImporter,
+                    identify::{IdentifyOutcome, UnmatchedFile},
+                },
+                media_source_observation::ProcessObservationService,
+                recorded_import::RecordedImportService,
+            },
+            domain::import::inner::{Media, MediaFile},
+            infrastructure::{
+                client::{pan115, pan123},
+                event::publisher::EventBusPublisher,
+                event_bus::EventBus,
+                repo::{
+                    file_index::SeaOrmFileIndexRepository,
+                    import_record::SeaOrmImportRecordRepository,
+                    subscription::SeaOrmSubscriptionRepository,
+                },
+                share::{
+                    pan115::Pan115ShareService, pan123::Pan123ShareService,
+                    resolver::ShareResolverService,
+                },
+            },
+            migration::{Migrator, MigratorTrait},
+        };
+
+        #[derive(Clone)]
+        struct EmptyIdentifier;
+
+        #[async_trait::async_trait]
+        impl MediaIdentifier for EmptyIdentifier {
+            async fn identify(&self, _files: Vec<MediaFile>) -> AppResult<IdentifyOutcome> {
+                Ok(IdentifyOutcome {
+                    groups: Vec::new(),
+                    unmatched: Vec::new(),
+                })
+            }
+        }
+
+        #[derive(Clone)]
+        struct VersionedImporter {
+            version: usize,
+            recorded: Arc<Mutex<Vec<usize>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl MediaImporter for VersionedImporter {
+            async fn import_groups(
+                &self,
+                _groups: Vec<Media>,
+                _unmatched: Vec<UnmatchedFile>,
+            ) -> AppResult<Vec<ImportedMedia>> {
+                self.recorded.lock().unwrap().push(self.version);
+                Ok(Vec::new())
+            }
+        }
+
+        struct DelayedSnapResponder {
+            entered: Arc<Notify>,
+        }
+
+        impl Respond for DelayedSnapResponder {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                self.entered.notify_one();
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(350))
+                    .set_body_json(serde_json::json!({
+                        "state": true,
+                        "error": "",
+                        "errno": 0,
+                        "data": { "count": 0, "list": [] }
+                    }))
+            }
+        }
+
+        let mut options = ConnectOptions::new("sqlite::memory:");
+        options.sqlx_logging(false);
+        let db = Database::connect(options).await.unwrap();
+        Migrator::up(&db, None).await.unwrap();
+
+        let pan115_mock = MockServer::start().await;
+        let share_entered = Arc::new(Notify::new());
+        Mock::given(method("GET"))
+            .and(path("/webapi/share/snap"))
+            .and(query_param("share_code", "first"))
+            .respond_with(DelayedSnapResponder {
+                entered: share_entered.clone(),
+            })
+            .expect(1)
+            .mount(&pan115_mock)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/webapi/share/snap"))
+            .and(query_param("share_code", "second"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "state": true,
+                "error": "",
+                "errno": 0,
+                "data": { "count": 0, "list": [] }
+            })))
+            .expect(1)
+            .mount(&pan115_mock)
+            .await;
+
+        let active_version = Arc::new(AtomicUsize::new(1));
+        let recorded_versions = Arc::new(Mutex::new(Vec::new()));
+        let event_bus = EventBus::new(db.clone());
+        let file_index = FileIndexService::new(SeaOrmFileIndexRepository::new(db.clone()));
+        let recorded_import =
+            RecordedImportService::new(SeaOrmImportRecordRepository::new(db.clone()));
+        let sub_repo = SeaOrmSubscriptionRepository::new(db);
+
+        let processor_factory: Arc<dyn Fn() -> ProcessObservationService + Send + Sync> = {
+            let active_version = active_version.clone();
+            let recorded_versions = recorded_versions.clone();
+            Arc::new(move || {
+                ProcessObservationService::new(
+                    file_index.clone(),
+                    recorded_import.clone(),
+                    EmptyIdentifier,
+                    VersionedImporter {
+                        version: active_version.load(Ordering::SeqCst),
+                        recorded: recorded_versions.clone(),
+                    },
+                    sub_repo.clone(),
+                )
+            })
+        };
+
+        let share_resolver = ShareResolverService::new(
+            Pan123ShareService::new(pan123::Client::default()),
+            Pan115ShareService::new(pan115::Client::new_for_test_with_interval(
+                format!("{}/webapi/share/snap", pan115_mock.uri()),
+                Duration::from_millis(0),
+            )),
+        );
+        let handler = ProcessMediaSourcesHandler {
+            processor_factory,
+            notify_service: EventBusPublisher::new(event_bus),
+            share_resolver,
+            bot: teloxide::Bot::new("123456:dummy_token"),
+        };
+
+        let first_task = {
+            let handler = handler.clone();
+            tokio::spawn(async move {
+                on_process_media_sources(
+                    handler,
+                    ProcessMediaSources {
+                        source: MediaSource::ShareUrl("https://115.com/s/first?rc=abc".into()),
+                        description: None,
+                        source_context: None,
+                        channel_post: false,
+                        reply_to_message_id: None,
+                    },
+                )
+                .await
+            })
+        };
+
+        share_entered.notified().await;
+        active_version.store(2, Ordering::SeqCst);
+
+        first_task.await.unwrap().unwrap();
+        on_process_media_sources(
+            handler,
+            ProcessMediaSources {
+                source: MediaSource::ShareUrl("https://115.com/s/second?rc=abc".into()),
+                description: None,
+                source_context: None,
+                channel_post: false,
+                reply_to_message_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*recorded_versions.lock().unwrap(), vec![1, 2]);
+        pan115_mock.verify().await;
     }
 }

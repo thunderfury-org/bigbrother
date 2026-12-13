@@ -19,8 +19,11 @@
     createSecretFieldState,
     parseConfigApiError,
     pendingRestartLabel,
+    saveSectionToast,
+    sectionReloadBadge,
     sectionTabId,
     toSecretUpdate,
+    type ConfigSectionName,
     type SecretFieldState,
     type SettingsTabId,
   } from '../lib/settingsState';
@@ -261,10 +264,11 @@
       const updated = await updateConfigSection(section, payload);
       config = updated;
       syncSectionDraft(section, updated);
-      if (updated.pending_restart_sections.includes(section)) {
-        toasts.warning(`已保存「${label}」配置，需重启 BigBrother 服务后生效`);
+      const toast = saveSectionToast(section, label, updated.pending_restart_sections);
+      if (toast.kind === 'warning') {
+        toasts.warning(toast.message);
       } else {
-        toasts.success(`已保存「${label}」配置`);
+        toasts.success(toast.message);
       }
     } catch (err) {
       const parsed = parseConfigApiError(err);
@@ -428,6 +432,18 @@
     </div>
   {/if}
 
+  {#snippet sectionBadge(section: ConfigSectionName)}
+    {@const badge = sectionReloadBadge(section, pendingRestartSections)}
+    <span
+      class="section-pill"
+      class:is-live={badge.kind === 'live'}
+      class:is-warn={badge.kind === 'restart'}
+      class:is-readonly={badge.kind === 'readonly'}
+    >
+      {badge.label}
+    </span>
+  {/snippet}
+
   {#if loading && !config}
     <div class="settings-grid">
       <div class="panel">
@@ -505,9 +521,9 @@
           <div class="panel-header">
             <div>
               <h2 class="panel-title">123 云盘（Library Drive）</h2>
-              <p class="card-desc">用于媒体导入落库、目录管理与直链解析。仅保存凭据，不会自动发起外网登录。</p>
+              <p class="card-desc">用于媒体导入落库、目录管理与直链解析。仅保存凭据，不会自动发起外网登录；修改账号或鉴权地址会自动清除旧授权与目录缓存。</p>
             </div>
-            <span class="section-pill">config.yaml · pan123</span>
+            {@render sectionBadge('pan123')}
           </div>
 
           {#if sectionError.pan123}
@@ -579,7 +595,7 @@
               <h2 class="panel-title">123 分享社区（Community Source）</h2>
               <p class="card-desc">用于搜索社区帖子并在导入时回复解锁隐藏分享链接。</p>
             </div>
-            <span class="section-pill">config.yaml · pan1</span>
+            {@render sectionBadge('pan1')}
           </div>
 
           {#if sectionError.pan1}
@@ -645,7 +661,7 @@
               <h2 class="panel-title">115 分享解析（Pan115）</h2>
               <p class="card-desc">匿名解析公开 115 分享链接，可配置请求限流间隔以降低风控概率。</p>
             </div>
-            <span class="section-pill">config.yaml · pan115</span>
+            {@render sectionBadge('pan115')}
           </div>
 
           {#if sectionError.pan115}
@@ -695,7 +711,7 @@
               <h2 class="panel-title">媒体库路径（Library）</h2>
               <p class="card-desc">配置 Pan123 远端媒体库根目录与本地 `.strm` 映射目录。</p>
             </div>
-            <span class="section-pill">config.yaml · library</span>
+            {@render sectionBadge('library')}
           </div>
 
           {#if sectionError.library}
@@ -762,9 +778,7 @@
               <h2 class="panel-title">本地 STRM 重定向服务（Media Server）</h2>
               <p class="card-desc">用于生成 `.strm` 下载重定向地址与监听本地播放请求。</p>
             </div>
-            <span class="section-pill is-warn">
-              {isPendingRestart('media_server') ? '需重启生效（已变更）' : '需重启生效'}
-            </span>
+            {@render sectionBadge('media_server')}
           </div>
 
           {#if sectionError.media_server}
@@ -864,7 +878,7 @@
               <h2 class="panel-title">TMDB 元数据</h2>
               <p class="card-desc">用于影片/剧集识别、订阅搜索及规范目录命名。</p>
             </div>
-            <span class="section-pill">config.yaml · tmdb</span>
+            {@render sectionBadge('tmdb')}
           </div>
 
           {#if sectionError.tmdb}
@@ -904,7 +918,7 @@
               <h2 class="panel-title">OpenAI 标题解析（可选）</h2>
               <p class="card-desc">正则解析失败时的兜底 LLM 标题提取；留空则仅使用本地规则解析。</p>
             </div>
-            <span class="section-pill">config.yaml · openai</span>
+            {@render sectionBadge('openai')}
           </div>
 
           {#if sectionError.openai}
@@ -970,7 +984,7 @@
               <h2 class="panel-title">Telegram 机器人</h2>
               <p class="card-desc">接收私聊/频道媒体来源并推送导入结果；Bot Token 留空时保持静默待命。</p>
             </div>
-            <span class="section-pill">config.yaml · telegram</span>
+            {@render sectionBadge('telegram')}
           </div>
 
           {#if sectionError.telegram}
@@ -1041,7 +1055,7 @@
               <h2 class="panel-title">Emby 增量通知</h2>
               <p class="card-desc">在本地 `.strm` 或字幕变更后主动通知 Emby 扫描对应媒体路径。</p>
             </div>
-            <span class="section-pill">config.yaml · emby</span>
+            {@render sectionBadge('emby')}
           </div>
 
           {#if sectionError.emby}
@@ -1133,9 +1147,7 @@
               <h2 class="panel-title">Emby 播放代理（Emby Proxy）</h2>
               <p class="card-desc">反代 Emby 并将本地 `.strm` 直链改写为网盘真实下载地址（302 重定向）。</p>
             </div>
-            <span class="section-pill is-warn">
-              {isPendingRestart('emby_proxy') ? '需重启生效（已变更）' : '需重启生效'}
-            </span>
+            {@render sectionBadge('emby_proxy')}
           </div>
 
           {#if sectionError.emby_proxy}
@@ -1230,7 +1242,7 @@
               </h2>
               <p class="card-desc">控制当前 Web 控制台自身的 HTTP 监听参数。</p>
             </div>
-            <span class="section-pill is-readonly">只读</span>
+            {@render sectionBadge('console')}
           </div>
 
           <dl class="readonly-grid">
@@ -1322,6 +1334,12 @@
     border: 1px solid var(--color-bb-line);
     color: var(--color-bb-muted);
     background: rgba(255, 255, 255, 0.04);
+  }
+
+  .section-pill.is-live {
+    color: #34d399;
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.28);
   }
 
   .section-pill.is-warn {

@@ -191,10 +191,8 @@ pub(super) async fn rescan_subscription(
     State(ctx): State<ConsoleContext>,
     Path(id): Path<i64>,
 ) -> Response {
-    let Some((((import_service, identify_service), recorded_import), sub_repo)) = ctx
-        .import_service
-        .as_ref()
-        .zip(ctx.identify_service.as_ref())
+    let Some((((identify_service, import_service), recorded_import), sub_repo)) = ctx
+        .snapshot_import_pipeline()
         .zip(ctx.recorded_import.as_ref())
         .zip(ctx.subscription_repo.as_ref())
     else {
@@ -205,15 +203,12 @@ pub(super) async fn rescan_subscription(
             .into_response();
     };
 
-    let identifier = identify_service.as_ref().clone();
-    let importer = import_service.as_ref().clone();
-
     match crate::application::subscription::rescan::rescan_subscription(
         id,
         sub_repo.as_ref(),
         ctx.file_index_service.as_ref(),
-        &identifier,
-        &importer,
+        &identify_service,
+        import_service.as_ref(),
         recorded_import,
     )
     .await

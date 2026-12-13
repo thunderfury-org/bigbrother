@@ -47,6 +47,17 @@ impl PanLibraryGateway {
         }
     }
 
+    pub fn pan123_client(&self) -> pan123::Client {
+        self.pan123.clone()
+    }
+
+    pub fn clone_with_client(&self, pan123: pan123::Client) -> Self {
+        Self {
+            pan123,
+            dir_cache: self.dir_cache.clone(),
+        }
+    }
+
     async fn resolve_dir(&self, path: &str, create: bool) -> AppResult<Option<i64>> {
         let normalized = normalize_dir_path(path);
         {
@@ -892,6 +903,48 @@ mod tests {
 
         assert_eq!(first, 2);
         assert_eq!(second, 20);
+    }
+
+    #[tokio::test]
+    async fn new_gateway_clears_dir_cache_while_clone_with_client_preserves_cache() {
+        let server = MockServer::start().await;
+        let gateway_v1 = gateway(&server).await;
+        mock_list_sequence(
+            &server,
+            0,
+            vec![
+                vec![dir_json(100, "remote", 0)],
+                vec![dir_json(200, "remote", 0)],
+            ],
+        )
+        .await;
+
+        // 1. Warm dir cache
+        let first = gateway_v1.ensure_dir("/remote").await.unwrap();
+        assert_eq!(first, 100);
+
+        // 2. clone_with_client (e.g. password-only update) preserves cached root dir
+        let pw_client = gateway_v1.pan123_client().clone_with_password("pw2");
+        let gateway_pw = gateway_v1.clone_with_client(pw_client);
+        let second = gateway_pw.ensure_dir("/remote").await.unwrap();
+        assert_eq!(second, 100);
+
+        // 3. PanLibraryGateway::new with fresh client clears dir cache and re-queries root
+        let fresh_client =
+            gateway_v1
+                .pan123_client()
+                .clone_fresh_with_credentials("bob", "pw", &server.uri());
+        fresh_client
+            .set_token_for_test(
+                "test-token",
+                time::OffsetDateTime::now_utc() + time::Duration::hours(1),
+            )
+            .await;
+        let gateway_fresh = PanLibraryGateway::new(fresh_client);
+        let third = gateway_fresh.ensure_dir("/remote").await.unwrap();
+        assert_eq!(third, 200);
+
+        server.verify().await;
     }
 }
 

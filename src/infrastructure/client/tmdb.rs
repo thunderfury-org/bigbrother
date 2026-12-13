@@ -1,3 +1,5 @@
+use std::sync::{Arc, RwLock};
+
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{RequestError, RequestResult};
@@ -81,14 +83,14 @@ pub struct SearchTvResult {
 
 #[derive(Debug, Default, Clone)]
 pub struct Client {
-    api_key: String,
+    api_key: Arc<RwLock<String>>,
     host: String,
 }
 
 impl Client {
     pub fn new(api_key: &str) -> Self {
         Client {
-            api_key: api_key.to_owned(),
+            api_key: Arc::new(RwLock::new(api_key.to_owned())),
             host: TMDB_HOST.to_owned(),
         }
     }
@@ -96,8 +98,28 @@ impl Client {
     #[cfg(test)]
     pub(crate) fn with_host(api_key: &str, host: &str) -> Self {
         Client {
-            api_key: api_key.to_owned(),
-            host: host.to_owned(),
+            api_key: Arc::new(RwLock::new(api_key.to_owned())),
+            host: host.trim_end_matches('/').to_owned(),
+        }
+    }
+
+    pub fn update_api_key(&self, api_key: &str) {
+        let mut guard = self
+            .api_key
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = api_key.to_owned();
+    }
+
+    pub fn snapshot(&self) -> Self {
+        let api_key = self
+            .api_key
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        Self {
+            api_key: Arc::new(RwLock::new(api_key)),
+            host: self.host.clone(),
         }
     }
 
@@ -106,10 +128,15 @@ impl Client {
         url: &str,
         query: Option<Vec<(&str, &str)>>,
     ) -> RequestResult<T> {
+        let api_key = self
+            .api_key
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         let mut request_query = vec![
             ("language", "zh-CN"),
             ("include_adult", "true"),
-            ("api_key", &self.api_key),
+            ("api_key", api_key.as_str()),
         ];
         if let Some(q) = query {
             request_query.extend(q);
@@ -347,5 +374,73 @@ mod tests {
 
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].id, 1396);
+    }
+
+    #[tokio::test]
+    async fn update_api_key_propagates_to_cloned_clients() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/movie/10"))
+            .and(query_param("api_key", "old-key"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/movie/10"))
+            .and(query_param("api_key", "new-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": 10,
+                "title": "Updated Movie"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let tmdb = Client::with_host("old-key", &format!("{}/", server.uri()));
+        let cloned = tmdb.clone();
+
+        let err = cloned.get_movie_detail(10).await.unwrap_err();
+        assert!(matches!(err, RequestError::Unauthorized));
+
+        tmdb.update_api_key("new-key");
+        let detail = cloned.get_movie_detail(10).await.unwrap().unwrap();
+        assert_eq!(detail.title, "Updated Movie");
+    }
+
+    #[tokio::test]
+    async fn snapshot_is_isolated_from_subsequent_api_key_updates() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/movie/10"))
+            .and(query_param("api_key", "old-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": 10,
+                "title": "Old Key Movie"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/movie/10"))
+            .and(query_param("api_key", "new-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": 10,
+                "title": "New Key Movie"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let tmdb = Client::with_host("old-key", &server.uri());
+        let snap = tmdb.snapshot();
+        tmdb.update_api_key("new-key");
+
+        let snap_detail = snap.get_movie_detail(10).await.unwrap().unwrap();
+        assert_eq!(snap_detail.title, "Old Key Movie");
+        let live_detail = tmdb.get_movie_detail(10).await.unwrap().unwrap();
+        assert_eq!(live_detail.title, "New Key Movie");
+
+        server.verify().await;
     }
 }

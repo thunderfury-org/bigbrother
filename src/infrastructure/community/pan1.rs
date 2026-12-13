@@ -20,9 +20,11 @@ impl Pan1CommunityCatalog {
 #[async_trait::async_trait]
 impl CommunityCatalog for Pan1CommunityCatalog {
     async fn search_threads(&self, keyword: &str, limit: u64) -> AppResult<Vec<CommunityThread>> {
-        let url = search_url(self.client.base_url(), keyword);
-        let html = self.client.get_html(&url).await?;
-        let mut threads = parse_search_html(&html, self.client.base_url());
+        let client = self.client.snapshot();
+        let base_url = client.base_url();
+        let url = search_url(&base_url, keyword);
+        let html = client.get_html(&url).await?;
+        let mut threads = parse_search_html(&html, &base_url);
         if limit > 0 && threads.len() > limit as usize {
             threads.truncate(limit as usize);
         }
@@ -30,11 +32,10 @@ impl CommunityCatalog for Pan1CommunityCatalog {
     }
 
     async fn share_urls_for_thread(&self, tid: i64) -> AppResult<CommunityThreadShares> {
-        let html = self
-            .client
-            .get_html(&thread_url(self.client.base_url(), tid))
-            .await?;
-        let mut page = parse_thread_html(&html, tid, self.client.base_url());
+        let client = self.client.snapshot();
+        let base_url = client.base_url();
+        let html = client.get_html(&thread_url(&base_url, tid)).await?;
+        let mut page = parse_thread_html(&html, tid, &base_url);
         if !page.logged_in {
             return Err(AppError::Unauthorized(
                 "123panfx.com 未登录，请在 config.yaml 填写 pan1.cookie".into(),
@@ -42,12 +43,9 @@ impl CommunityCatalog for Pan1CommunityCatalog {
         }
 
         if page.hidden {
-            self.client.reply(tid).await?;
-            let html = self
-                .client
-                .get_html(&thread_url(self.client.base_url(), tid))
-                .await?;
-            page = parse_thread_html(&html, tid, self.client.base_url());
+            client.reply(tid).await?;
+            let html = client.get_html(&thread_url(&base_url, tid)).await?;
+            page = parse_thread_html(&html, tid, &base_url);
         }
 
         if page.hidden {
