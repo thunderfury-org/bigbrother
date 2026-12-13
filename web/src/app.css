@@ -651,6 +651,12 @@ a.cell-title:hover {
   border: 1px solid rgba(16, 185, 129, 0.25);
 }
 
+.banner-warn {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+}
+
 .empty,
 .loading {
   padding: 48px 0;

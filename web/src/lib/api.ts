@@ -413,3 +413,192 @@ export async function startLibrarySync(): Promise<LibrarySyncStatus> {
   throw new ApiError(res.status, body);
 }
 
+// ── Config & Settings ──
+
+export interface SecretStatus {
+  configured: boolean;
+  preview: string | null;
+}
+
+export type SecretUpdate =
+  | { action: 'keep' }
+  | { action: 'set'; value: string }
+  | { action: 'clear' };
+
+export interface Pan123ConfigView {
+  username: string;
+  password: SecretStatus;
+  auth_server_base_url: string;
+}
+
+export interface Pan115ConfigView {
+  request_interval_ms: number;
+}
+
+export interface Pan1ConfigView {
+  base_url: string;
+  cookie: SecretStatus;
+  reply_message: string;
+}
+
+export interface TmdbConfigView {
+  api_key: SecretStatus;
+}
+
+export interface OpenaiConfigView {
+  api_key: SecretStatus;
+  base_url: string;
+  model: string;
+}
+
+export interface TelegramConfigView {
+  bot_token: SecretStatus;
+  user_id: number;
+  api_url: string | null;
+}
+
+export interface LibraryConfigView {
+  remote_path: string;
+  local_path: string;
+}
+
+export interface EmbyPathMapping {
+  local_prefix: string;
+  emby_prefix: string;
+}
+
+export interface EmbyConfigView {
+  enable: boolean;
+  server_url: string | null;
+  api_key: SecretStatus;
+  path_mapping: EmbyPathMapping;
+}
+
+export interface MediaServerConfigView {
+  host: string;
+  port: number;
+  advertise_base_url: string | null;
+  effective_advertise_base_url: string;
+  strm_path_prefix: string;
+}
+
+export interface EmbyProxyConfigView {
+  enable: boolean;
+  host: string;
+  port: number;
+  upstream_base_url: string | null;
+  api_key: SecretStatus;
+}
+
+export interface ConsoleConfigView {
+  enable: boolean;
+  host: string;
+  port: number;
+  readonly: boolean;
+}
+
+export interface ConfigSectionsView {
+  pan123: Pan123ConfigView;
+  pan115: Pan115ConfigView;
+  pan1: Pan1ConfigView;
+  tmdb: TmdbConfigView;
+  openai: OpenaiConfigView;
+  telegram: TelegramConfigView;
+  library: LibraryConfigView;
+  emby: EmbyConfigView;
+  media_server: MediaServerConfigView;
+  emby_proxy: EmbyProxyConfigView;
+  console: ConsoleConfigView;
+}
+
+export interface ConfigResponse {
+  config_path: string;
+  pending_restart_sections: string[];
+  readonly_sections: string[];
+  sections: ConfigSectionsView;
+}
+
+export type EditableConfigSection =
+  | 'pan123'
+  | 'pan115'
+  | 'pan1'
+  | 'tmdb'
+  | 'openai'
+  | 'telegram'
+  | 'library'
+  | 'emby'
+  | 'media_server'
+  | 'emby_proxy';
+
+export interface ConfigSectionUpdateMap {
+  pan123: {
+    username: string;
+    password: SecretUpdate;
+    auth_server_base_url: string;
+  };
+  pan115: {
+    request_interval_ms: number;
+  };
+  pan1: {
+    base_url: string;
+    cookie: SecretUpdate;
+    reply_message: string;
+  };
+  tmdb: {
+    api_key: SecretUpdate;
+  };
+  openai: {
+    api_key: SecretUpdate;
+    base_url: string;
+    model: string;
+  };
+  telegram: {
+    bot_token: SecretUpdate;
+    user_id: number;
+    api_url: string | null;
+  };
+  library: {
+    remote_path: string;
+    local_path: string;
+  };
+  emby: {
+    enable: boolean;
+    server_url: string | null;
+    api_key: SecretUpdate;
+    path_mapping: EmbyPathMapping;
+  };
+  media_server: {
+    host: string;
+    port: number;
+    advertise_base_url: string | null;
+    strm_path_prefix: string;
+  };
+  emby_proxy: {
+    enable: boolean;
+    host: string;
+    port: number;
+    upstream_base_url: string | null;
+    api_key: SecretUpdate;
+  };
+}
+
+export async function getConfig(): Promise<ConfigResponse> {
+  return fetchJson<ConfigResponse>('/api/config');
+}
+
+export async function updateConfigSection<K extends EditableConfigSection>(
+  section: K,
+  payload: ConfigSectionUpdateMap[K],
+): Promise<ConfigResponse> {
+  const res = await fetch(`/api/config/${encodeURIComponent(section)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as ConfigResponse;
+}
+

@@ -16,6 +16,7 @@ use crate::{
         fs::tokio_file_store::TokioFileStore,
     },
     interface::{
+        config_coordinator::ConfigCoordinator,
         http,
         http::console::{self, ConsoleContext},
         http::media::{self, MediaServerContext},
@@ -179,6 +180,8 @@ pub(super) async fn run_with_shutdown(
     let emby_proxy_addr = emby_proxy_config.map(|config| config.addr);
 
     // Console
+    let config_coordinator =
+        ConfigCoordinator::new(config.config_file_path(), config.app_config().clone());
     let (console_addr, console_router) = if config.get_console_config().is_enabled() {
         let repo = ctx.import_record_repository().await?;
         let file_index_service = ctx.file_index_service().await?;
@@ -203,6 +206,7 @@ pub(super) async fn run_with_shutdown(
                     library.clone(),
                     library_update_notifier.clone(),
                 )),
+                config_coordinator,
             ))),
         )
     } else {
@@ -329,12 +333,18 @@ mod tests {
 
     impl TempServerDataDir {
         fn new() -> Self {
+            let dir = Self::new_empty();
+            fs::create_dir_all(dir.path.join("config")).unwrap();
+            dir
+        }
+
+        fn new_empty() -> Self {
             let counter = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
                 "bigbrother-server-test-{}-{counter}",
                 std::process::id()
             ));
-            fs::create_dir_all(path.join("config")).unwrap();
+            fs::create_dir_all(&path).unwrap();
             Self { path }
         }
 
@@ -367,6 +377,8 @@ mod tests {
 
         data_dir.write_config(&format!(
             r#"
+console:
+  enable: false
 telegram:
   bot_token: "123456:dummy_token"
   user_id: 123
@@ -440,6 +452,8 @@ library:
         let data_dir = TempServerDataDir::new();
         data_dir.write_config(&format!(
             r#"
+console:
+  enable: false
 telegram:
   bot_token: "123456:dummy_token"
   user_id: 123
@@ -483,6 +497,8 @@ library:
         let data_dir = TempServerDataDir::new();
         data_dir.write_config(
             r#"
+console:
+  enable: false
 telegram:
   bot_token: "123456:dummy_token"
   user_id: 123
@@ -519,5 +535,167 @@ library:
             }
             other => panic!("expected InvalidParameter error, got: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn server_starts_from_empty_data_dir_with_console_enabled_and_config_roundtrip() {
+        let data_dir = TempServerDataDir::new_empty();
+        assert!(!data_dir.path().join("config").exists());
+
+        let (trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
+        let data_dir_path = data_dir.path().to_str().unwrap().to_string();
+
+        let server_task = tokio::spawn(async move {
+            run_with_shutdown(&data_dir_path, async move {
+                let _ = trigger_rx.await;
+            })
+            .await
+        });
+
+        let client = reqwest::Client::new();
+        let mut ready = false;
+        for _ in 0..80 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if let Ok(resp) = client.get("http://127.0.0.1:3200/api/config").send().await
+                && resp.status() == reqwest::StatusCode::OK
+            {
+                ready = true;
+                let json: serde_json::Value = resp.json().await.unwrap();
+                assert_eq!(json["sections"]["console"]["enable"], true);
+                assert_eq!(json["sections"]["console"]["host"], "0.0.0.0");
+                assert_eq!(json["sections"]["console"]["port"], 3200);
+                assert_eq!(json["pending_restart_sections"], serde_json::json!([]));
+                break;
+            }
+        }
+        assert!(
+            ready,
+            "Console should start automatically on 3200 from an empty data directory"
+        );
+
+        // Saving library section creates config/config.yaml automatically
+        let lib_resp = client
+            .put("http://127.0.0.1:3200/api/config/library")
+            .json(&serde_json::json!({
+                "remote_path": "/Media",
+                "local_path": "/srv/strm"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(lib_resp.status(), reqwest::StatusCode::OK);
+        assert!(data_dir.path().join("config/config.yaml").exists());
+
+        // Changing media_server adds pending_restart_sections
+        let ms_resp = client
+            .put("http://127.0.0.1:3200/api/config/media_server")
+            .json(&serde_json::json!({
+                "host": "0.0.0.0",
+                "port": 3100,
+                "advertise_base_url": "https://stream.example.com",
+                "strm_path_prefix": "/d"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ms_resp.status(), reqwest::StatusCode::OK);
+        let ms_json: serde_json::Value = ms_resp.json().await.unwrap();
+        assert_eq!(
+            ms_json["pending_restart_sections"],
+            serde_json::json!(["media_server"])
+        );
+
+        // Reverting media_server back to startup defaults clears pending_restart_sections
+        let revert_resp = client
+            .put("http://127.0.0.1:3200/api/config/media_server")
+            .json(&serde_json::json!({
+                "host": "0.0.0.0",
+                "port": 3100,
+                "advertise_base_url": "",
+                "strm_path_prefix": "/d"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(revert_resp.status(), reqwest::StatusCode::OK);
+        let revert_json: serde_json::Value = revert_resp.json().await.unwrap();
+        assert_eq!(
+            revert_json["pending_restart_sections"],
+            serde_json::json!([])
+        );
+
+        trigger_tx.send(()).unwrap();
+        let join_res = tokio::time::timeout(Duration::from_secs(2), server_task)
+            .await
+            .expect("Server task should shut down cleanly");
+        assert!(join_res.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn server_with_empty_telegram_token_stays_idle_without_polling() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+
+        let data_dir = TempServerDataDir::new();
+        let media_port = free_port();
+        let console_port = free_port();
+        let mock_server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&mock_server)
+            .await;
+
+        data_dir.write_config(&format!(
+            r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+telegram:
+  bot_token: ""
+  user_id: 0
+  api_url: "{}"
+"#,
+            mock_server.uri()
+        ));
+
+        let (trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
+        let data_dir_path = data_dir.path().to_str().unwrap().to_string();
+        let server_task = tokio::spawn(async move {
+            run_with_shutdown(&data_dir_path, async move {
+                let _ = trigger_rx.await;
+            })
+            .await
+        });
+
+        let client = reqwest::Client::new();
+        let mut ready = false;
+        for _ in 0..60 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if let Ok(resp) = client
+                .get(format!("http://127.0.0.1:{console_port}/api/config"))
+                .send()
+                .await
+                && resp.status() == reqwest::StatusCode::OK
+            {
+                ready = true;
+                break;
+            }
+        }
+        assert!(ready, "Console endpoint should respond");
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!server_task.is_finished());
+
+        trigger_tx.send(()).unwrap();
+        let join_res = tokio::time::timeout(Duration::from_secs(2), server_task)
+            .await
+            .expect("Server task should shut down cleanly");
+        assert!(join_res.unwrap().is_ok());
+
+        mock_server.verify().await;
     }
 }

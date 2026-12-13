@@ -67,6 +67,13 @@ pub(crate) async fn run_with_retry(
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
     initial_retry_delay: Duration,
 ) {
+    if bot.token().trim().is_empty() {
+        info!("Telegram bot_token is empty; Telegram runtime staying idle");
+        let _ = shutdown_rx.wait_for(|&s| s).await;
+        info!("Shutting down idle Telegram bot runtime...");
+        return;
+    }
+
     let handler = dptree::entry()
         .branch(Update::filter_channel_post().endpoint(handle_channel_post))
         .branch(Update::filter_message().endpoint(handle_message));
@@ -659,5 +666,63 @@ mod tests {
 
         assert!(join_res.is_ok(), "telegram task should exit cleanly");
         stall_server.abort();
+    }
+
+    #[tokio::test]
+    async fn run_stays_idle_without_polling_when_bot_token_is_empty() {
+        use sea_orm_migration::MigratorTrait;
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+
+        for empty_token in ["", "   "] {
+            let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
+            options.sqlx_logging(false);
+            let db = sea_orm::Database::connect(options).await.unwrap();
+            crate::migration::Migrator::up(&db, None).await.unwrap();
+            let event_bus = crate::infrastructure::event_bus::EventBus::new(db);
+            let notify_service =
+                crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
+            let runtime = super::BotRuntime::new(super::BotRuntimeArgs {
+                user_id: teloxide::types::UserId(123),
+                notify_service,
+                event_bus,
+            });
+
+            let server = MockServer::start().await;
+            Mock::given(any())
+                .respond_with(ResponseTemplate::new(200))
+                .expect(0)
+                .mount(&server)
+                .await;
+
+            let bot = teloxide::Bot::new(empty_token)
+                .set_api_url(reqwest::Url::parse(&format!("{}/", server.uri())).unwrap());
+
+            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+
+            let handle = tokio::spawn(async move {
+                super::run_with_retry(
+                    bot,
+                    runtime,
+                    shutdown_rx,
+                    std::time::Duration::from_millis(20),
+                )
+                .await;
+            });
+
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            assert!(
+                !handle.is_finished(),
+                "idle telegram task should remain alive until shutdown"
+            );
+
+            shutdown_tx.send(true).unwrap();
+
+            let join_res = tokio::time::timeout(std::time::Duration::from_millis(500), handle)
+                .await
+                .expect("idle telegram task should stop cleanly on shutdown");
+            assert!(join_res.is_ok(), "idle telegram task should exit cleanly");
+
+            server.verify().await;
+        }
     }
 }
