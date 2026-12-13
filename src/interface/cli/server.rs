@@ -70,6 +70,7 @@ async fn run_with_shutdown_ctx(
     // Telegram
     let telegram_runtime =
         telegram::TelegramRuntimeHandle::from_config(config.get_telegram_config())?;
+    let telegram_document_stage = telegram::TelegramDocumentStage::new(config.get_cache_dir());
 
     // Emby proxy
     let emby_proxy_config = if config.get_emby_proxy_config().is_enabled() {
@@ -116,6 +117,7 @@ async fn run_with_shutdown_ctx(
         telegram: telegram_runtime.clone(),
         notify_service: EventBusPublisher::new(event_bus.clone()),
         event_bus: event_bus.clone(),
+        document_stage: telegram_document_stage.clone(),
     });
 
     // Event delivery
@@ -146,6 +148,7 @@ async fn run_with_shutdown_ctx(
         notify_service,
         share_resolver: ctx.share_resolver(),
         telegram: telegram_runtime.clone(),
+        document_stage: telegram_document_stage.clone(),
     };
 
     // Emby proxy server
@@ -276,6 +279,7 @@ async fn run_with_shutdown_ctx(
             info!("Event bus is running");
             let _ = shutdown_rx_event.wait_for(|&s| s).await;
             info!("Shutting down event bus...");
+            event_bus_for_delivery.shutdown().await;
             Ok::<(), AppError>(())
         },
         // Telegram bot runtime (config-driven managed task with automatic retry & hot-reload)
@@ -292,6 +296,17 @@ async fn run_with_shutdown_ctx(
                         match cache.clear_expired().await {
                             Ok(count) => info!("Cache cleanup completed: removed {} expired entries", count),
                             Err(e) => error!("Cache cleanup failed: {}", e),
+                        }
+                        match telegram_document_stage
+                            .cleanup_stale_temp_files(Duration::from_secs(3600))
+                            .await
+                        {
+                            Ok(count) if count > 0 => info!(
+                                "Telegram document stage cleanup removed {} stale temp files",
+                                count
+                            ),
+                            Ok(_) => {}
+                            Err(e) => error!("Telegram document stage temp cleanup failed: {}", e),
                         }
                     }
                     _ = async { let _ = shutdown_rx_cache.wait_for(|&s| s).await; } => {

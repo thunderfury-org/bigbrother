@@ -1,6 +1,7 @@
 use super::{
     BotRuntime, BotRuntimeArgs, NO_VALID_MEDIA_SOURCE_MESSAGE, SourceHandling,
-    TelegramRuntimeHandle, TelegramRuntimeSnapshot, decide_source_handling, import_start_message,
+    TelegramDocumentStage, TelegramRuntimeHandle, TelegramRuntimeSnapshot, decide_source_handling,
+    import_start_message,
 };
 use crate::interface::{
     cli::config::{AppConfig, TelegramConfig},
@@ -8,7 +9,38 @@ use crate::interface::{
     telegram::file_index::{MediaSource, extract_media_sources},
 };
 use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use teloxide::types::{Message, UserId};
+
+static MOD_TEST_STAGE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+struct TempStageRoot {
+    path: PathBuf,
+}
+
+impl TempStageRoot {
+    fn new() -> Self {
+        let idx = MOD_TEST_STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "bigbrother-mod-stage-test-{}-{idx}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempStageRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
 
 #[test]
 fn import_start_message_is_specific_for_single_share_url() {
@@ -152,7 +184,7 @@ fn runtime_snapshot_validates_user_id_and_api_url_even_when_token_is_empty() {
 async fn runtime_handle_apply_config_and_reload_handler_update_snapshots_atomically() {
     let initial = TelegramConfig::default();
     let handle = TelegramRuntimeHandle::from_config(&initial).unwrap();
-    assert!(handle.bot_snapshot().is_none());
+    assert!(handle.bot_for_origin(None).is_none());
     assert_eq!(handle.authorized_user_id(), UserId(0));
     assert!(handle.sender_target().is_none());
 
@@ -172,7 +204,7 @@ async fn runtime_handle_apply_config_and_reload_handler_update_snapshots_atomica
     handle
         .on_section_updated(EditableSection::Library, &prev_app, &next_app)
         .await;
-    assert!(handle.bot_snapshot().is_none());
+    assert!(handle.bot_for_origin(None).is_none());
 
     // Updating Telegram section refreshes bot, user_id, and api_url
     handle
@@ -205,9 +237,89 @@ async fn runtime_handle_apply_config_and_reload_handler_update_snapshots_atomica
             })
             .unwrap()
     );
-    assert!(handle.bot_snapshot().is_none());
+    assert!(handle.bot_for_origin(None).is_none());
     assert!(handle.sender_target().is_none());
     assert_eq!(handle.authorized_user_id(), UserId(1001));
+}
+
+#[test]
+fn runtime_handle_retains_origin_bots_across_token_switches_and_purges_on_clear() {
+    let key_a = super::telegram_bot_key("111:token_a").unwrap();
+    let key_b = super::telegram_bot_key("222:token_b").unwrap();
+    assert_ne!(key_a, key_b);
+    assert!(!key_a.contains("token_a"));
+    assert!(super::telegram_bot_key("   ").is_none());
+
+    let handle = TelegramRuntimeHandle::from_config(&TelegramConfig {
+        bot_token: "111:token_a".to_owned(),
+        user_id: 1001,
+        api_url: Some("http://127.0.0.1:9001".to_owned()),
+    })
+    .unwrap();
+
+    handle
+        .apply_config(&TelegramConfig {
+            bot_token: "222:token_b".to_owned(),
+            user_id: 2002,
+            api_url: Some("http://127.0.0.1:9002".to_owned()),
+        })
+        .unwrap();
+
+    let bot_a = handle.bot_for_origin(Some(&key_a)).unwrap();
+    assert_eq!(bot_a.token(), "111:token_a");
+    assert_eq!(bot_a.api_url().as_str(), "http://127.0.0.1:9001/");
+
+    let bot_b = handle.bot_for_origin(Some(&key_b)).unwrap();
+    assert_eq!(bot_b.token(), "222:token_b");
+    assert_eq!(bot_b.api_url().as_str(), "http://127.0.0.1:9002/");
+    assert_eq!(handle.bot_for_origin(None).unwrap().token(), "222:token_b");
+    assert!(handle.bot_for_origin(Some("missing-key")).is_none());
+
+    // Updating api_url for the same token replaces its retained bot in-place
+    handle
+        .apply_config(&TelegramConfig {
+            bot_token: "222:token_b".to_owned(),
+            user_id: 2002,
+            api_url: Some("http://127.0.0.1:9003".to_owned()),
+        })
+        .unwrap();
+    assert_eq!(
+        handle
+            .bot_for_origin(Some(&key_b))
+            .unwrap()
+            .api_url()
+            .as_str(),
+        "http://127.0.0.1:9003/"
+    );
+
+    // Bounded retention evicts oldest beyond MAX_RETAINED_BOTS
+    for idx in 0..super::MAX_RETAINED_BOTS {
+        handle
+            .apply_config(&TelegramConfig {
+                bot_token: format!("{idx}:token_{idx}"),
+                user_id: 2002,
+                api_url: Some("http://127.0.0.1:9004".to_owned()),
+            })
+            .unwrap();
+    }
+    assert!(handle.bot_for_origin(Some(&key_a)).is_none());
+
+    // Clearing bot_token purges all retained bots
+    handle
+        .apply_config(&TelegramConfig {
+            bot_token: String::new(),
+            user_id: 2002,
+            api_url: Some("http://127.0.0.1:9004".to_owned()),
+        })
+        .unwrap();
+    assert!(handle.bot_for_origin(None).is_none());
+    let last_key = super::telegram_bot_key(&format!(
+        "{}:token_{}",
+        super::MAX_RETAINED_BOTS - 1,
+        super::MAX_RETAINED_BOTS - 1
+    ))
+    .unwrap();
+    assert!(handle.bot_for_origin(Some(&last_key)).is_none());
 }
 
 #[tokio::test]
@@ -221,12 +333,14 @@ async fn run_does_not_panic_and_retries_on_network_failure() {
     let event_bus = crate::infrastructure::event_bus::EventBus::new(db);
     let notify_service =
         crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
+    let stage_root = TempStageRoot::new();
     let bot = teloxide::Bot::new("123456:dummy_token")
         .set_api_url(reqwest::Url::parse("http://127.0.0.1:1/").unwrap());
     let runtime = BotRuntime::new(BotRuntimeArgs {
         telegram: TelegramRuntimeHandle::from_bot_for_test(bot.clone(), 123),
         notify_service,
         event_bus,
+        document_stage: TelegramDocumentStage::new(stage_root.path()),
     });
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -335,12 +449,14 @@ async fn run_deletes_configured_webhook_before_polling() {
         .mount(&server)
         .await;
 
+    let stage_root = TempStageRoot::new();
     let bot = teloxide::Bot::new("123456:dummy_token")
         .set_api_url(reqwest::Url::parse(&format!("{}/", server.uri())).unwrap());
     let runtime = BotRuntime::new(BotRuntimeArgs {
         telegram: TelegramRuntimeHandle::from_bot_for_test(bot.clone(), 123),
         notify_service,
         event_bus,
+        document_stage: TelegramDocumentStage::new(stage_root.path()),
     });
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -393,12 +509,14 @@ async fn run_shutdown_cancels_in_flight_stalled_request_promptly() {
         }
     });
 
+    let stage_root = TempStageRoot::new();
     let bot = teloxide::Bot::new("123456:dummy_token")
         .set_api_url(reqwest::Url::parse(&format!("http://{addr}/")).unwrap());
     let runtime = BotRuntime::new(BotRuntimeArgs {
         telegram: TelegramRuntimeHandle::from_bot_for_test(bot.clone(), 123),
         notify_service,
         event_bus,
+        document_stage: TelegramDocumentStage::new(stage_root.path()),
     });
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -451,12 +569,14 @@ async fn run_stays_idle_without_polling_when_bot_token_is_empty() {
             .mount(&server)
             .await;
 
+        let stage_root = TempStageRoot::new();
         let bot = teloxide::Bot::new(empty_token)
             .set_api_url(reqwest::Url::parse(&format!("{}/", server.uri())).unwrap());
         let runtime = BotRuntime::new(BotRuntimeArgs {
             telegram: TelegramRuntimeHandle::from_bot_for_test(bot.clone(), 123),
             notify_service,
             event_bus,
+            document_stage: TelegramDocumentStage::new(stage_root.path()),
         });
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -488,7 +608,9 @@ async fn run_stays_idle_without_polling_when_bot_token_is_empty() {
     }
 }
 
-async fn test_bot_runtime(config: &TelegramConfig) -> (TelegramRuntimeHandle, BotRuntime) {
+async fn test_bot_runtime(
+    config: &TelegramConfig,
+) -> (TelegramRuntimeHandle, BotRuntime, TempStageRoot) {
     use sea_orm_migration::MigratorTrait;
 
     let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
@@ -499,12 +621,14 @@ async fn test_bot_runtime(config: &TelegramConfig) -> (TelegramRuntimeHandle, Bo
     let notify_service =
         crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
     let handle = TelegramRuntimeHandle::from_config(config).unwrap();
+    let stage_root = TempStageRoot::new();
     let runtime = BotRuntime::new(BotRuntimeArgs {
         telegram: handle.clone(),
         notify_service,
         event_bus,
+        document_stage: TelegramDocumentStage::new(stage_root.path()),
     });
-    (handle, runtime)
+    (handle, runtime, stage_root)
 }
 
 async fn mount_basic_telegram_mock(
@@ -614,7 +738,7 @@ async fn managed_runtime_idle_then_starts_reloads_and_returns_to_idle() {
     let (_me_b, poll_b) =
         mount_basic_telegram_mock(&mock_b, "222:token_b", Duration::from_millis(20)).await;
 
-    let (handle, runtime) = test_bot_runtime(&TelegramConfig::default()).await;
+    let (handle, runtime, _stage_root) = test_bot_runtime(&TelegramConfig::default()).await;
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
         super::run_managed_with_options(
@@ -746,7 +870,7 @@ async fn managed_runtime_forces_abort_when_old_poller_stalls_during_graceful_shu
     let (_new_me, new_poll) =
         mount_basic_telegram_mock(&mock_new, "222:fresh", Duration::from_millis(20)).await;
 
-    let (handle, runtime) = test_bot_runtime(&TelegramConfig {
+    let (handle, runtime, _stage_root) = test_bot_runtime(&TelegramConfig {
         bot_token: "111:stalled".to_owned(),
         user_id: 1001,
         api_url: Some(mock_stalled.uri()),
@@ -829,7 +953,7 @@ async fn managed_runtime_replaces_retry_backoff_immediately_on_config_update() {
     let (ok_me, _ok_poll) =
         mount_basic_telegram_mock(&mock_ok, "222:ok", Duration::from_millis(20)).await;
 
-    let (handle, runtime) = test_bot_runtime(&TelegramConfig {
+    let (handle, runtime, _stage_root) = test_bot_runtime(&TelegramConfig {
         bot_token: "111:dead".to_owned(),
         user_id: 1001,
         api_url: Some(mock_fail.uri()),
@@ -870,4 +994,296 @@ async fn managed_runtime_replaces_retry_backoff_immediately_on_config_update() {
         .await
         .expect("managed runtime should shut down cleanly")
         .unwrap();
+}
+
+async fn test_ingress_env(
+    bot_token: &str,
+    user_id: i64,
+    api_url: String,
+) -> (
+    sea_orm::DatabaseConnection,
+    teloxide::Bot,
+    BotRuntime,
+    TelegramDocumentStage,
+    TempStageRoot,
+) {
+    use sea_orm_migration::MigratorTrait;
+
+    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
+    options.sqlx_logging(false);
+    let db = sea_orm::Database::connect(options).await.unwrap();
+    crate::migration::Migrator::up(&db, None).await.unwrap();
+
+    let event_bus = crate::infrastructure::event_bus::EventBus::new(db.clone());
+    let notify_service =
+        crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
+    let handle = TelegramRuntimeHandle::from_config(&TelegramConfig {
+        bot_token: bot_token.to_owned(),
+        user_id,
+        api_url: Some(api_url),
+    })
+    .unwrap();
+    let bot = handle.bot_for_origin(None).unwrap();
+    let stage_root = TempStageRoot::new();
+    let stage = TelegramDocumentStage::new(stage_root.path());
+    let runtime = BotRuntime::new(BotRuntimeArgs {
+        telegram: handle,
+        notify_service,
+        event_bus,
+        document_stage: stage.clone(),
+    });
+    (db, bot, runtime, stage, stage_root)
+}
+
+fn private_document_message(user_id: i64, file_id: &str, file_name: &str) -> Message {
+    serde_json::from_value(json!({
+        "message_id": 11,
+        "date": 1_700_000_000,
+        "chat": {
+            "id": user_id,
+            "type": "private"
+        },
+        "from": {
+            "id": user_id,
+            "is_bot": false,
+            "first_name": "Operator"
+        },
+        "document": {
+            "file_id": file_id,
+            "file_unique_id": format!("uniq-{file_id}"),
+            "file_name": file_name,
+            "file_size": 31
+        }
+    }))
+    .unwrap()
+}
+
+fn channel_document_message(file_id: &str, file_name: &str) -> Message {
+    serde_json::from_value(json!({
+        "message_id": 321,
+        "date": 1_700_000_000,
+        "chat": {
+            "id": -1001234567890i64,
+            "title": "Public Channel",
+            "username": "test_channel",
+            "type": "channel"
+        },
+        "document": {
+            "file_id": file_id,
+            "file_unique_id": format!("uniq-{file_id}"),
+            "file_name": file_name,
+            "file_size": 31
+        }
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn ingress_stages_private_and_channel_documents_before_publishing() {
+    use crate::infrastructure::{event::store::SeaOrmEventStore, event_bus::Event};
+    use crate::interface::telegram::file_index::ProcessMediaSources;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/bot111:tok/GetFile"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "result": {
+                "file_id": "doc-staged",
+                "file_unique_id": "uniq-doc-staged",
+                "file_size": 31,
+                "file_path": "staged.json"
+            }
+        })))
+        .expect(2)
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/file/bot111:tok/staged.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(r#"{"commonPath":"/demo","files":[]}"#),
+        )
+        .expect(2)
+        .mount(&mock)
+        .await;
+
+    let (db, bot, runtime, stage, _root) = test_ingress_env("111:tok", 1001, mock.uri()).await;
+
+    super::handle_message(
+        bot.clone(),
+        runtime.clone(),
+        private_document_message(1001, "doc-staged", "staged.json"),
+    )
+    .await
+    .unwrap();
+    super::handle_channel_post(
+        bot.clone(),
+        runtime,
+        channel_document_message("doc-staged", "staged.json"),
+    )
+    .await
+    .unwrap();
+
+    mock.verify().await;
+
+    let store = SeaOrmEventStore::new(db);
+    let pending = store
+        .list_pending(ProcessMediaSources::NAME, 10)
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 2);
+
+    let expected_bot_key = super::telegram_bot_key(bot.token());
+    for record in &pending {
+        let payload: ProcessMediaSources = serde_json::from_str(&record.payload).unwrap();
+        assert_eq!(payload.telegram_bot_key, expected_bot_key);
+        let stage_key = payload
+            .staged_document_key
+            .as_deref()
+            .expect("staged_document_key should be populated at ingress");
+        assert_eq!(
+            stage.read_bytes(stage_key).await.unwrap(),
+            Some(br#"{"commonPath":"/demo","files":[]}"#.to_vec())
+        );
+    }
+
+    let notices = store
+        .list_pending(crate::application::ports::Message::NAME, 10)
+        .await
+        .unwrap();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].payload.contains("开始处理文件: staged.json"));
+}
+
+#[tokio::test]
+async fn ingress_skips_publishing_and_notifies_on_permanent_tg_document_error() {
+    use crate::infrastructure::{event::store::SeaOrmEventStore, event_bus::Event};
+    use crate::interface::telegram::file_index::ProcessMediaSources;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/bot111:tok/GetFile"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "result": {
+                "file_id": "doc-huge",
+                "file_unique_id": "uniq-doc-huge",
+                "file_size": super::document_stage::MAX_TELEGRAM_DOCUMENT_BYTES + 1,
+                "file_path": "huge.json"
+            }
+        })))
+        .expect(2)
+        .mount(&mock)
+        .await;
+
+    let (db, bot, runtime, _stage, _root) = test_ingress_env("111:tok", 1001, mock.uri()).await;
+
+    super::handle_message(
+        bot.clone(),
+        runtime.clone(),
+        private_document_message(1001, "doc-huge", "huge.json"),
+    )
+    .await
+    .unwrap();
+    super::handle_channel_post(
+        bot,
+        runtime,
+        channel_document_message("doc-huge", "huge.json"),
+    )
+    .await
+    .unwrap();
+
+    mock.verify().await;
+
+    let store = SeaOrmEventStore::new(db);
+    assert!(
+        store
+            .list_pending(ProcessMediaSources::NAME, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let notices = store
+        .list_pending(crate::application::ports::Message::NAME, 10)
+        .await
+        .unwrap();
+    assert_eq!(notices.len(), 2);
+    assert!(notices[0].payload.contains("JSON/CAS 文件处理失败"));
+    assert!(!notices[0].payload.contains("开始处理文件"));
+    assert!(notices[1].payload.contains("JSON/CAS 文件处理失败"));
+    assert!(notices[1].payload.contains("https://t.me/test_channel/321"));
+}
+
+#[tokio::test]
+async fn ingress_falls_back_to_deferred_fetch_when_retryable_download_exhausts_retries() {
+    use crate::infrastructure::{event::store::SeaOrmEventStore, event_bus::Event};
+    use crate::interface::telegram::file_index::ProcessMediaSources;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    let mock = MockServer::start().await;
+    let expected_attempts = (super::document_stage::DEFAULT_INGRESS_RETRY_DELAYS.len() + 1) as u64;
+    Mock::given(method("POST"))
+        .and(path("/bot111:tok/GetFile"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "result": {
+                "file_id": "doc-flaky",
+                "file_unique_id": "uniq-doc-flaky",
+                "file_size": 31,
+                "file_path": "flaky.json"
+            }
+        })))
+        .expect(expected_attempts)
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/file/bot111:tok/flaky.json"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(expected_attempts)
+        .mount(&mock)
+        .await;
+
+    let (db, bot, runtime, _stage, root) = test_ingress_env("111:tok", 1001, mock.uri()).await;
+
+    super::handle_message(
+        bot.clone(),
+        runtime,
+        private_document_message(1001, "doc-flaky", "flaky.json"),
+    )
+    .await
+    .unwrap();
+
+    mock.verify().await;
+
+    let store = SeaOrmEventStore::new(db);
+    let pending = store
+        .list_pending(ProcessMediaSources::NAME, 10)
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    let payload: ProcessMediaSources = serde_json::from_str(&pending[0].payload).unwrap();
+    assert_eq!(payload.staged_document_key, None);
+    assert_eq!(
+        payload.telegram_bot_key,
+        super::telegram_bot_key(bot.token())
+    );
+
+    let notices = store
+        .list_pending(crate::application::ports::Message::NAME, 10)
+        .await
+        .unwrap();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].payload.contains("开始处理文件: flaky.json"));
+    assert!(!root.path().join("telegram_documents").exists());
 }
