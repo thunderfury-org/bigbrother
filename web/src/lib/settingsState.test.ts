@@ -3,14 +3,18 @@ import { ApiError } from './api';
 import {
   cancelSecretClear,
   createSecretFieldState,
+  isHotReloadSection,
   markSecretClear,
   parseConfigApiError,
   pendingRestartLabel,
+  saveSectionToast,
   secretPlaceholder,
   secretStatusSummary,
+  sectionReloadBadge,
   sectionTabId,
   setSecretInput,
   toSecretUpdate,
+  type ConfigSectionName,
 } from './settingsState';
 
 describe('secret field tri-state helpers', () => {
@@ -89,5 +93,66 @@ describe('section labels and tabs', () => {
     expect(sectionTabId('telegram')).toBe('metadata');
     expect(sectionTabId('emby_proxy')).toBe('services');
     expect(sectionTabId('unknown')).toBeNull();
+  });
+
+  test('classifies live-reload, restart-required, and readonly config sections', () => {
+    const hotSections: ConfigSectionName[] = [
+      'pan123',
+      'pan115',
+      'pan1',
+      'tmdb',
+      'openai',
+      'emby',
+      'library',
+    ];
+    for (const sec of hotSections) {
+      expect(isHotReloadSection(sec)).toBe(true);
+      expect(sectionReloadBadge(sec, [])).toEqual({
+        kind: 'live',
+        label: '保存后立即生效',
+      });
+      expect(sectionReloadBadge(sec, ['media_server'])).toEqual({
+        kind: 'live',
+        label: '保存后立即生效',
+      });
+    }
+
+    const restartSections: ConfigSectionName[] = ['media_server', 'emby_proxy', 'telegram'];
+    for (const sec of restartSections) {
+      expect(isHotReloadSection(sec)).toBe(false);
+      expect(sectionReloadBadge(sec, [])).toEqual({
+        kind: 'restart',
+        label: '需重启生效',
+      });
+      expect(sectionReloadBadge(sec, [sec])).toEqual({
+        kind: 'restart',
+        label: '需重启生效（已变更）',
+      });
+    }
+
+    expect(isHotReloadSection('console')).toBe(false);
+    expect(sectionReloadBadge('console', [])).toEqual({
+      kind: 'readonly',
+      label: '只读 · 需重启生效',
+    });
+  });
+
+  test('computes save toast semantics across hot-reload, pending-restart, reverted, and interim telegram', () => {
+    expect(saveSectionToast('pan123', '123 云盘', [])).toEqual({
+      kind: 'success',
+      message: '已保存「123 云盘」配置，已立即生效',
+    });
+    expect(saveSectionToast('media_server', 'Media Server', ['media_server'])).toEqual({
+      kind: 'warning',
+      message: '已保存「Media Server」配置，需重启 BigBrother 服务后生效',
+    });
+    expect(saveSectionToast('media_server', 'Media Server', [])).toEqual({
+      kind: 'success',
+      message: '已保存「Media Server」配置',
+    });
+    expect(saveSectionToast('telegram', 'Telegram 机器人', [])).toEqual({
+      kind: 'warning',
+      message: '已保存「Telegram 机器人」配置，需重启 BigBrother 服务后生效',
+    });
   });
 });

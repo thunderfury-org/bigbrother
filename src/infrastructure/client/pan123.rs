@@ -7,12 +7,20 @@ fn normalize_auth_server_base_url(url: &str) -> String {
     }
 }
 
-use std::{collections::HashMap, fs, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    fs,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
 
 use base64::{Engine, engine::general_purpose};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use super::{RequestError, RequestResult, http};
 
@@ -178,15 +186,29 @@ struct OAuthParams {
 }
 
 #[derive(Debug, Default, Clone)]
-pub struct Client {
+struct Credentials {
     username: String,
     password: String,
     auth_server_base_url: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Client {
+    credentials: Arc<Credentials>,
     cache_dir: String,
     open_api_base: String,
     web_api_base: String,
     login_api_base: String,
     token: Arc<RwLock<Option<CachedToken>>>,
+    refresh_lock: Arc<Mutex<()>>,
+    auth_generation: Arc<AtomicU64>,
+    persist_token_cache: Arc<AtomicBool>,
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Self::new("", "", "", "")
+    }
 }
 
 impl Client {
@@ -196,16 +218,15 @@ impl Client {
         auth_server_base_url: &str,
         cache_dir: &str,
     ) -> Self {
-        Self {
-            username: username.to_owned(),
-            password: password.to_owned(),
-            auth_server_base_url: normalize_auth_server_base_url(auth_server_base_url),
-            cache_dir: cache_dir.to_owned(),
-            open_api_base: OPEN_API_BASE.to_owned(),
-            web_api_base: WEB_API_BASE.to_owned(),
-            login_api_base: LOGIN_API_BASE.to_owned(),
-            token: Arc::new(RwLock::new(None)),
-        }
+        Self::with_bases(
+            username,
+            password,
+            auth_server_base_url,
+            cache_dir,
+            OPEN_API_BASE,
+            WEB_API_BASE,
+            LOGIN_API_BASE,
+        )
     }
 
     #[cfg(test)]
@@ -216,28 +237,109 @@ impl Client {
         cache_dir: &str,
         open_api_base: &str,
     ) -> Self {
+        let base = open_api_base.trim_end_matches('/');
+        Self::with_bases(
+            username,
+            password,
+            auth_server_base_url,
+            cache_dir,
+            base,
+            base,
+            base,
+        )
+    }
+
+    fn with_bases(
+        username: &str,
+        password: &str,
+        auth_server_base_url: &str,
+        cache_dir: &str,
+        open_api_base: &str,
+        web_api_base: &str,
+        login_api_base: &str,
+    ) -> Self {
         Self {
-            username: username.to_owned(),
-            password: password.to_owned(),
-            auth_server_base_url: normalize_auth_server_base_url(auth_server_base_url),
+            credentials: Arc::new(Credentials {
+                username: username.to_owned(),
+                password: password.to_owned(),
+                auth_server_base_url: normalize_auth_server_base_url(auth_server_base_url),
+            }),
             cache_dir: cache_dir.to_owned(),
             open_api_base: open_api_base.to_owned(),
-            web_api_base: open_api_base.to_owned(),
-            login_api_base: open_api_base.to_owned(),
+            web_api_base: web_api_base.to_owned(),
+            login_api_base: login_api_base.to_owned(),
             token: Arc::new(RwLock::new(None)),
+            refresh_lock: Arc::new(Mutex::new(())),
+            auth_generation: Arc::new(AtomicU64::new(0)),
+            persist_token_cache: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    pub fn identity_differs(&self, username: &str, auth_server_base_url: &str) -> bool {
+        self.credentials.username.trim() != username.trim()
+            || self.credentials.auth_server_base_url
+                != normalize_auth_server_base_url(auth_server_base_url)
+    }
+
+    pub fn clone_with_password(&self, password: &str) -> Self {
+        let mut next = (*self.credentials).clone();
+        next.password = password.to_owned();
+        Self {
+            credentials: Arc::new(next),
+            cache_dir: self.cache_dir.clone(),
+            open_api_base: self.open_api_base.clone(),
+            web_api_base: self.web_api_base.clone(),
+            login_api_base: self.login_api_base.clone(),
+            token: self.token.clone(),
+            refresh_lock: self.refresh_lock.clone(),
+            auth_generation: self.auth_generation.clone(),
+            persist_token_cache: self.persist_token_cache.clone(),
         }
     }
 
     pub async fn clear_token_cache(&self) -> RequestResult<()> {
         let mut guard = self.token.write().await;
+        self.auth_generation.fetch_add(1, Ordering::SeqCst);
         *guard = None;
+        self.remove_token_cache_file();
+        Ok(())
+    }
+
+    /// Detach this client handle from on-disk token caching when switching accounts:
+    /// removes `open_api_token.json` immediately and prevents in-flight tasks holding this
+    /// snapshot from reading or overwriting the new account's disk cache, while preserving
+    /// any existing in-memory token so in-flight requests can finish cleanly.
+    pub async fn detach_token_cache(&self) {
+        let _guard = self.token.write().await;
+        self.persist_token_cache.store(false, Ordering::SeqCst);
+        self.auth_generation.fetch_add(1, Ordering::SeqCst);
+        self.remove_token_cache_file();
+    }
+
+    pub fn clone_fresh_with_credentials(
+        &self,
+        username: &str,
+        password: &str,
+        auth_server_base_url: &str,
+    ) -> Self {
+        Self::with_bases(
+            username,
+            password,
+            auth_server_base_url,
+            &self.cache_dir,
+            &self.open_api_base,
+            &self.web_api_base,
+            &self.login_api_base,
+        )
+    }
+
+    fn remove_token_cache_file(&self) {
         if !self.cache_dir.is_empty() {
             let path = format!("{}/{}", self.cache_dir, TOKEN_CACHE_FILE);
             if Path::new(&path).exists() {
                 let _ = fs::remove_file(&path);
             }
         }
-        Ok(())
     }
 
     #[cfg(test)]
@@ -626,29 +728,53 @@ impl Client {
             let token_guard = self.token.read().await;
             if let Some(t) = token_guard.as_ref()
                 && !self.is_expired(t)
+                && !t.access_token.is_empty()
             {
                 return Ok(t.access_token.to_owned());
             }
         }
 
-        let mut token_guard = self.token.write().await;
-        if let Some(t) = token_guard.as_ref()
-            && !self.is_expired(t)
+        let _refresh_guard = self.refresh_lock.lock().await;
+        let generation = self.auth_generation.load(Ordering::SeqCst);
+        let persist = self.persist_token_cache.load(Ordering::SeqCst);
+
         {
-            return Ok(t.access_token.to_owned());
+            let token_guard = self.token.read().await;
+            if let Some(t) = token_guard.as_ref()
+                && !self.is_expired(t)
+                && !t.access_token.is_empty()
+            {
+                return Ok(t.access_token.to_owned());
+            }
         }
 
-        if let Ok(Some(t)) = self.read_token_from_cache_file(TOKEN_CACHE_FILE)
+        if persist
+            && let Ok(Some(t)) = self.read_token_from_cache_file(TOKEN_CACHE_FILE)
             && !self.is_expired(&t)
             && !t.access_token.is_empty()
         {
-            *token_guard = Some(t.clone());
+            let mut token_guard = self.token.write().await;
+            if self.auth_generation.load(Ordering::SeqCst) == generation
+                && self.persist_token_cache.load(Ordering::SeqCst)
+            {
+                *token_guard = Some(t.clone());
+            }
             return Ok(t.access_token.to_owned());
         }
 
-        let cached = self.get_access_token().await?;
-        self.write_token_to_cache_file(TOKEN_CACHE_FILE, &cached)?;
-        *token_guard = Some(cached.clone());
+        let cached = self
+            .get_access_token_with(&self.credentials, persist)
+            .await?;
+        let mut token_guard = self.token.write().await;
+        let still_same_gen = self.auth_generation.load(Ordering::SeqCst) == generation;
+        let still_persist = self.persist_token_cache.load(Ordering::SeqCst);
+        if still_same_gen && still_persist {
+            self.write_token_to_cache_file(TOKEN_CACHE_FILE, &cached)?;
+            *token_guard = Some(cached.clone());
+        } else if !still_persist {
+            // Detached in-flight snapshot: keep token in memory only; never write to disk cache.
+            *token_guard = Some(cached.clone());
+        }
         Ok(cached.access_token.to_owned())
     }
 
@@ -742,8 +868,8 @@ impl Client {
         token.expired_at - time::Duration::seconds(60) <= time::OffsetDateTime::now_utc()
     }
 
-    async fn fetch_oauth_params(&self) -> RequestResult<OAuthParams> {
-        let requests_url = format!("{}/123cloud/requests", self.auth_server_base_url);
+    async fn fetch_oauth_params(&self, auth_server_base_url: &str) -> RequestResult<OAuthParams> {
+        let requests_url = format!("{}/123cloud/requests", auth_server_base_url);
         let resp: AuthRequestsResp = http::get(
             &requests_url,
             Some(vec![
@@ -806,8 +932,8 @@ impl Client {
         })
     }
 
-    async fn login_web(&self) -> RequestResult<String> {
-        if self.username.trim().is_empty() || self.password.trim().is_empty() {
+    async fn login_web(&self, creds: &Credentials) -> RequestResult<String> {
+        if creds.username.trim().is_empty() || creds.password.trim().is_empty() {
             return Err(RequestError::Other(
                 "123pan username or password is not configured".to_string(),
             ));
@@ -815,8 +941,8 @@ impl Client {
 
         let login_url = format!("{}/api/user/sign_in", self.login_api_base);
         let body = json!({
-            "passport": self.username.trim(),
-            "password": self.password.trim(),
+            "passport": creds.username.trim(),
+            "password": creds.password.trim(),
             "remember": true,
         });
 
@@ -844,9 +970,12 @@ impl Client {
         Ok(web_token)
     }
 
-    async fn reauthorize_with_credentials(&self) -> RequestResult<CachedToken> {
-        let oauth_params = self.fetch_oauth_params().await?;
-        let web_token = self.login_web().await?;
+    async fn reauthorize_with_credentials(
+        &self,
+        creds: &Credentials,
+    ) -> RequestResult<CachedToken> {
+        let oauth_params = self.fetch_oauth_params(&creds.auth_server_base_url).await?;
+        let web_token = self.login_web(creds).await?;
 
         let authorize_url = format!("{}/api/v1/oauth2/user/authorize", self.open_api_base);
         let query = vec![
@@ -886,7 +1015,7 @@ impl Client {
         let callback_url = if auth_loc.starts_with("http://") || auth_loc.starts_with("https://") {
             auth_loc.to_string()
         } else {
-            format!("{}{}", self.auth_server_base_url, auth_loc)
+            format!("{}{}", creds.auth_server_base_url, auth_loc)
         };
 
         let cb_resp = no_redirect_client
@@ -945,9 +1074,10 @@ impl Client {
 
     async fn refresh_token_via_auth_server(
         &self,
+        auth_server_base_url: &str,
         refresh_token: &str,
     ) -> RequestResult<CachedToken> {
-        let renew_url = format!("{}/123cloud/renewapi", self.auth_server_base_url);
+        let renew_url = format!("{}/123cloud/renewapi", auth_server_base_url);
         let resp: RefreshTokenResp = http::get(
             &renew_url,
             Some(vec![
@@ -998,16 +1128,32 @@ impl Client {
         })
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn get_access_token(&self) -> RequestResult<CachedToken> {
-        let cached_rt = self
-            .read_token_from_cache_file(TOKEN_CACHE_FILE)
-            .ok()
-            .flatten()
-            .map(|t| t.refresh_token)
-            .filter(|s| !s.trim().is_empty());
+        let persist = self.persist_token_cache.load(Ordering::SeqCst);
+        self.get_access_token_with(&self.credentials, persist).await
+    }
+
+    async fn get_access_token_with(
+        &self,
+        creds: &Credentials,
+        allow_disk_refresh_token: bool,
+    ) -> RequestResult<CachedToken> {
+        let cached_rt = if allow_disk_refresh_token {
+            self.read_token_from_cache_file(TOKEN_CACHE_FILE)
+                .ok()
+                .flatten()
+                .map(|t| t.refresh_token)
+                .filter(|s| !s.trim().is_empty())
+        } else {
+            None
+        };
 
         if let Some(rt) = cached_rt {
-            match self.refresh_token_via_auth_server(&rt).await {
+            match self
+                .refresh_token_via_auth_server(&creds.auth_server_base_url, &rt)
+                .await
+            {
                 Ok(token) => return Ok(token),
                 Err(e) => {
                     tracing::warn!(
@@ -1018,7 +1164,7 @@ impl Client {
             }
         }
 
-        self.reauthorize_with_credentials().await
+        self.reauthorize_with_credentials(creds).await
     }
 }
 
@@ -1992,6 +2138,126 @@ mod tests {
         let token = client.get_access_token().await.unwrap();
         assert_eq!(token.access_token, "recovered-access-token");
         assert_eq!(token.refresh_token, "recovered-refresh-token");
+
+        let _ = fs::remove_dir_all(cache_dir);
+    }
+
+    #[tokio::test]
+    async fn identity_differs_clone_with_password_detach_and_clone_fresh() {
+        let server = MockServer::start().await;
+        let cache_dir = unique_cache_dir();
+
+        let client = Client::with_open_api_base(
+            "alice",
+            "pass-1",
+            &format!("{}/", server.uri()),
+            &cache_dir,
+            &format!("{}/", server.uri()),
+        );
+        assert!(!client.identity_differs(" alice ", &server.uri()));
+        assert!(!client.identity_differs("alice", &format!("{}/", server.uri())));
+        assert!(client.identity_differs("bob", &server.uri()));
+        assert!(client.identity_differs("alice", "https://other-auth.example.com"));
+
+        // Seed disk + memory token cache
+        let cached = CachedToken {
+            access_token: "alice-token".to_string(),
+            refresh_token: "alice-refresh".to_string(),
+            expired_at: time::OffsetDateTime::now_utc() + time::Duration::hours(1),
+        };
+        client
+            .write_token_to_cache_file(TOKEN_CACHE_FILE, &cached)
+            .unwrap();
+        client
+            .set_token_for_test(
+                "alice-token",
+                time::OffsetDateTime::now_utc() + time::Duration::hours(1),
+            )
+            .await;
+
+        let cache_file = Path::new(&cache_dir).join(TOKEN_CACHE_FILE);
+        assert!(cache_file.exists());
+
+        // clone_with_password keeps cached disk + memory token while isolating in-flight credentials
+        let pw_updated = client.clone_with_password("pass-2");
+        assert!(!pw_updated.identity_differs("alice", &server.uri()));
+        assert_eq!(client.credentials.password, "pass-1");
+        assert_eq!(pw_updated.credentials.password, "pass-2");
+        assert!(cache_file.exists());
+        assert_eq!(pw_updated.get_token().await.unwrap(), "alice-token");
+        assert_eq!(client.get_token().await.unwrap(), "alice-token");
+
+        // Detach removes disk cache immediately while keeping in-memory token for in-flight snapshot
+        client.detach_token_cache().await;
+        assert!(!cache_file.exists());
+        assert_eq!(client.get_token().await.unwrap(), "alice-token");
+
+        // Expired detached client re-authorizes in memory ONLY and does NOT write to disk cache
+        client
+            .set_token_for_test(
+                "expired",
+                time::OffsetDateTime::now_utc() - time::Duration::minutes(10),
+            )
+            .await;
+        let auth_url = format!(
+            "{}/auth?client_id=cid&redirect_uri={}/callback&scope=user:base&state=OpenList",
+            server.uri(),
+            server.uri()
+        );
+        Mock::given(method("GET"))
+            .and(path("/123cloud/requests"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": auth_url
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/user/sign_in"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "token": "jwt-alice" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/oauth2/user/authorize"))
+            .respond_with(ResponseTemplate::new(302).insert_header(
+                "Location",
+                format!("{}/callback?code=c1&state=OpenList", server.uri()),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let fragment = general_purpose::STANDARD.encode(
+            serde_json::json!({
+                "access_token": "alice-inflight-token",
+                "refresh_token": "alice-inflight-rt",
+            })
+            .to_string(),
+        );
+        Mock::given(method("GET"))
+            .and(path("/callback"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("Location", format!("{}/#{}", server.uri(), fragment)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        assert_eq!(client.get_token().await.unwrap(), "alice-inflight-token");
+        assert!(
+            !cache_file.exists(),
+            "detached client must not write back to disk cache"
+        );
+
+        // Fresh client inherits open_api_base/cache_dir but starts with empty token & persist=true
+        let fresh = client.clone_fresh_with_credentials("bob", "bob-pass", &server.uri());
+        assert!(!fresh.identity_differs("bob", &server.uri()));
+        assert!(fresh.token.read().await.is_none());
 
         let _ = fs::remove_dir_all(cache_dir);
     }

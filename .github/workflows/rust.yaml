@@ -44,12 +44,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Lint
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy -- -D warnings
+        run: make lint
 
       - name: Test
-        run: cargo test
-
-      - name: Web tests
-        run: pnpm -C web test
+        run: make test

@@ -1,7 +1,26 @@
-import { ApiError, type SecretStatus, type SecretUpdate } from './api';
+import { ApiError, type EditableConfigSection, type SecretStatus, type SecretUpdate } from './api';
 
 export type SecretKind = 'password' | 'secret';
 export type SettingsTabId = 'drives' | 'media' | 'metadata' | 'services';
+export type ConfigSectionName = EditableConfigSection | 'console';
+export type SectionReloadKind = 'live' | 'restart' | 'readonly';
+
+export interface SectionReloadBadge {
+  kind: SectionReloadKind;
+  label: string;
+}
+
+// Interim boundary (#201): ADR-0004 also classifies `telegram` as hot-reloaded;
+// #202 implements Telegram runtime hot-reload and moves `telegram` into HOT_RELOAD_SECTIONS.
+const HOT_RELOAD_SECTIONS: ReadonlySet<ConfigSectionName> = new Set<ConfigSectionName>([
+  'pan123',
+  'pan115',
+  'pan1',
+  'tmdb',
+  'openai',
+  'emby',
+  'library',
+]);
 
 export interface SecretFieldState {
   status: SecretStatus;
@@ -158,4 +177,54 @@ export function sectionTabId(section: string): SettingsTabId | null {
     default:
       return null;
   }
+}
+
+export function isHotReloadSection(section: ConfigSectionName): boolean {
+  return HOT_RELOAD_SECTIONS.has(section);
+}
+
+export function sectionReloadBadge(
+  section: ConfigSectionName,
+  pendingRestartSections: readonly string[],
+): SectionReloadBadge {
+  if (section === 'console') {
+    return { kind: 'readonly', label: '只读 · 需重启生效' };
+  }
+  if (isHotReloadSection(section)) {
+    return { kind: 'live', label: '保存后立即生效' };
+  }
+  return {
+    kind: 'restart',
+    label: pendingRestartSections.includes(section) ? '需重启生效（已变更）' : '需重启生效',
+  };
+}
+
+export interface SectionSaveToast {
+  kind: 'success' | 'warning';
+  message: string;
+}
+
+export function saveSectionToast(
+  section: EditableConfigSection,
+  label: string,
+  pendingRestartSections: readonly string[],
+): SectionSaveToast {
+  // Interim boundary (#201): `telegram` is not yet hot-reloaded until #202 and is intentionally
+  // omitted from backend `pending_restart_sections` (per ADR-0004).
+  if (pendingRestartSections.includes(section) || section === 'telegram') {
+    return {
+      kind: 'warning',
+      message: `已保存「${label}」配置，需重启 BigBrother 服务后生效`,
+    };
+  }
+  if (isHotReloadSection(section)) {
+    return {
+      kind: 'success',
+      message: `已保存「${label}」配置，已立即生效`,
+    };
+  }
+  return {
+    kind: 'success',
+    message: `已保存「${label}」配置`,
+  };
 }

@@ -49,7 +49,7 @@ pub(super) async fn search_threads(
     State(ctx): State<ConsoleContext>,
     Query(query): Query<SearchQuery>,
 ) -> Response {
-    let Some(catalog) = ctx.community_catalog.as_ref() else {
+    let Some(catalog) = ctx.snapshot_community_catalog() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "community search is not available",
@@ -70,17 +70,15 @@ pub(super) async fn import_threads(
     State(ctx): State<ConsoleContext>,
     axum::Json(body): axum::Json<ImportThreadsRequest>,
 ) -> Response {
-    let Some(catalog) = ctx.community_catalog.as_ref() else {
+    let Some(catalog) = ctx.snapshot_community_catalog() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "community search is not available",
         )
             .into_response();
     };
-    let Some(((import_service, identify_service), recorded_import)) = ctx
-        .import_service
-        .as_ref()
-        .zip(ctx.identify_service.as_ref())
+    let Some(((identify_service, import_service), recorded_import)) = ctx
+        .snapshot_import_pipeline()
         .zip(ctx.recorded_import.as_ref())
     else {
         return (
@@ -106,7 +104,7 @@ pub(super) async fn import_threads(
         .import_threads(
             &body.tids,
             share_resolver.as_ref(),
-            identify_service.as_ref(),
+            &identify_service,
             import_service.as_ref(),
             recorded_import.as_ref(),
         )

@@ -27,10 +27,8 @@ pub(super) async fn import_share(
         return (StatusCode::BAD_REQUEST, "url must not be empty").into_response();
     }
 
-    let Some(((import_service, identify_service), recorded_import)) = ctx
-        .import_service
-        .as_ref()
-        .zip(ctx.identify_service.as_ref())
+    let Some(((identify_service, import_service), recorded_import)) = ctx
+        .snapshot_import_pipeline()
         .zip(ctx.recorded_import.as_ref())
     else {
         return (
@@ -53,7 +51,7 @@ pub(super) async fn import_share(
             source_for_share_url(url),
             body.description,
             share_resolver.as_ref(),
-            identify_service.as_ref(),
+            &identify_service,
             import_service.as_ref(),
             recorded_import.as_ref(),
         )

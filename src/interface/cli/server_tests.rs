@@ -1,0 +1,2213 @@
+use super::*;
+use std::{
+    fs,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
+
+static TEMP_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+struct TempServerDataDir {
+    path: PathBuf,
+}
+
+impl TempServerDataDir {
+    fn new() -> Self {
+        let dir = Self::new_empty();
+        fs::create_dir_all(dir.path.join("config")).unwrap();
+        dir
+    }
+
+    fn new_empty() -> Self {
+        let counter = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "bigbrother-server-test-{}-{counter}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn write_config(&self, config: &str) {
+        fs::write(self.path.join("config/config.yaml"), config).unwrap();
+    }
+}
+
+impl Drop for TempServerDataDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    port
+}
+
+#[tokio::test]
+async fn server_starts_http_and_degrades_when_telegram_network_fails() {
+    let data_dir = TempServerDataDir::new();
+    let media_port = free_port();
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: false
+telegram:
+  bot_token: "123456:dummy_token"
+  user_id: 123
+  api_url: "http://127.0.0.1:1/"
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+  strm_path_prefix: "/strm"
+library:
+  remote_path: "/remote"
+  local_path: "/local"
+"#
+    ));
+
+    let (trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
+    let data_dir_path = data_dir.path().to_str().unwrap().to_string();
+
+    let server_task = tokio::spawn(async move {
+        run_with_shutdown(&data_dir_path, async move {
+            let _ = trigger_rx.await;
+        })
+        .await
+    });
+
+    // Poll HTTP media server until ready (proves HTTP started and is not blocked by Telegram)
+    let media_addr = format!("127.0.0.1:{media_port}");
+    let mut connected = false;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if tokio::net::TcpStream::connect(&media_addr).await.is_ok() {
+            connected = true;
+            break;
+        }
+    }
+    assert!(
+        connected,
+        "Media server HTTP interface should be accessible even if Telegram fails"
+    );
+
+    // Verify that HTTP server responds to requests
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!("http://{media_addr}/unknown-path"))
+        .send()
+        .await;
+    assert!(resp.is_ok(), "HTTP server should respond to requests");
+
+    // Verify server task is still alive (degraded mode, not aborted)
+    assert!(
+        !server_task.is_finished(),
+        "Server task should still be running in degraded mode"
+    );
+
+    // Trigger graceful shutdown
+    trigger_tx.send(()).unwrap();
+
+    // The server should shut down cleanly within 1 second without hanging
+    let join_res = tokio::time::timeout(Duration::from_secs(1), server_task)
+        .await
+        .expect("Server task should shut down cleanly without hanging");
+
+    let app_res = join_res.expect("Server task should join without panic");
+    assert!(app_res.is_ok(), "Server should exit cleanly with Ok(())");
+}
+
+#[tokio::test]
+async fn server_fails_fast_when_http_port_is_in_use() {
+    let occupied_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let occupied_port = occupied_listener.local_addr().unwrap().port();
+
+    let data_dir = TempServerDataDir::new();
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: false
+telegram:
+  bot_token: "123456:dummy_token"
+  user_id: 123
+  api_url: "http://127.0.0.1:1/"
+media_server:
+  host: "127.0.0.1"
+  port: {occupied_port}
+  strm_path_prefix: "/strm"
+library:
+  remote_path: "/remote"
+  local_path: "/local"
+"#
+    ));
+
+    let (_trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
+    let data_dir_path = data_dir.path().to_str().unwrap().to_string();
+
+    let server_task = tokio::spawn(async move {
+        run_with_shutdown(&data_dir_path, async move {
+            let _ = trigger_rx.await;
+        })
+        .await
+    });
+
+    // The server should fail fast because port is already bound, without hanging in tokio::join!
+    let join_res = tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .expect("Server should fail fast when port is occupied and not hang");
+
+    let app_res = join_res.expect("Server task should join without panic");
+    assert!(
+        app_res.is_err(),
+        "Server should return Err on port conflict"
+    );
+
+    drop(occupied_listener);
+}
+
+#[tokio::test]
+async fn server_fails_fast_when_telegram_api_url_is_invalid() {
+    let data_dir = TempServerDataDir::new();
+    data_dir.write_config(
+        r#"
+console:
+  enable: false
+telegram:
+  bot_token: "123456:dummy_token"
+  user_id: 123
+  api_url: "localhost:8081"
+media_server:
+  host: "127.0.0.1"
+  port: 0
+  strm_path_prefix: "/strm"
+library:
+  remote_path: "/remote"
+  local_path: "/local"
+"#,
+    );
+
+    let (_trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
+    let data_dir_path = data_dir.path().to_str().unwrap().to_string();
+
+    let server_task = tokio::spawn(async move {
+        run_with_shutdown(&data_dir_path, async move {
+            let _ = trigger_rx.await;
+        })
+        .await
+    });
+
+    let join_res = tokio::time::timeout(Duration::from_secs(5), server_task)
+        .await
+        .expect("Server should fail fast on invalid telegram api_url and not hang");
+
+    let app_res = join_res.expect("Server task should join without panic");
+    match app_res {
+        Err(AppError::InvalidParameter(msg)) => {
+            assert!(msg.contains("invalid telegram api_url"));
+            assert!(msg.contains("localhost:8081"));
+        }
+        other => panic!("expected InvalidParameter error, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn server_starts_from_empty_data_dir_with_console_enabled_and_config_roundtrip() {
+    let data_dir = TempServerDataDir::new_empty();
+    assert!(!data_dir.path().join("config").exists());
+
+    let (trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
+    let data_dir_path = data_dir.path().to_str().unwrap().to_string();
+
+    let server_task = tokio::spawn(async move {
+        run_with_shutdown(&data_dir_path, async move {
+            let _ = trigger_rx.await;
+        })
+        .await
+    });
+
+    let client = reqwest::Client::new();
+    let mut ready = false;
+    for _ in 0..80 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if let Ok(resp) = client.get("http://127.0.0.1:3200/api/config").send().await
+            && resp.status() == reqwest::StatusCode::OK
+        {
+            ready = true;
+            let json: serde_json::Value = resp.json().await.unwrap();
+            assert_eq!(json["sections"]["console"]["enable"], true);
+            assert_eq!(json["sections"]["console"]["host"], "0.0.0.0");
+            assert_eq!(json["sections"]["console"]["port"], 3200);
+            assert_eq!(json["pending_restart_sections"], serde_json::json!([]));
+            break;
+        }
+    }
+    assert!(
+        ready,
+        "Console should start automatically on 3200 from an empty data directory"
+    );
+
+    // Saving library section creates config/config.yaml automatically
+    let lib_resp = client
+        .put("http://127.0.0.1:3200/api/config/library")
+        .json(&serde_json::json!({
+            "remote_path": "/Media",
+            "local_path": "/srv/strm"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lib_resp.status(), reqwest::StatusCode::OK);
+    assert!(data_dir.path().join("config/config.yaml").exists());
+
+    // Changing media_server adds pending_restart_sections
+    let ms_resp = client
+        .put("http://127.0.0.1:3200/api/config/media_server")
+        .json(&serde_json::json!({
+            "host": "0.0.0.0",
+            "port": 3100,
+            "advertise_base_url": "https://stream.example.com",
+            "strm_path_prefix": "/d"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ms_resp.status(), reqwest::StatusCode::OK);
+    let ms_json: serde_json::Value = ms_resp.json().await.unwrap();
+    assert_eq!(
+        ms_json["pending_restart_sections"],
+        serde_json::json!(["media_server"])
+    );
+
+    // Reverting media_server back to startup defaults clears pending_restart_sections
+    let revert_resp = client
+        .put("http://127.0.0.1:3200/api/config/media_server")
+        .json(&serde_json::json!({
+            "host": "0.0.0.0",
+            "port": 3100,
+            "advertise_base_url": "",
+            "strm_path_prefix": "/d"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revert_resp.status(), reqwest::StatusCode::OK);
+    let revert_json: serde_json::Value = revert_resp.json().await.unwrap();
+    assert_eq!(
+        revert_json["pending_restart_sections"],
+        serde_json::json!([])
+    );
+
+    trigger_tx.send(()).unwrap();
+    let join_res = tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .expect("Server task should shut down cleanly");
+    assert!(join_res.unwrap().is_ok());
+}
+
+#[tokio::test]
+async fn server_with_empty_telegram_token_stays_idle_without_polling() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+
+    let data_dir = TempServerDataDir::new();
+    let media_port = free_port();
+    let console_port = free_port();
+    let mock_server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&mock_server)
+        .await;
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+telegram:
+  bot_token: ""
+  user_id: 0
+  api_url: "{}"
+"#,
+        mock_server.uri()
+    ));
+
+    let (trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
+    let data_dir_path = data_dir.path().to_str().unwrap().to_string();
+    let server_task = tokio::spawn(async move {
+        run_with_shutdown(&data_dir_path, async move {
+            let _ = trigger_rx.await;
+        })
+        .await
+    });
+
+    let client = reqwest::Client::new();
+    let mut ready = false;
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if let Ok(resp) = client
+            .get(format!("http://127.0.0.1:{console_port}/api/config"))
+            .send()
+            .await
+            && resp.status() == reqwest::StatusCode::OK
+        {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "Console endpoint should respond");
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!server_task.is_finished());
+
+    trigger_tx.send(()).unwrap();
+    let join_res = tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .expect("Server task should shut down cleanly");
+    assert!(join_res.unwrap().is_ok());
+
+    mock_server.verify().await;
+}
+
+async fn start_server_and_wait_ready(
+    data_dir: &TempServerDataDir,
+    endpoints: super::super::context::TestEndpointOverrides,
+    console_port: u16,
+) -> (
+    reqwest::Client,
+    String,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<AppResult<()>>,
+) {
+    let (trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
+    let data_dir_path = data_dir.path().to_str().unwrap().to_string();
+    let server_task = tokio::spawn(async move {
+        run_with_shutdown_and_endpoints(&data_dir_path, endpoints, async move {
+            let _ = trigger_rx.await;
+        })
+        .await
+    });
+
+    let client = reqwest::Client::new();
+    let console_base = format!("http://127.0.0.1:{console_port}");
+    let mut ready = false;
+    for _ in 0..80 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if let Ok(resp) = client
+            .get(format!("{console_base}/api/config"))
+            .send()
+            .await
+            && resp.status() == reqwest::StatusCode::OK
+        {
+            ready = true;
+            break;
+        }
+    }
+    assert!(
+        ready,
+        "Console HTTP server should become ready on {console_base}"
+    );
+    (client, console_base, trigger_tx, server_task)
+}
+
+async fn shutdown_test_server(
+    trigger_tx: tokio::sync::oneshot::Sender<()>,
+    server_task: tokio::task::JoinHandle<AppResult<()>>,
+) {
+    let _ = trigger_tx.send(());
+    let join_res = tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("Server task should shut down cleanly");
+    assert!(join_res.unwrap().is_ok());
+}
+
+fn seed_valid_pan123_token(data_dir: &TempServerDataDir, token: &str) {
+    let cache_dir = data_dir.path().join("cache/pan123");
+    fs::create_dir_all(&cache_dir).unwrap();
+    let expires = (time::OffsetDateTime::now_utc() + time::Duration::hours(2))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    fs::write(
+        cache_dir.join("open_api_token.json"),
+        serde_json::json!({
+            "token": token,
+            "refresh_token": "rt-seeded",
+            "expire": expires
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+async fn wait_for_sync_idle(client: &reqwest::Client, console_base: &str) -> serde_json::Value {
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let state: serde_json::Value = client
+            .get(format!("{console_base}/api/library/sync"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if state["status"] != "running" {
+            return state;
+        }
+    }
+    panic!("library sync timed out");
+}
+
+async fn mount_dynamic_pan123_library_mocks(
+    pan123_mock: &wiremock::MockServer,
+    root_entries: Vec<(i64, String)>,
+) {
+    use std::sync::atomic::AtomicI64;
+    use wiremock::{
+        Mock, Request, Respond, ResponseTemplate,
+        matchers::{method, path, query_param_is_missing},
+    };
+
+    struct ListResponder {
+        roots: Vec<(i64, String)>,
+    }
+
+    impl Respond for ListResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let parent = request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "parentFileId")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let list = if parent == "0" {
+                self.roots
+                    .iter()
+                    .map(|(id, name)| {
+                        serde_json::json!({
+                            "fileId": id,
+                            "filename": name,
+                            "type": 1,
+                            "size": 0,
+                            "etag": format!("e{id}"),
+                            "parentFileId": 0,
+                            "trashed": 0
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "lastFileId": -1, "fileList": list }
+            }))
+        }
+    }
+
+    let next_dir_id = Arc::new(AtomicI64::new(5000));
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .respond_with(ListResponder {
+            roots: root_entries,
+        })
+        .mount(pan123_mock)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/upload/v1/file/mkdir"))
+        .respond_with(move |_req: &Request| {
+            let id = next_dir_id.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "dirID": id }
+            }))
+        })
+        .mount(pan123_mock)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/upload/v2/file/create"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "Reuse": true, "fileID": 9001 }
+        })))
+        .mount(pan123_mock)
+        .await;
+}
+
+struct Pan123OauthMock<'a> {
+    client_id: &'a str,
+    expected_username: &'a str,
+    access_token: &'a str,
+    refresh_token: &'a str,
+    expected_calls: u64,
+    sign_in_expected_calls: Option<u64>,
+}
+
+async fn mount_pan123_oauth_flow(
+    auth_mock: &wiremock::MockServer,
+    open_api_mock: &wiremock::MockServer,
+    spec: Pan123OauthMock<'_>,
+) {
+    use base64::{Engine, engine::general_purpose};
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{body_json_string, method, path, query_param},
+    };
+
+    let Pan123OauthMock {
+        client_id,
+        expected_username,
+        access_token,
+        refresh_token,
+        expected_calls,
+        sign_in_expected_calls,
+    } = spec;
+
+    let auth_url = format!(
+        "{}/auth?client_id={client_id}&redirect_uri={}/callback&scope=user:base&state=OpenList",
+        auth_mock.uri(),
+        auth_mock.uri()
+    );
+    Mock::given(method("GET"))
+        .and(path("/123cloud/requests"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "text": auth_url
+        })))
+        .expect(expected_calls)
+        .mount(auth_mock)
+        .await;
+
+    if let Some(sign_in_calls) = sign_in_expected_calls {
+        Mock::given(method("POST"))
+            .and(path("/api/user/sign_in"))
+            .and(body_json_string(
+                serde_json::json!({
+                    "passport": expected_username,
+                    "password": "pw",
+                    "remember": true
+                })
+                .to_string(),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "token": format!("jwt-{expected_username}") }
+            })))
+            .expect(sign_in_calls)
+            .mount(open_api_mock)
+            .await;
+    }
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/oauth2/user/authorize"))
+        .and(query_param("client_id", client_id))
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "Location",
+            format!(
+                "{}/callback?code=code-{client_id}&state=OpenList",
+                auth_mock.uri()
+            ),
+        ))
+        .expect(expected_calls)
+        .mount(open_api_mock)
+        .await;
+
+    let fragment = general_purpose::STANDARD.encode(
+        serde_json::json!({
+            "access_token": access_token,
+            "refresh_token": refresh_token
+        })
+        .to_string(),
+    );
+    Mock::given(method("GET"))
+        .and(path("/callback"))
+        .and(query_param("code", format!("code-{client_id}")))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("Location", format!("{}/#{}", auth_mock.uri(), fragment)),
+        )
+        .expect(expected_calls)
+        .mount(auth_mock)
+        .await;
+}
+
+#[tokio::test]
+async fn hot_reload_tmdb_pan1_pan115_and_openai_without_restart() {
+    use std::sync::atomic::AtomicUsize;
+    use wiremock::{
+        Mock, MockServer, Request, Respond, ResponseTemplate,
+        matchers::{body_string_contains, header, method, path, query_param},
+    };
+
+    let data_dir = TempServerDataDir::new();
+    seed_valid_pan123_token(&data_dir, "seeded-token");
+
+    let tmdb_mock = MockServer::start().await;
+    let pan1_v1 = MockServer::start().await;
+    let pan1_v2 = MockServer::start().await;
+    let pan115_mock = MockServer::start().await;
+    let pan123_mock = MockServer::start().await;
+    let openai_v1 = MockServer::start().await;
+    let openai_v2 = MockServer::start().await;
+
+    let console_port = free_port();
+    let media_port = free_port();
+    let local_lib = data_dir.path().join("strm");
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+telegram:
+  bot_token: ""
+  user_id: 0
+pan123:
+  username: "alice"
+  password: "pw"
+  auth_server_base_url: "https://api.oplist.org"
+pan115:
+  request_interval_ms: 0
+pan1:
+  base_url: "{}"
+  cookie: "sid=v1"
+  reply_message: "msg-v1"
+tmdb:
+  api_key: "bad-key"
+openai:
+  api_key: ""
+  base_url: ""
+  model: ""
+library:
+  remote_path: "/lib"
+  local_path: "{}"
+"#,
+        pan1_v1.uri(),
+        local_lib.display()
+    ));
+
+    // TMDB mocks
+    Mock::given(method("GET"))
+        .and(query_param("api_key", "bad-key"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .and(query_param("api_key", "good-key"))
+        .and(query_param("query", "Fight Club"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{
+                "id": 550,
+                "title": "Fight Club",
+                "original_title": "Fight Club",
+                "release_date": "1999-10-15"
+            }]
+        })))
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/550"))
+        .and(query_param("api_key", "good-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 550,
+            "title": "Fight Club",
+            "origin_country": ["US"],
+            "release_date": "1999-10-15"
+        })))
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .and(query_param("api_key", "good-key"))
+        .and(query_param("query", "The Matrix"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{
+                "id": 603,
+                "title": "The Matrix",
+                "original_title": "The Matrix",
+                "release_date": "1999-03-31"
+            }]
+        })))
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/603"))
+        .and(query_param("api_key", "good-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 603,
+            "title": "The Matrix",
+            "origin_country": ["US"],
+            "release_date": "1999-03-31"
+        })))
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(query_param("api_key", "good-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": []
+        })))
+        .with_priority(10)
+        .mount(&tmdb_mock)
+        .await;
+
+    // Pan1 v1 & v2 mocks
+    let search_html = |title: &str| {
+        format!(
+            r#"<li class="thread" data-tid="50570"><a href="?thread-50570.htm">{title}</a></li>"#
+        )
+    };
+    Mock::given(method("GET"))
+        .and(header("cookie", "sid=v1"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(search_html("Thread V1")))
+        .expect(1)
+        .mount(&pan1_v1)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(header("cookie", "sid=v2"))
+        .and(wiremock::matchers::query_param_is_missing(
+            "thread-50570.htm",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_string(search_html("Thread V2")))
+        .expect(1)
+        .mount(&pan1_v2)
+        .await;
+    let thread_calls = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("GET"))
+        .and(header("cookie", "sid=v2"))
+        .and(wiremock::matchers::query_param("thread-50570.htm", ""))
+        .respond_with({
+            let thread_calls = thread_calls.clone();
+            move |_req: &Request| {
+                if thread_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    ResponseTemplate::new(200).set_body_string(
+                        r#"<script>var uid = 9;</script><div class="message" isfirst="1">请回复后再查看</div>"#,
+                    )
+                } else {
+                    ResponseTemplate::new(200).set_body_string(
+                        r#"<script>var uid = 9;</script><div class="message" isfirst="1"><a href="https://115.com/s/unlocked115?rc=1234">link</a></div>"#,
+                    )
+                }
+            }
+        })
+        .expect(2)
+        .mount(&pan1_v2)
+        .await;
+    Mock::given(method("POST"))
+        .and(header("cookie", "sid=v2"))
+        .and(wiremock::matchers::query_param(
+            "post-create-50570-1.htm",
+            "",
+        ))
+        .and(body_string_contains("message=msg-v2"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"code":0,"message":"ok"}"#))
+        .expect(1)
+        .mount(&pan1_v2)
+        .await;
+
+    // Pan115 mock (empty share -> immediate skipped OK, exercises rate limiter cleanly)
+    Mock::given(method("GET"))
+        .and(path("/webapi/share/snap"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "state": true,
+            "error": "",
+            "errno": 0,
+            "data": { "count": 0, "list": [] }
+        })))
+        .mount(&pan115_mock)
+        .await;
+
+    // Pan123 library + obfuscated share mocks
+    mount_dynamic_pan123_library_mocks(&pan123_mock, vec![(10, "lib".to_owned())]).await;
+    struct ShareItemResponder;
+    impl Respond for ShareItemResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let key = request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "ShareKey")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let name = format!("obf_{key}.mkv");
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": {
+                    "Next": "-1",
+                    "InfoList": [{
+                        "fileId": 77,
+                        "filename": name,
+                        "type": 0,
+                        "size": 2048,
+                        "etag": format!("etag-{key}"),
+                        "parentFileId": 0,
+                        "trashed": 0
+                    }]
+                }
+            }))
+        }
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/share/get"))
+        .respond_with(ShareItemResponder)
+        .mount(&pan123_mock)
+        .await;
+
+    // OpenAI v1 & v2 mocks
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(header("Authorization", "Bearer sk-v1"))
+        .and(body_string_contains("model-v1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "{\"title\": \"Fight Club\", \"year\": \"1999\", \"language\": \"en\"}"
+                }
+            }]
+        })))
+        .expect(1)
+        .mount(&openai_v1)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(header("Authorization", "Bearer sk-v2"))
+        .and(body_string_contains("model-v2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "{\"title\": \"The Matrix\", \"year\": \"1999\", \"language\": \"en\"}"
+                }
+            }]
+        })))
+        .expect(1)
+        .mount(&openai_v2)
+        .await;
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(pan123_mock.uri()),
+            tmdb_base_url: Some(tmdb_mock.uri()),
+            pan115_api_url: Some(format!("{}/webapi/share/snap", pan115_mock.uri())),
+        },
+        console_port,
+    )
+    .await;
+
+    // 1. TMDB hot reload: bad key fails, updated good key succeeds immediately
+    let bad_tmdb = client
+        .get(format!(
+            "{console_base}/api/subscriptions/candidates?query=Fight%20Club"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        bad_tmdb.status(),
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+
+    let put_tmdb = client
+        .put(format!("{console_base}/api/config/tmdb"))
+        .json(&serde_json::json!({
+            "api_key": { "action": "set", "value": "good-key" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_tmdb.status(), reqwest::StatusCode::OK);
+
+    let good_tmdb = client
+        .get(format!(
+            "{console_base}/api/subscriptions/candidates?query=Fight%20Club"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(good_tmdb.status(), reqwest::StatusCode::OK);
+    let tmdb_json: serde_json::Value = good_tmdb.json().await.unwrap();
+    assert_eq!(tmdb_json["candidates"][0]["title"], "Fight Club");
+
+    // 2. Pan1 hot reload: search v1 -> switch to v2 -> search + reply unlock uses v2
+    let pan1_res1: serde_json::Value = client
+        .get(format!("{console_base}/api/community/threads?q=test"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pan1_res1["items"][0]["title"], "Thread V1");
+
+    let put_pan1 = client
+        .put(format!("{console_base}/api/config/pan1"))
+        .json(&serde_json::json!({
+            "base_url": pan1_v2.uri(),
+            "cookie": { "action": "set", "value": "sid=v2" },
+            "reply_message": "msg-v2"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_pan1.status(), reqwest::StatusCode::OK);
+
+    let pan1_res2: serde_json::Value = client
+        .get(format!("{console_base}/api/community/threads?q=test"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pan1_res2["items"][0]["title"], "Thread V2");
+
+    let unlock_resp = client
+        .post(format!("{console_base}/api/community/threads/import"))
+        .json(&serde_json::json!({ "tids": [50570] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unlock_resp.status(), reqwest::StatusCode::OK);
+
+    // 3. Pan115 rate limit interval hot reload: 0ms -> 240ms -> 0ms
+    let warm = client
+        .post(format!("{console_base}/api/shares/import"))
+        .json(&serde_json::json!({ "url": "https://115.com/s/s1?rc=1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(warm.status(), reqwest::StatusCode::OK);
+
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/pan115"))
+            .json(&serde_json::json!({ "request_interval_ms": 240 }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    let t_limited = tokio::time::Instant::now();
+    for key in ["s2", "s3"] {
+        let r = client
+            .post(format!("{console_base}/api/shares/import"))
+            .json(&serde_json::json!({ "url": format!("https://115.com/s/{key}?rc=1") }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), reqwest::StatusCode::OK);
+    }
+    assert!(
+        t_limited.elapsed() >= Duration::from_millis(200),
+        "expected Pan115 rate limiter delay >= 200ms, got {:?}",
+        t_limited.elapsed()
+    );
+
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/pan115"))
+            .json(&serde_json::json!({ "request_interval_ms": 0 }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    // First request resets last_request_at without waiting; second runs immediately at 0ms
+    client
+        .post(format!("{console_base}/api/shares/import"))
+        .json(&serde_json::json!({ "url": "https://115.com/s/s4?rc=1" }))
+        .send()
+        .await
+        .unwrap();
+    let t_fast = tokio::time::Instant::now();
+    client
+        .post(format!("{console_base}/api/shares/import"))
+        .json(&serde_json::json!({ "url": "https://115.com/s/s5?rc=1" }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        t_fast.elapsed() < Duration::from_millis(150),
+        "expected fast request at 0ms interval, got {:?}",
+        t_fast.elapsed()
+    );
+
+    // 4. OpenAI toggle & switch: disabled -> v1 -> v2 -> cleared/disabled
+    let import_share = |share_key: String, desc: String| {
+        let client = client.clone();
+        let base = console_base.clone();
+        async move {
+            let resp = client
+                .post(format!("{base}/api/shares/import"))
+                .json(&serde_json::json!({
+                    "url": format!("https://www.123684.com/s/{share_key}?pwd=123"),
+                    "description": desc
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            resp.json::<serde_json::Value>().await.unwrap()
+        }
+    };
+
+    let skipped_disabled = import_share("k0".into(), "obscure desc zero".into()).await;
+    assert_eq!(skipped_disabled["status"], "skipped");
+
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/openai"))
+            .json(&serde_json::json!({
+                "api_key": { "action": "set", "value": "sk-v1" },
+                "base_url": openai_v1.uri(),
+                "model": "model-v1"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    let imported_v1 = import_share("k1".into(), "obscure desc one".into()).await;
+    assert_eq!(imported_v1["status"], "succeeded");
+    assert_eq!(imported_v1["title"], "Fight Club");
+
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/openai"))
+            .json(&serde_json::json!({
+                "api_key": { "action": "set", "value": "sk-v2" },
+                "base_url": openai_v2.uri(),
+                "model": "model-v2"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    let imported_v2 = import_share("k2".into(), "obscure desc two".into()).await;
+    assert_eq!(imported_v2["status"], "succeeded");
+    assert_eq!(imported_v2["title"], "The Matrix");
+
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/openai"))
+            .json(&serde_json::json!({
+                "api_key": { "action": "clear" },
+                "base_url": openai_v2.uri(),
+                "model": "model-v2"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    let skipped_again = import_share("k3".into(), "obscure desc three".into()).await;
+    assert_eq!(skipped_again["status"], "skipped");
+
+    pan1_v1.verify().await;
+    pan1_v2.verify().await;
+    openai_v1.verify().await;
+    openai_v2.verify().await;
+
+    shutdown_test_server(trigger_tx, server_task).await;
+}
+
+#[tokio::test]
+async fn hot_reload_library_and_emby_toggle_and_path_mapping() {
+    use wiremock::{
+        Mock, MockServer, Request, Respond, ResponseTemplate,
+        matchers::{body_json, header, method, path, query_param_is_missing},
+    };
+
+    let data_dir = TempServerDataDir::new();
+    seed_valid_pan123_token(&data_dir, "seeded-token");
+
+    let pan123_mock = MockServer::start().await;
+    let emby_v1 = MockServer::start().await;
+    let emby_v2 = MockServer::start().await;
+
+    let local_v1 = data_dir.path().join("local_v1");
+    let local_v2 = data_dir.path().join("local_v2");
+    let console_port = free_port();
+    let media_port = free_port();
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+telegram:
+  bot_token: ""
+  user_id: 0
+pan123:
+  username: "alice"
+  password: "pw"
+  auth_server_base_url: "https://api.oplist.org"
+emby:
+  enable: false
+library:
+  remote_path: "/lib_v1"
+  local_path: "{}"
+"#,
+        local_v1.display()
+    ));
+
+    struct LibraryListResponder;
+    impl Respond for LibraryListResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let parent = request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "parentFileId")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let list = match parent.as_str() {
+                "0" => vec![
+                    serde_json::json!({
+                        "fileId": 10,
+                        "filename": "lib_v1",
+                        "type": 1,
+                        "size": 0,
+                        "etag": "e10",
+                        "parentFileId": 0,
+                        "trashed": 0
+                    }),
+                    serde_json::json!({
+                        "fileId": 20,
+                        "filename": "lib_v2",
+                        "type": 1,
+                        "size": 0,
+                        "etag": "e20",
+                        "parentFileId": 0,
+                        "trashed": 0
+                    }),
+                ],
+                "10" => vec![serde_json::json!({
+                    "fileId": 101,
+                    "filename": "MovieA.2024.mkv",
+                    "type": 0,
+                    "size": 100,
+                    "etag": "e101",
+                    "parentFileId": 10,
+                    "trashed": 0
+                })],
+                "20" => vec![serde_json::json!({
+                    "fileId": 201,
+                    "filename": "MovieB.2025.mkv",
+                    "type": 0,
+                    "size": 200,
+                    "etag": "e201",
+                    "parentFileId": 20,
+                    "trashed": 0
+                })],
+                _ => Vec::new(),
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "lastFileId": -1, "fileList": list }
+            }))
+        }
+    }
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .respond_with(LibraryListResponder)
+        .mount(&pan123_mock)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/emby/Library/Media/Updated"))
+        .and(header("X-Emby-Token", "emby-tok-1"))
+        .and(body_json(serde_json::json!({
+            "Updates": [{ "Path": "/emby_v1/MovieA.2024.strm", "UpdateType": "Created" }]
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&emby_v1)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/emby/Library/Media/Updated"))
+        .and(header("X-Emby-Token", "emby-tok-2"))
+        .and(body_json(serde_json::json!({
+            "Updates": [{ "Path": "/emby_v2/MovieB.2025.strm", "UpdateType": "Created" }]
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&emby_v2)
+        .await;
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(pan123_mock.uri()),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+
+    let run_sync = || async {
+        let start = client
+            .post(format!("{console_base}/api/library/sync"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(start.status(), reqwest::StatusCode::ACCEPTED);
+        wait_for_sync_idle(&client, &console_base).await
+    };
+
+    // 1. Initial: emby disabled, writes local_v1
+    let sync1 = run_sync().await;
+    assert_eq!(sync1["status"], "succeeded");
+    assert!(local_v1.join("MovieA.2024.strm").exists());
+
+    // 2. Enable Emby v1 + remove local_v1 strm so next sync emits Created to emby_v1
+    fs::remove_file(local_v1.join("MovieA.2024.strm")).unwrap();
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/emby"))
+            .json(&serde_json::json!({
+                "enable": true,
+                "server_url": emby_v1.uri(),
+                "api_key": { "action": "set", "value": "emby-tok-1" },
+                "path_mapping": {
+                    "local_prefix": local_v1.to_str().unwrap(),
+                    "emby_prefix": "/emby_v1"
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    let sync2 = run_sync().await;
+    assert_eq!(sync2["status"], "succeeded");
+    assert_eq!(sync2["created"], 1);
+
+    // 3. Hot reload library -> lib_v2/local_v2 AND emby -> emby_v2
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/library"))
+            .json(&serde_json::json!({
+                "remote_path": "/lib_v2",
+                "local_path": local_v2.to_str().unwrap()
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/emby"))
+            .json(&serde_json::json!({
+                "enable": true,
+                "server_url": emby_v2.uri(),
+                "api_key": { "action": "set", "value": "emby-tok-2" },
+                "path_mapping": {
+                    "local_prefix": local_v2.to_str().unwrap(),
+                    "emby_prefix": "/emby_v2"
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    let sync3 = run_sync().await;
+    assert_eq!(sync3["status"], "succeeded");
+    assert!(local_v2.join("MovieB.2025.strm").exists());
+
+    // 4. Disable Emby again -> remove strm and resync should not hit emby_v2 (expect(1) holds)
+    fs::remove_file(local_v2.join("MovieB.2025.strm")).unwrap();
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/emby"))
+            .json(&serde_json::json!({
+                "enable": false,
+                "server_url": emby_v2.uri(),
+                "api_key": { "action": "keep" },
+                "path_mapping": {
+                    "local_prefix": local_v2.to_str().unwrap(),
+                    "emby_prefix": "/emby_v2"
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    let sync4 = run_sync().await;
+    assert_eq!(sync4["status"], "succeeded");
+    assert!(local_v2.join("MovieB.2025.strm").exists());
+
+    emby_v1.verify().await;
+    emby_v2.verify().await;
+    shutdown_test_server(trigger_tx, server_task).await;
+}
+
+#[tokio::test]
+async fn inflight_import_and_strm_sync_keep_startup_snapshot_while_saving_new_config() {
+    use std::sync::atomic::{AtomicBool, AtomicI64};
+    use tokio::sync::Notify;
+    use wiremock::{
+        Mock, MockServer, Request, Respond, ResponseTemplate,
+        matchers::{body_json, method, path, query_param, query_param_is_missing},
+    };
+
+    let data_dir = TempServerDataDir::new();
+    seed_valid_pan123_token(&data_dir, "seeded-token");
+
+    let pan123_mock = MockServer::start().await;
+    let tmdb_mock = MockServer::start().await;
+    let emby_v1 = MockServer::start().await;
+    let emby_v2 = MockServer::start().await;
+    let emby_v3 = MockServer::start().await;
+
+    let local_v1 = data_dir.path().join("local_v1");
+    let local_v2 = data_dir.path().join("local_v2");
+    let local_v3 = data_dir.path().join("local_v3");
+    let console_port = free_port();
+    let media_port = free_port();
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+telegram:
+  bot_token: ""
+  user_id: 0
+pan123:
+  username: "alice"
+  password: "pw"
+  auth_server_base_url: "https://api.oplist.org"
+tmdb:
+  api_key: "tmdb_v1"
+emby:
+  enable: true
+  server_url: "{}"
+  api_key: "k1"
+  path_mapping:
+    local_prefix: "{}"
+    emby_prefix: "/emby_v1"
+library:
+  remote_path: "/lib_v1"
+  local_path: "{}"
+"#,
+        emby_v1.uri(),
+        local_v1.display(),
+        local_v1.display()
+    ));
+
+    let sync_entered = Arc::new(Notify::new());
+    let delay_lib_v1_once = Arc::new(AtomicBool::new(true));
+
+    struct DelayedSyncListResponder {
+        entered: Arc<Notify>,
+        delay_once: Arc<AtomicBool>,
+    }
+
+    impl Respond for DelayedSyncListResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let parent = request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "parentFileId")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            match parent.as_str() {
+                "0" => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "code": 0,
+                    "message": "ok",
+                    "data": {
+                        "lastFileId": -1,
+                        "fileList": [
+                            {"fileId": 10, "filename": "lib_v1", "type": 1, "size": 0, "etag": "e10", "parentFileId": 0, "trashed": 0},
+                            {"fileId": 20, "filename": "lib_v2", "type": 1, "size": 0, "etag": "e20", "parentFileId": 0, "trashed": 0},
+                            {"fileId": 30, "filename": "lib_v3", "type": 1, "size": 0, "etag": "e30", "parentFileId": 0, "trashed": 0}
+                        ]
+                    }
+                })),
+                "10" => {
+                    let resp = ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "code": 0,
+                        "message": "ok",
+                        "data": {
+                            "lastFileId": -1,
+                            "fileList": [
+                                {"fileId": 101, "filename": "SyncOne.2024.mkv", "type": 0, "size": 100, "etag": "e101", "parentFileId": 10, "trashed": 0}
+                            ]
+                        }
+                    }));
+                    if self.delay_once.swap(false, Ordering::SeqCst) {
+                        self.entered.notify_one();
+                        resp.set_delay(Duration::from_millis(450))
+                    } else {
+                        resp
+                    }
+                }
+                "20" => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "code": 0,
+                    "message": "ok",
+                    "data": {
+                        "lastFileId": -1,
+                        "fileList": [
+                            {"fileId": 201, "filename": "SyncTwo.2025.mkv", "type": 0, "size": 200, "etag": "e201", "parentFileId": 20, "trashed": 0}
+                        ]
+                    }
+                })),
+                _ => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "code": 0,
+                    "message": "ok",
+                    "data": { "lastFileId": -1, "fileList": [] }
+                })),
+            }
+        }
+    }
+
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .respond_with(DelayedSyncListResponder {
+            entered: sync_entered.clone(),
+            delay_once: delay_lib_v1_once,
+        })
+        .mount(&pan123_mock)
+        .await;
+
+    let next_dir_id = Arc::new(AtomicI64::new(6000));
+    Mock::given(method("POST"))
+        .and(path("/upload/v1/file/mkdir"))
+        .respond_with(move |_req: &Request| {
+            let id = next_dir_id.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "dirID": id }
+            }))
+        })
+        .mount(&pan123_mock)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/upload/v2/file/create"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "Reuse": true, "fileID": 8001 }
+        })))
+        .mount(&pan123_mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/share/get"))
+        .respond_with(|req: &Request| {
+            let key = req
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "ShareKey")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let filename = if key == "first" {
+                "Inception.2010.mkv"
+            } else {
+                "Interstellar.2014.mkv"
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": {
+                    "Next": "-1",
+                    "InfoList": [{
+                        "fileId": 99,
+                        "filename": filename,
+                        "type": 0,
+                        "size": 4096,
+                        "etag": format!("etag-{key}"),
+                        "parentFileId": 0,
+                        "trashed": 0
+                    }]
+                }
+            }))
+        })
+        .mount(&pan123_mock)
+        .await;
+
+    // TMDB mocks: pause first import INSIDE identify while tmdb/library/emby are hot-reloaded
+    let identify_entered = Arc::new(Notify::new());
+    let delay_identify_once = Arc::new(AtomicBool::new(true));
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .and(query_param("query", "Inception"))
+        .and(query_param("api_key", "tmdb_v1"))
+        .respond_with({
+            let entered = identify_entered.clone();
+            let delay_once = delay_identify_once;
+            move |_req: &Request| {
+                let resp = ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "results": [{"id": 27205, "title": "Inception", "original_title": "Inception", "release_date": "2010-07-16"}]
+                }));
+                if delay_once.swap(false, Ordering::SeqCst) {
+                    entered.notify_one();
+                    resp.set_delay(Duration::from_millis(450))
+                } else {
+                    resp
+                }
+            }
+        })
+        .expect(1)
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/27205"))
+        .and(query_param("api_key", "tmdb_v1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 27205,
+            "title": "Inception",
+            "origin_country": ["US"],
+            "release_date": "2010-07-16"
+        })))
+        .expect(1)
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .and(query_param("query", "Interstellar"))
+        .and(query_param("api_key", "tmdb_v2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{"id": 157336, "title": "Interstellar", "original_title": "Interstellar", "release_date": "2014-11-05"}]
+        })))
+        .expect(1)
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/157336"))
+        .and(query_param("api_key", "tmdb_v2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 157336,
+            "title": "Interstellar",
+            "origin_country": ["US"],
+            "release_date": "2014-11-05"
+        })))
+        .expect(1)
+        .mount(&tmdb_mock)
+        .await;
+
+    // Emby expectations
+    Mock::given(method("POST"))
+        .and(path("/emby/Library/Media/Updated"))
+        .and(body_json(serde_json::json!({
+            "Updates": [{ "Path": "/emby_v1/SyncOne.2024.strm", "UpdateType": "Created" }]
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&emby_v1)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/emby/Library/Media/Updated"))
+        .and(body_json(serde_json::json!({
+            "Updates": [{ "Path": "/emby_v2/SyncTwo.2025.strm", "UpdateType": "Created" }]
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&emby_v2)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/emby/Library/Media/Updated"))
+        .and(body_json(serde_json::json!({
+            "Updates": [{
+                "Path": "/emby_v2/电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.strm",
+                "UpdateType": "Created"
+            }]
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&emby_v2)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/emby/Library/Media/Updated"))
+        .and(body_json(serde_json::json!({
+            "Updates": [{
+                "Path": "/emby_v3/电影/欧美/Interstellar (2014) {tmdb-157336}/Interstellar.2014.strm",
+                "UpdateType": "Created"
+            }]
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&emby_v3)
+        .await;
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(pan123_mock.uri()),
+            tmdb_base_url: Some(tmdb_mock.uri()),
+            pan115_api_url: None,
+        },
+        console_port,
+    )
+    .await;
+
+    // A. STRM sync isolation: start sync on v1, save v2 mid-flight without blocking
+    assert_eq!(
+        client
+            .post(format!("{console_base}/api/library/sync"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::ACCEPTED
+    );
+    sync_entered.notified().await;
+
+    let t_save_sync = tokio::time::Instant::now();
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/library"))
+            .json(&serde_json::json!({
+                "remote_path": "/lib_v2",
+                "local_path": local_v2.to_str().unwrap()
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/emby"))
+            .json(&serde_json::json!({
+                "enable": true,
+                "server_url": emby_v2.uri(),
+                "api_key": { "action": "set", "value": "k2" },
+                "path_mapping": {
+                    "local_prefix": local_v2.to_str().unwrap(),
+                    "emby_prefix": "/emby_v2"
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    assert!(
+        t_save_sync.elapsed() < Duration::from_millis(250),
+        "saving config during in-flight sync should not block: {:?}",
+        t_save_sync.elapsed()
+    );
+
+    assert_eq!(
+        wait_for_sync_idle(&client, &console_base).await["status"],
+        "succeeded"
+    );
+    assert!(local_v1.join("SyncOne.2024.strm").exists());
+    assert!(!local_v2.join("SyncOne.2024.strm").exists());
+
+    // Subsequent sync uses v2 snapshot
+    assert_eq!(
+        client
+            .post(format!("{console_base}/api/library/sync"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        wait_for_sync_idle(&client, &console_base).await["status"],
+        "succeeded"
+    );
+    assert!(local_v2.join("SyncTwo.2025.strm").exists());
+
+    // B. Media import isolation: start import while tmdb_v1 + library_v2 + emby_v2 are active,
+    // save tmdb_v2 + library_v3 + emby_v3 mid-identify without blocking; first import must finish
+    // both identify (/movie/27205 with tmdb_v1) and transfer (local_v2 + emby_v2) using startup snapshot.
+    let import_task = {
+        let client = client.clone();
+        let base = console_base.clone();
+        tokio::spawn(async move {
+            client
+                .post(format!("{base}/api/shares/import"))
+                .json(&serde_json::json!({
+                    "url": "https://www.123684.com/s/first?pwd=123"
+                }))
+                .send()
+                .await
+                .unwrap()
+        })
+    };
+    identify_entered.notified().await;
+
+    let t_save_import = tokio::time::Instant::now();
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/tmdb"))
+            .json(&serde_json::json!({
+                "api_key": { "action": "set", "value": "tmdb_v2" }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/library"))
+            .json(&serde_json::json!({
+                "remote_path": "/lib_v3",
+                "local_path": local_v3.to_str().unwrap()
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/config/emby"))
+            .json(&serde_json::json!({
+                "enable": true,
+                "server_url": emby_v3.uri(),
+                "api_key": { "action": "set", "value": "k3" },
+                "path_mapping": {
+                    "local_prefix": local_v3.to_str().unwrap(),
+                    "emby_prefix": "/emby_v3"
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    assert!(
+        t_save_import.elapsed() < Duration::from_millis(250),
+        "saving config during in-flight import should not block: {:?}",
+        t_save_import.elapsed()
+    );
+
+    let import1 = import_task.await.unwrap();
+    assert_eq!(import1.status(), reqwest::StatusCode::OK);
+    assert!(
+        local_v2
+            .join("电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.strm")
+            .exists()
+    );
+    assert!(
+        !local_v3
+            .join("电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.strm")
+            .exists()
+    );
+
+    // Next import uses tmdb_v2 + library_v3 + emby_v3 snapshot
+    let import2 = client
+        .post(format!("{console_base}/api/shares/import"))
+        .json(&serde_json::json!({
+            "url": "https://www.123684.com/s/second?pwd=123"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(import2.status(), reqwest::StatusCode::OK);
+    assert!(
+        local_v3
+            .join("电影/欧美/Interstellar (2014) {tmdb-157336}/Interstellar.2014.strm")
+            .exists()
+    );
+
+    tmdb_mock.verify().await;
+    emby_v1.verify().await;
+    emby_v2.verify().await;
+    emby_v3.verify().await;
+    shutdown_test_server(trigger_tx, server_task).await;
+}
+
+#[tokio::test]
+async fn hot_reload_pan123_account_switch_clears_token_and_dir_cache_without_login() {
+    use std::sync::atomic::AtomicUsize;
+    use wiremock::{
+        Mock, MockServer, Request, Respond, ResponseTemplate,
+        matchers::{header, method, path, query_param_is_missing},
+    };
+
+    let data_dir = TempServerDataDir::new();
+    let auth_a = MockServer::start().await;
+    let auth_b = MockServer::start().await;
+    let open_api = MockServer::start().await;
+
+    let console_port = free_port();
+    let media_port = free_port();
+    let token_file = data_dir.path().join("cache/pan123/open_api_token.json");
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+telegram:
+  bot_token: ""
+  user_id: 0
+pan123:
+  username: "alice"
+  password: "pw"
+  auth_server_base_url: "{}"
+library:
+  remote_path: "/Media"
+  local_path: "{}"
+"#,
+        auth_a.uri(),
+        data_dir.path().join("local").display()
+    ));
+
+    mount_pan123_oauth_flow(
+        &auth_a,
+        &open_api,
+        Pan123OauthMock {
+            client_id: "cid-alice",
+            expected_username: "alice",
+            access_token: "token-alice",
+            refresh_token: "rt-alice",
+            expected_calls: 1,
+            sign_in_expected_calls: Some(1),
+        },
+    )
+    .await;
+
+    // Track root listing queries per token to prove dir cache is cleared on username/auth switch
+    // and preserved on password-only update.
+    let root_queries_alice = Arc::new(AtomicUsize::new(0));
+    let root_queries_bob_a = Arc::new(AtomicUsize::new(0));
+    let root_queries_bob_b = Arc::new(AtomicUsize::new(0));
+
+    struct AccountListResponder {
+        token: &'static str,
+        root_id: i64,
+        child_name: &'static str,
+        root_counter: Arc<AtomicUsize>,
+    }
+
+    impl Respond for AccountListResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let parent = request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "parentFileId")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let list = if parent == "0" {
+                self.root_counter.fetch_add(1, Ordering::SeqCst);
+                vec![serde_json::json!({
+                    "fileId": self.root_id,
+                    "filename": "Media",
+                    "type": 1,
+                    "size": 0,
+                    "etag": format!("root-{}", self.token),
+                    "parentFileId": 0,
+                    "trashed": 0
+                })]
+            } else if parent == self.root_id.to_string() {
+                vec![serde_json::json!({
+                    "fileId": self.root_id + 1,
+                    "filename": self.child_name,
+                    "type": 1,
+                    "size": 0,
+                    "etag": format!("child-{}", self.token),
+                    "parentFileId": self.root_id,
+                    "trashed": 0
+                })]
+            } else {
+                Vec::new()
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "lastFileId": -1, "fileList": list }
+            }))
+        }
+    }
+
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .and(header("Authorization", "Bearer token-alice"))
+        .respond_with(AccountListResponder {
+            token: "alice",
+            root_id: 100,
+            child_name: "Alice Movie (2024) {tmdb-1}",
+            root_counter: root_queries_alice.clone(),
+        })
+        .mount(&open_api)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .and(header("Authorization", "Bearer token-bob-a"))
+        .respond_with(AccountListResponder {
+            token: "bob-a",
+            root_id: 200,
+            child_name: "Bob Movie A (2024) {tmdb-2}",
+            root_counter: root_queries_bob_a.clone(),
+        })
+        .mount(&open_api)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .and(header("Authorization", "Bearer token-bob-b"))
+        .respond_with(AccountListResponder {
+            token: "bob-b",
+            root_id: 300,
+            child_name: "Bob Movie B (2024) {tmdb-3}",
+            root_counter: root_queries_bob_b.clone(),
+        })
+        .mount(&open_api)
+        .await;
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(open_api.uri()),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+
+    // 1. Alice triggers OAuth and warms dir cache (/Media -> 100)
+    let alice_dirs: serde_json::Value = client
+        .get(format!("{console_base}/api/media-dirs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        alice_dirs["items"][0]["display_name"],
+        "Alice Movie (2024) {tmdb-1}"
+    );
+    assert_eq!(root_queries_alice.load(Ordering::SeqCst), 1);
+    assert!(
+        fs::read_to_string(&token_file)
+            .unwrap()
+            .contains("token-alice")
+    );
+
+    // Verify auth_a mocks fired once before resetting and mounting bob mocks
+    auth_a.verify().await;
+    auth_a.reset().await;
+
+    // Mount Bob's OAuth on auth_a & open_api BEFORE saving username=bob, with expect(1)
+    // so we prove saving credentials does NOT trigger external login, and the subsequent
+    // /api/media-dirs triggers exactly 1 OAuth flow!
+    mount_pan123_oauth_flow(
+        &auth_a,
+        &open_api,
+        Pan123OauthMock {
+            client_id: "cid-bob-a",
+            expected_username: "bob",
+            access_token: "token-bob-a",
+            refresh_token: "rt-bob-a",
+            expected_calls: 1,
+            sign_in_expected_calls: Some(2),
+        },
+    )
+    .await;
+
+    let switch_user = client
+        .put(format!("{console_base}/api/config/pan123"))
+        .json(&serde_json::json!({
+            "username": "bob",
+            "password": { "action": "keep" },
+            "auth_server_base_url": auth_a.uri()
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(switch_user.status(), reqwest::StatusCode::OK);
+    assert!(
+        !token_file.exists(),
+        "changing username must remove disk token cache immediately"
+    );
+    assert!(
+        auth_a.received_requests().await.unwrap().is_empty(),
+        "saving username must NOT automatically trigger external OAuth login"
+    );
+
+    let bob_dirs_a: serde_json::Value = client
+        .get(format!("{console_base}/api/media-dirs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        bob_dirs_a["items"][0]["display_name"],
+        "Bob Movie A (2024) {tmdb-2}"
+    );
+    assert_eq!(
+        root_queries_bob_a.load(Ordering::SeqCst),
+        1,
+        "dir cache must be cleared so root /Media is requeried under Bob (id 200)"
+    );
+    assert!(
+        fs::read_to_string(&token_file)
+            .unwrap()
+            .contains("token-bob-a")
+    );
+
+    // 3. Switch auth_server_base_url to auth_b -> clears cache without login, next request uses auth_b
+    mount_pan123_oauth_flow(
+        &auth_b,
+        &open_api,
+        Pan123OauthMock {
+            client_id: "cid-bob-b",
+            expected_username: "bob",
+            access_token: "token-bob-b",
+            refresh_token: "rt-bob-b",
+            expected_calls: 1,
+            sign_in_expected_calls: None,
+        },
+    )
+    .await;
+    let switch_auth = client
+        .put(format!("{console_base}/api/config/pan123"))
+        .json(&serde_json::json!({
+            "username": "bob",
+            "password": { "action": "keep" },
+            "auth_server_base_url": auth_b.uri()
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(switch_auth.status(), reqwest::StatusCode::OK);
+    assert!(
+        !token_file.exists(),
+        "changing auth_server_base_url must remove disk token cache immediately"
+    );
+    assert!(
+        auth_b.received_requests().await.unwrap().is_empty(),
+        "saving auth_server_base_url must NOT trigger external OAuth login"
+    );
+
+    let bob_dirs_b: serde_json::Value = client
+        .get(format!("{console_base}/api/media-dirs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        bob_dirs_b["items"][0]["display_name"],
+        "Bob Movie B (2024) {tmdb-3}"
+    );
+    assert_eq!(
+        root_queries_bob_b.load(Ordering::SeqCst),
+        1,
+        "dir cache must be cleared on auth_server_base_url change (id 300)"
+    );
+    assert!(
+        fs::read_to_string(&token_file)
+            .unwrap()
+            .contains("token-bob-b")
+    );
+
+    // 4. Password-only update preserves disk token cache AND dir cache (root_queries_bob_b remains 1)
+    let update_pw = client
+        .put(format!("{console_base}/api/config/pan123"))
+        .json(&serde_json::json!({
+            "username": "bob",
+            "password": { "action": "set", "value": "pw2" },
+            "auth_server_base_url": auth_b.uri()
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(update_pw.status(), reqwest::StatusCode::OK);
+    assert!(
+        fs::read_to_string(&token_file)
+            .unwrap()
+            .contains("token-bob-b"),
+        "password-only update should keep existing disk token cache"
+    );
+
+    let bob_dirs_cached: serde_json::Value = client
+        .get(format!("{console_base}/api/media-dirs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        bob_dirs_cached["items"][0]["display_name"],
+        "Bob Movie B (2024) {tmdb-3}"
+    );
+    assert_eq!(
+        root_queries_bob_b.load(Ordering::SeqCst),
+        1,
+        "password-only update should preserve dir cache without re-querying root"
+    );
+
+    auth_a.verify().await;
+    auth_b.verify().await;
+    shutdown_test_server(trigger_tx, server_task).await;
+}

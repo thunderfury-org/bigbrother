@@ -16,6 +16,7 @@ use crate::{
         delete_media::DeleteMediaService,
         file_index::FileIndexService,
         file_index_import::{FileIndexImportService, ImportFileResult},
+        import::MediaImporterHandle,
         ports::{
             CommunityCatalogHandle, FileLocationRecord, FileSearchRecord, ImportRecordFilter,
             ImportRecordPage, ImportRecordPaging, ImportRecordRepository, ImportRecordView,
@@ -34,7 +35,7 @@ use crate::{
     interface::http::console_assets::{AssetFile, resolve_asset},
     interface::import::format_episodes,
     interface::library_sync::LibrarySyncController,
-    interface::runtime::{IdentifyService, ImportService, SubscriptionService},
+    interface::runtime::{IdentifyService, SubscriptionService},
 };
 
 const DEFAULT_LIMIT: u64 = 50;
@@ -56,13 +57,15 @@ fn embedded_lookup(path: &str) -> Option<AssetFile> {
 pub(crate) struct ConsoleContext {
     pub(super) repo: Arc<SeaOrmImportRecordRepository>,
     pub(super) file_index_service: Arc<FileIndexService>,
-    pub(super) import_service: Option<Arc<ImportService>>,
-    pub(super) identify_service: Option<Arc<IdentifyService>>,
+    pub(super) import_pipeline_factory:
+        Option<Arc<dyn Fn() -> (IdentifyService, MediaImporterHandle) + Send + Sync>>,
     pub(super) recorded_import: Option<Arc<RecordedImportService>>,
     pub(super) subscription_service: Option<Arc<SubscriptionService>>,
     pub(super) subscription_repo: Option<Arc<SeaOrmSubscriptionRepository>>,
-    pub(super) delete_media_service: Option<Arc<DeleteMediaService>>,
-    pub(super) community_catalog: Option<CommunityCatalogHandle>,
+    pub(super) delete_media_service_factory:
+        Option<Arc<dyn Fn() -> DeleteMediaService + Send + Sync>>,
+    pub(super) community_catalog_factory:
+        Option<Arc<dyn Fn() -> CommunityCatalogHandle + Send + Sync>>,
     pub(super) share_resolver: Option<ShareResolverHandle>,
     pub(super) library_sync: Option<Arc<LibrarySyncController>>,
     pub(super) config_coordinator: Option<Arc<ConfigCoordinator>>,
@@ -73,12 +76,13 @@ impl ConsoleContext {
     pub(crate) fn new(
         repo: SeaOrmImportRecordRepository,
         file_index_service: FileIndexService,
-        import_service: ImportService,
-        identify_service: IdentifyService,
+        import_pipeline_factory: Arc<
+            dyn Fn() -> (IdentifyService, MediaImporterHandle) + Send + Sync,
+        >,
         subscription_service: SubscriptionService,
         subscription_repo: SeaOrmSubscriptionRepository,
-        delete_media_service: DeleteMediaService,
-        community_catalog: CommunityCatalogHandle,
+        delete_media_service_factory: Arc<dyn Fn() -> DeleteMediaService + Send + Sync>,
+        community_catalog_factory: Arc<dyn Fn() -> CommunityCatalogHandle + Send + Sync>,
         share_resolver: ShareResolverHandle,
         library_sync: LibrarySyncController,
         config_coordinator: ConfigCoordinator,
@@ -88,17 +92,36 @@ impl ConsoleContext {
         Self {
             repo,
             file_index_service: Arc::new(file_index_service),
-            import_service: Some(Arc::new(import_service)),
-            identify_service: Some(Arc::new(identify_service)),
+            import_pipeline_factory: Some(import_pipeline_factory),
             recorded_import: Some(recorded_import),
             subscription_service: Some(Arc::new(subscription_service)),
             subscription_repo: Some(Arc::new(subscription_repo)),
-            delete_media_service: Some(Arc::new(delete_media_service)),
-            community_catalog: Some(community_catalog),
+            delete_media_service_factory: Some(delete_media_service_factory),
+            community_catalog_factory: Some(community_catalog_factory),
             share_resolver: Some(share_resolver),
             library_sync: Some(Arc::new(library_sync)),
             config_coordinator: Some(Arc::new(config_coordinator)),
         }
+    }
+
+    pub(super) fn snapshot_import_pipeline(
+        &self,
+    ) -> Option<(IdentifyService, MediaImporterHandle)> {
+        self.import_pipeline_factory
+            .as_ref()
+            .map(|factory| factory())
+    }
+
+    pub(super) fn snapshot_community_catalog(&self) -> Option<CommunityCatalogHandle> {
+        self.community_catalog_factory
+            .as_ref()
+            .map(|factory| factory())
+    }
+
+    pub(super) fn snapshot_delete_media_service(&self) -> Option<DeleteMediaService> {
+        self.delete_media_service_factory
+            .as_ref()
+            .map(|factory| factory())
     }
 
     #[cfg(test)]
@@ -109,13 +132,12 @@ impl ConsoleContext {
         Self {
             repo: Arc::new(repo),
             file_index_service: Arc::new(file_index_service),
-            import_service: None,
-            identify_service: None,
+            import_pipeline_factory: None,
             recorded_import: None,
             subscription_service: None,
             subscription_repo: None,
-            delete_media_service: None,
-            community_catalog: None,
+            delete_media_service_factory: None,
+            community_catalog_factory: None,
             share_resolver: None,
             library_sync: None,
             config_coordinator: None,
@@ -132,13 +154,12 @@ impl ConsoleContext {
         Self {
             repo: Arc::new(repo),
             file_index_service: Arc::new(file_index_service),
-            import_service: None,
-            identify_service: None,
+            import_pipeline_factory: None,
             recorded_import: None,
             subscription_service: Some(Arc::new(subscription_service)),
             subscription_repo: Some(Arc::new(subscription_repo)),
-            delete_media_service: None,
-            community_catalog: None,
+            delete_media_service_factory: None,
+            community_catalog_factory: None,
             share_resolver: None,
             library_sync: None,
             config_coordinator: None,
@@ -154,13 +175,12 @@ impl ConsoleContext {
         Self {
             repo: Arc::new(repo),
             file_index_service: Arc::new(file_index_service),
-            import_service: None,
-            identify_service: None,
+            import_pipeline_factory: None,
             recorded_import: None,
             subscription_service: None,
             subscription_repo: None,
-            delete_media_service: Some(Arc::new(delete_media_service)),
-            community_catalog: None,
+            delete_media_service_factory: Some(Arc::new(move || delete_media_service.clone())),
+            community_catalog_factory: None,
             share_resolver: None,
             library_sync: None,
             config_coordinator: None,
@@ -174,7 +194,7 @@ impl ConsoleContext {
         community_catalog: CommunityCatalogHandle,
     ) -> Self {
         let mut ctx = Self::new_without_import(repo, file_index_service);
-        ctx.community_catalog = Some(community_catalog);
+        ctx.community_catalog_factory = Some(Arc::new(move || community_catalog.clone()));
         ctx
     }
 
@@ -204,14 +224,16 @@ impl ConsoleContext {
     pub(super) fn new_with_share_import(
         repo: SeaOrmImportRecordRepository,
         file_index_service: FileIndexService,
-        import_service: ImportService,
+        import_service: crate::interface::runtime::ImportService,
         identify_service: IdentifyService,
         share_resolver: ShareResolverHandle,
     ) -> Self {
         let mut ctx = Self::new_without_import(repo, file_index_service);
         let recorded_import = Arc::new(RecordedImportService::new(ctx.repo.as_ref().clone()));
-        ctx.import_service = Some(Arc::new(import_service));
-        ctx.identify_service = Some(Arc::new(identify_service));
+        let importer: MediaImporterHandle = Arc::new(import_service);
+        ctx.import_pipeline_factory = Some(Arc::new(move || {
+            (identify_service.clone(), importer.clone())
+        }));
         ctx.recorded_import = Some(recorded_import);
         ctx.share_resolver = Some(share_resolver);
         ctx
@@ -575,10 +597,8 @@ async fn import_files(
     State(ctx): State<ConsoleContext>,
     axum::Json(body): axum::Json<ImportFilesRequest>,
 ) -> Response {
-    let Some(((import_service, identify_service), recorded_import)) = ctx
-        .import_service
-        .as_ref()
-        .zip(ctx.identify_service.as_ref())
+    let Some(((identify_service, import_service), recorded_import)) = ctx
+        .snapshot_import_pipeline()
         .zip(ctx.recorded_import.as_ref())
     else {
         return (
@@ -593,11 +613,14 @@ async fn import_files(
     }
 
     let service = FileIndexImportService::new(ctx.file_index_service.as_ref().clone());
-    let identifier = identify_service.as_ref().clone();
-    let importer = import_service.as_ref().clone();
 
     let results = match service
-        .import_from_fingerprints(&body.ids, &identifier, &importer, recorded_import)
+        .import_from_fingerprints(
+            &body.ids,
+            &identify_service,
+            import_service.as_ref(),
+            recorded_import,
+        )
         .await
     {
         Ok(results) => results,

@@ -1,5 +1,7 @@
+#[cfg(not(test))]
 use std::{num::NonZeroU8, panic, thread};
 
+#[cfg(not(test))]
 use time::{
     UtcOffset,
     format_description::well_known::{
@@ -7,8 +9,13 @@ use time::{
         iso8601::{Config, EncodedConfig, TimePrecision},
     },
 };
+#[cfg(not(test))]
 use tracing::error;
+#[cfg(not(test))]
 use tracing_appender::rolling::Rotation;
+#[cfg(test)]
+use tracing_subscriber::EnvFilter;
+#[cfg(not(test))]
 use tracing_subscriber::{
     EnvFilter, Layer,
     filter::FilterFn,
@@ -17,12 +24,14 @@ use tracing_subscriber::{
     util::SubscriberInitExt,
 };
 
+#[cfg(not(test))]
 const CONFIG: EncodedConfig = Config::DEFAULT
     .set_time_precision(TimePrecision::Second {
         decimal_digits: NonZeroU8::new(3),
     })
     .encode();
 
+#[cfg(not(test))]
 pub fn init(log_dir: &str) {
     let writer = tracing_appender::rolling::Builder::new()
         .rotation(Rotation::DAILY)
@@ -74,17 +83,25 @@ pub fn init(log_dir: &str) {
     log_panic();
 }
 
+#[cfg(test)]
+pub fn init(log_dir: &str) {
+    let _ = log_dir;
+}
+
 pub fn init_console() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::new("info"))
         .with_ansi(true)
         .try_init();
 
+    #[cfg(not(test))]
     log_panic();
 }
 
+#[cfg(not(test))]
 static PANIC_HOOK_ONCE: std::sync::Once = std::sync::Once::new();
 
+#[cfg(not(test))]
 fn log_panic() {
     PANIC_HOOK_ONCE.call_once(|| {
         // catch panic and log them using tracing instead of default output to StdErr

@@ -2,7 +2,8 @@
 
 ## Pointers
 
-- **Domain** — before exploring, or when naming or changing import, subscription, file-index, or media-source concepts: `docs/agents/domain.md`
+- **Domain** — before exploring, or when naming or changing import, subscription, file-index, media-source, config, or drive-auth concepts: `docs/agents/domain.md`
+- **Wiring** — when tracing composition roots, hot-reload hubs, or runtime service entrypoints: `docs/agents/wiring.md`
 - **Triage** — when classifying an issue or deciding whether to implement: `docs/agents/triage-labels.md`
 - **Issues** — when creating, reading, labeling, commenting, or closing GitHub issues: `docs/agents/issue-tracker.md`
 - **Release** — when tagging, bumping version, or running `make release` / `make release-tag` / `make changelog`: `docs/agents/release.md`
@@ -25,8 +26,6 @@ The root crate is `bigbrother`. `web/` is the Svelte console; `make build` compi
 Use `AppError` and `AppResult`. Map new failures into existing variants; changing the enum is explicit. Convert adapter errors at the boundary. Keep transport rendering in `interface`.
 
 ## Workflow
-
-Implement only `ready-for-agent` work. Missing outcome, scope, acceptance, or verification is `needs-info`.
 
 If the current branch is `main` or `master`, create a working branch before edits, commits, or PR prep.
 

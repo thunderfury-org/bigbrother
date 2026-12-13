@@ -1,27 +1,21 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use tracing::{error, info};
 
 use crate::{
     application::{
-        delete_media::DeleteMediaService,
-        import_local_store::ImportLocalStore,
-        media_source_observation::ProcessObservationService,
-        recorded_import::RecordedImportService,
-        sync_strm::{SyncStrmConfig, SyncStrmService},
+        import::MediaImporterHandle, media_source_observation::ProcessObservationService,
+        ports::CommunityCatalogHandle, recorded_import::RecordedImportService,
     },
     error::{AppError, AppResult},
-    infrastructure::{
-        cache::Cache, event::publisher::EventBusPublisher, event_bus::EventBus,
-        fs::tokio_file_store::TokioFileStore,
-    },
+    infrastructure::{cache::Cache, event::publisher::EventBusPublisher, event_bus::EventBus},
     interface::{
         config_coordinator::ConfigCoordinator,
         http,
         http::console::{self, ConsoleContext},
         http::media::{self, MediaServerContext},
         library_sync::LibrarySyncController,
-        runtime::MediaDownloadUrlService,
+        runtime::{MediaDownloadUrlService, ObservationProcessor},
         telegram::{
             self,
             delivery::TelegramDeliveryContext,
@@ -41,7 +35,26 @@ pub(super) async fn run_with_shutdown(
     data_dir: &str,
     shutdown_trigger: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> AppResult<()> {
-    let ctx = CliContext::new(data_dir)?;
+    run_with_shutdown_ctx(CliContext::new(data_dir)?, shutdown_trigger).await
+}
+
+#[cfg(test)]
+pub(super) async fn run_with_shutdown_and_endpoints(
+    data_dir: &str,
+    endpoints: super::context::TestEndpointOverrides,
+    shutdown_trigger: impl std::future::Future<Output = ()> + Send + 'static,
+) -> AppResult<()> {
+    run_with_shutdown_ctx(
+        CliContext::new_with_test_endpoints(data_dir, endpoints)?,
+        shutdown_trigger,
+    )
+    .await
+}
+
+async fn run_with_shutdown_ctx(
+    ctx: CliContext,
+    shutdown_trigger: impl std::future::Future<Output = ()> + Send + 'static,
+) -> AppResult<()> {
     let config = ctx.config();
 
     logger::init(config.get_log_dir().as_str());
@@ -68,7 +81,8 @@ pub(super) async fn run_with_shutdown(
         bot = bot.set_api_url(url);
     }
     let cache = Cache::new(db.clone());
-    let library_gateway = ctx.library_gateway();
+    let business_runtime = ctx.business_runtime();
+    let dynamic_gateway = business_runtime.dynamic_library_gateway();
 
     // Telegram
     let user_id = config
@@ -106,36 +120,17 @@ pub(super) async fn run_with_shutdown(
         None
     };
 
-    // Library
-    let library = SyncStrmConfig {
-        remote_path: config.get_library_config().remote_path.clone(),
-        local_path: config.get_library_config().local_path.clone(),
-        strm_download_url: config.get_media_server_config().get_strm_download_url(),
-    };
+    // Media server
     let media_server_addr = config.get_media_server_config().get_addr();
     let media_server_strm_path_prefix = config
         .get_media_server_config()
         .get_strm_path_prefix()
         .to_string();
 
-    // Media server
     let media_server = media::new_router(MediaServerContext::new(
         media_server_strm_path_prefix,
-        MediaDownloadUrlService::new(cache.clone(), library_gateway.clone()),
+        MediaDownloadUrlService::new(cache.clone(), dynamic_gateway.clone()),
     ));
-
-    let library_update_notifier = ctx.library_update_notifier();
-    let delete_media_service = DeleteMediaService::new(
-        library_gateway.clone(),
-        ImportLocalStore::new(
-            TokioFileStore,
-            library.remote_path.clone(),
-            library.local_path.clone(),
-            library.strm_download_url.clone(),
-        ),
-        library.remote_path.clone(),
-        library_update_notifier.clone(),
-    );
 
     // Telegram bot runtime
     let bot_runtime = telegram::BotRuntime::new(telegram::BotRuntimeArgs {
@@ -151,14 +146,27 @@ pub(super) async fn run_with_shutdown(
     };
     let subscription_repo = ctx.subscription_repo().await?;
     let notify_service = EventBusPublisher::new(event_bus.clone());
+    let telegram_db = ctx.db().await?.clone();
+    let telegram_file_index = ctx.file_index_service().await?;
+    let telegram_recorded_import =
+        RecordedImportService::new(ctx.import_record_repository().await?);
+    let processor_factory: Arc<dyn Fn() -> ObservationProcessor + Send + Sync> = {
+        let runtime = business_runtime.clone();
+        let sub_repo = subscription_repo.clone();
+        Arc::new(move || {
+            let identify = runtime.snapshot_identify_service(telegram_db.clone());
+            let import = runtime.snapshot_import_service();
+            ProcessObservationService::new(
+                telegram_file_index.clone(),
+                telegram_recorded_import.clone(),
+                identify,
+                import,
+                sub_repo.clone(),
+            )
+        })
+    };
     let event_delivery_media_handler = ProcessMediaSourcesHandler {
-        processor: ProcessObservationService::new(
-            ctx.file_index_service().await?,
-            RecordedImportService::new(ctx.import_record_repository().await?),
-            ctx.identify_service().await?,
-            ctx.import_service().await?,
-            subscription_repo,
-        ),
+        processor_factory,
         notify_service,
         share_resolver: ctx.share_resolver(),
         bot: bot.clone(),
@@ -172,7 +180,7 @@ pub(super) async fn run_with_shutdown(
                 config.api_key.clone(),
                 config.advertise_base_url.clone(),
                 config.strm_path_prefix.clone(),
-                MediaDownloadUrlService::new(cache.clone(), library_gateway.clone()),
+                MediaDownloadUrlService::new(cache.clone(), dynamic_gateway.clone()),
             )
             .expect("validated emby proxy config"),
         )
@@ -181,31 +189,49 @@ pub(super) async fn run_with_shutdown(
 
     // Console
     let config_coordinator =
-        ConfigCoordinator::new(config.config_file_path(), config.app_config().clone());
+        ConfigCoordinator::new(config.config_file_path(), config.app_config().clone())
+            .with_reload_handler(Arc::new(business_runtime.clone()));
     let (console_addr, console_router) = if config.get_console_config().is_enabled() {
         let repo = ctx.import_record_repository().await?;
         let file_index_service = ctx.file_index_service().await?;
-        let import_service = ctx.import_service().await?;
-        let identify_service = ctx.identify_service().await?;
+        let console_db = ctx.db().await?.clone();
         let (subscription_service, subscription_repo) = ctx.subscription_service().await?;
+        let import_pipeline_factory: Arc<
+            dyn Fn() -> (
+                    crate::interface::runtime::IdentifyService,
+                    MediaImporterHandle,
+                ) + Send
+                + Sync,
+        > = {
+            let runtime = business_runtime.clone();
+            Arc::new(move || runtime.snapshot_import_pipeline(console_db.clone()))
+        };
+        let delete_media_factory = {
+            let runtime = business_runtime.clone();
+            Arc::new(move || runtime.snapshot_delete_media_service())
+        };
+        let community_catalog_factory: Arc<dyn Fn() -> CommunityCatalogHandle + Send + Sync> = {
+            let runtime = business_runtime.clone();
+            Arc::new(move || {
+                Arc::new(runtime.snapshot_community_catalog()) as CommunityCatalogHandle
+            })
+        };
+        let library_sync_controller = LibrarySyncController::from_factory({
+            let runtime = business_runtime.clone();
+            move || runtime.snapshot_sync_strm_service()
+        });
         (
             Some(config.get_console_config().get_addr()),
             Some(console::new_router(ConsoleContext::new(
                 repo,
                 file_index_service,
-                import_service,
-                identify_service,
+                import_pipeline_factory,
                 subscription_service,
                 subscription_repo,
-                delete_media_service,
-                std::sync::Arc::new(ctx.community_catalog()),
-                std::sync::Arc::new(ctx.share_resolver()),
-                LibrarySyncController::new(SyncStrmService::new(
-                    library_gateway.clone(),
-                    TokioFileStore,
-                    library.clone(),
-                    library_update_notifier.clone(),
-                )),
+                delete_media_factory,
+                community_catalog_factory,
+                Arc::new(ctx.share_resolver()),
+                library_sync_controller,
                 config_coordinator,
             ))),
         )
@@ -315,387 +341,5 @@ struct EmbyProxyConfig {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{
-        fs,
-        net::TcpListener,
-        path::{Path, PathBuf},
-        sync::atomic::{AtomicUsize, Ordering},
-        time::Duration,
-    };
-
-    static TEMP_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-    struct TempServerDataDir {
-        path: PathBuf,
-    }
-
-    impl TempServerDataDir {
-        fn new() -> Self {
-            let dir = Self::new_empty();
-            fs::create_dir_all(dir.path.join("config")).unwrap();
-            dir
-        }
-
-        fn new_empty() -> Self {
-            let counter = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "bigbrother-server-test-{}-{counter}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self { path }
-        }
-
-        fn path(&self) -> &Path {
-            &self.path
-        }
-
-        fn write_config(&self, config: &str) {
-            fs::write(self.path.join("config/config.yaml"), config).unwrap();
-        }
-    }
-
-    impl Drop for TempServerDataDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
-
-    fn free_port() -> u16 {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        port
-    }
-
-    #[tokio::test]
-    async fn server_starts_http_and_degrades_when_telegram_network_fails() {
-        let data_dir = TempServerDataDir::new();
-        let media_port = free_port();
-
-        data_dir.write_config(&format!(
-            r#"
-console:
-  enable: false
-telegram:
-  bot_token: "123456:dummy_token"
-  user_id: 123
-  api_url: "http://127.0.0.1:1/"
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-  strm_path_prefix: "/strm"
-library:
-  remote_path: "/remote"
-  local_path: "/local"
-"#
-        ));
-
-        let (trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
-        let data_dir_path = data_dir.path().to_str().unwrap().to_string();
-
-        let server_task = tokio::spawn(async move {
-            run_with_shutdown(&data_dir_path, async move {
-                let _ = trigger_rx.await;
-            })
-            .await
-        });
-
-        // Poll HTTP media server until ready (proves HTTP started and is not blocked by Telegram)
-        let media_addr = format!("127.0.0.1:{media_port}");
-        let mut connected = false;
-        for _ in 0..50 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            if tokio::net::TcpStream::connect(&media_addr).await.is_ok() {
-                connected = true;
-                break;
-            }
-        }
-        assert!(
-            connected,
-            "Media server HTTP interface should be accessible even if Telegram fails"
-        );
-
-        // Verify that HTTP server responds to requests
-        let client = reqwest::Client::new();
-        let resp = client
-            .get(format!("http://{media_addr}/unknown-path"))
-            .send()
-            .await;
-        assert!(resp.is_ok(), "HTTP server should respond to requests");
-
-        // Verify server task is still alive (degraded mode, not aborted)
-        assert!(
-            !server_task.is_finished(),
-            "Server task should still be running in degraded mode"
-        );
-
-        // Trigger graceful shutdown
-        trigger_tx.send(()).unwrap();
-
-        // The server should shut down cleanly within 1 second without hanging
-        let join_res = tokio::time::timeout(Duration::from_secs(1), server_task)
-            .await
-            .expect("Server task should shut down cleanly without hanging");
-
-        let app_res = join_res.expect("Server task should join without panic");
-        assert!(app_res.is_ok(), "Server should exit cleanly with Ok(())");
-    }
-
-    #[tokio::test]
-    async fn server_fails_fast_when_http_port_is_in_use() {
-        let occupied_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let occupied_port = occupied_listener.local_addr().unwrap().port();
-
-        let data_dir = TempServerDataDir::new();
-        data_dir.write_config(&format!(
-            r#"
-console:
-  enable: false
-telegram:
-  bot_token: "123456:dummy_token"
-  user_id: 123
-  api_url: "http://127.0.0.1:1/"
-media_server:
-  host: "127.0.0.1"
-  port: {occupied_port}
-  strm_path_prefix: "/strm"
-library:
-  remote_path: "/remote"
-  local_path: "/local"
-"#
-        ));
-
-        let (_trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
-        let data_dir_path = data_dir.path().to_str().unwrap().to_string();
-
-        let server_task = tokio::spawn(async move {
-            run_with_shutdown(&data_dir_path, async move {
-                let _ = trigger_rx.await;
-            })
-            .await
-        });
-
-        // The server should fail fast because port is already bound, without hanging in tokio::join!
-        let join_res = tokio::time::timeout(Duration::from_secs(2), server_task)
-            .await
-            .expect("Server should fail fast when port is occupied and not hang");
-
-        let app_res = join_res.expect("Server task should join without panic");
-        assert!(
-            app_res.is_err(),
-            "Server should return Err on port conflict"
-        );
-
-        drop(occupied_listener);
-    }
-
-    #[tokio::test]
-    async fn server_fails_fast_when_telegram_api_url_is_invalid() {
-        let data_dir = TempServerDataDir::new();
-        data_dir.write_config(
-            r#"
-console:
-  enable: false
-telegram:
-  bot_token: "123456:dummy_token"
-  user_id: 123
-  api_url: "localhost:8081"
-media_server:
-  host: "127.0.0.1"
-  port: 0
-  strm_path_prefix: "/strm"
-library:
-  remote_path: "/remote"
-  local_path: "/local"
-"#,
-        );
-
-        let (_trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
-        let data_dir_path = data_dir.path().to_str().unwrap().to_string();
-
-        let server_task = tokio::spawn(async move {
-            run_with_shutdown(&data_dir_path, async move {
-                let _ = trigger_rx.await;
-            })
-            .await
-        });
-
-        let join_res = tokio::time::timeout(Duration::from_secs(5), server_task)
-            .await
-            .expect("Server should fail fast on invalid telegram api_url and not hang");
-
-        let app_res = join_res.expect("Server task should join without panic");
-        match app_res {
-            Err(AppError::InvalidParameter(msg)) => {
-                assert!(msg.contains("invalid telegram api_url"));
-                assert!(msg.contains("localhost:8081"));
-            }
-            other => panic!("expected InvalidParameter error, got: {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn server_starts_from_empty_data_dir_with_console_enabled_and_config_roundtrip() {
-        let data_dir = TempServerDataDir::new_empty();
-        assert!(!data_dir.path().join("config").exists());
-
-        let (trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
-        let data_dir_path = data_dir.path().to_str().unwrap().to_string();
-
-        let server_task = tokio::spawn(async move {
-            run_with_shutdown(&data_dir_path, async move {
-                let _ = trigger_rx.await;
-            })
-            .await
-        });
-
-        let client = reqwest::Client::new();
-        let mut ready = false;
-        for _ in 0..80 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            if let Ok(resp) = client.get("http://127.0.0.1:3200/api/config").send().await
-                && resp.status() == reqwest::StatusCode::OK
-            {
-                ready = true;
-                let json: serde_json::Value = resp.json().await.unwrap();
-                assert_eq!(json["sections"]["console"]["enable"], true);
-                assert_eq!(json["sections"]["console"]["host"], "0.0.0.0");
-                assert_eq!(json["sections"]["console"]["port"], 3200);
-                assert_eq!(json["pending_restart_sections"], serde_json::json!([]));
-                break;
-            }
-        }
-        assert!(
-            ready,
-            "Console should start automatically on 3200 from an empty data directory"
-        );
-
-        // Saving library section creates config/config.yaml automatically
-        let lib_resp = client
-            .put("http://127.0.0.1:3200/api/config/library")
-            .json(&serde_json::json!({
-                "remote_path": "/Media",
-                "local_path": "/srv/strm"
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(lib_resp.status(), reqwest::StatusCode::OK);
-        assert!(data_dir.path().join("config/config.yaml").exists());
-
-        // Changing media_server adds pending_restart_sections
-        let ms_resp = client
-            .put("http://127.0.0.1:3200/api/config/media_server")
-            .json(&serde_json::json!({
-                "host": "0.0.0.0",
-                "port": 3100,
-                "advertise_base_url": "https://stream.example.com",
-                "strm_path_prefix": "/d"
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(ms_resp.status(), reqwest::StatusCode::OK);
-        let ms_json: serde_json::Value = ms_resp.json().await.unwrap();
-        assert_eq!(
-            ms_json["pending_restart_sections"],
-            serde_json::json!(["media_server"])
-        );
-
-        // Reverting media_server back to startup defaults clears pending_restart_sections
-        let revert_resp = client
-            .put("http://127.0.0.1:3200/api/config/media_server")
-            .json(&serde_json::json!({
-                "host": "0.0.0.0",
-                "port": 3100,
-                "advertise_base_url": "",
-                "strm_path_prefix": "/d"
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(revert_resp.status(), reqwest::StatusCode::OK);
-        let revert_json: serde_json::Value = revert_resp.json().await.unwrap();
-        assert_eq!(
-            revert_json["pending_restart_sections"],
-            serde_json::json!([])
-        );
-
-        trigger_tx.send(()).unwrap();
-        let join_res = tokio::time::timeout(Duration::from_secs(2), server_task)
-            .await
-            .expect("Server task should shut down cleanly");
-        assert!(join_res.unwrap().is_ok());
-    }
-
-    #[tokio::test]
-    async fn server_with_empty_telegram_token_stays_idle_without_polling() {
-        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
-
-        let data_dir = TempServerDataDir::new();
-        let media_port = free_port();
-        let console_port = free_port();
-        let mock_server = MockServer::start().await;
-        Mock::given(any())
-            .respond_with(ResponseTemplate::new(200))
-            .expect(0)
-            .mount(&mock_server)
-            .await;
-
-        data_dir.write_config(&format!(
-            r#"
-console:
-  enable: true
-  host: "127.0.0.1"
-  port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: ""
-  user_id: 0
-  api_url: "{}"
-"#,
-            mock_server.uri()
-        ));
-
-        let (trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
-        let data_dir_path = data_dir.path().to_str().unwrap().to_string();
-        let server_task = tokio::spawn(async move {
-            run_with_shutdown(&data_dir_path, async move {
-                let _ = trigger_rx.await;
-            })
-            .await
-        });
-
-        let client = reqwest::Client::new();
-        let mut ready = false;
-        for _ in 0..60 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            if let Ok(resp) = client
-                .get(format!("http://127.0.0.1:{console_port}/api/config"))
-                .send()
-                .await
-                && resp.status() == reqwest::StatusCode::OK
-            {
-                ready = true;
-                break;
-            }
-        }
-        assert!(ready, "Console endpoint should respond");
-
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!server_task.is_finished());
-
-        trigger_tx.send(()).unwrap();
-        let join_res = tokio::time::timeout(Duration::from_secs(2), server_task)
-            .await
-            .expect("Server task should shut down cleanly");
-        assert!(join_res.unwrap().is_ok());
-
-        mock_server.verify().await;
-    }
-}
+#[path = "server_tests.rs"]
+mod tests;

@@ -845,12 +845,7 @@ mod tests {
             let mut other: BTreeMap<u32, BTreeMap<u32, Vec<MediaFile>>> = BTreeMap::new();
             for file in files {
                 if file.video.name.contains("Other") {
-                    other
-                        .entry(1)
-                        .or_insert_with(BTreeMap::new)
-                        .entry(1)
-                        .or_default()
-                        .push(file);
+                    other.entry(1).or_default().entry(1).or_default().push(file);
                 } else {
                     matched.push(file);
                 }

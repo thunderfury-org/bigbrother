@@ -18,10 +18,13 @@ fmt:
 
 lint:
 	cargo fmt --all -- --check
-	cargo clippy -- -D warnings
+	cargo clippy --all-targets -- -D warnings -D clippy::await_holding_lock
+	tools/check_arch.sh
+	cd $(WEB_DIR) && pnpm check
 
 test:
 	cargo test
+	cd $(WEB_DIR) && pnpm test
 
 # Preview the changelog for the next release (requires git-cliff)
 changelog:
