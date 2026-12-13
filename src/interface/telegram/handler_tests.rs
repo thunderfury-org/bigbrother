@@ -36,6 +36,7 @@ use crate::{
         telegram::{
             TelegramRuntimeHandle,
             file_index::{MediaSource, ProcessMediaSources, SourceContext, TelegramSourceContext},
+            telegram_bot_key,
         },
     },
     migration::{Migrator, MigratorTrait},
@@ -135,6 +136,7 @@ fn observation_from_payload_prefers_source_context_and_keeps_import_source() {
         source_context: Some(telegram_context(true, None)),
         channel_post: false,
         reply_to_message_id: Some(7),
+        telegram_bot_key: None,
     };
 
     let observation = observation_from_payload(&payload, vec![sample_raw_file()]);
@@ -159,6 +161,7 @@ fn observation_from_payload_maps_telegram_document_source() {
         source_context: None,
         channel_post: false,
         reply_to_message_id: Some(8),
+        telegram_bot_key: None,
     };
 
     let observation = observation_from_payload(&payload, Vec::new());
@@ -406,6 +409,7 @@ async fn on_process_media_sources_captures_processor_snapshot_before_share_resol
                     source_context: None,
                     channel_post: false,
                     reply_to_message_id: None,
+                    telegram_bot_key: None,
                 },
             )
             .await
@@ -424,6 +428,7 @@ async fn on_process_media_sources_captures_processor_snapshot_before_share_resol
             source_context: None,
             channel_post: false,
             reply_to_message_id: None,
+            telegram_bot_key: None,
         },
     )
     .await
@@ -499,6 +504,7 @@ async fn on_process_media_sources_uses_refreshed_bot_snapshot_for_tg_document_do
             source_context: None,
             channel_post: false,
             reply_to_message_id: Some(7),
+            telegram_bot_key: None,
         },
     )
     .await
@@ -507,6 +513,149 @@ async fn on_process_media_sources_uses_refreshed_bot_snapshot_for_tg_document_do
     assert_eq!(*recorded_versions.lock().unwrap(), vec![1]);
     mock_a.verify().await;
     mock_b.verify().await;
+}
+
+#[tokio::test]
+async fn on_process_media_sources_uses_originating_bot_for_queued_tg_document_after_token_switch() {
+    let mock_a = MockServer::start().await;
+    let mock_b = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/bot111:token_a/GetFile"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ok": true,
+            "result": {
+                "file_id": "doc-a",
+                "file_unique_id": "uniq-a",
+                "file_size": 31,
+                "file_path": "queued_a.json"
+            }
+        })))
+        .expect(1)
+        .mount(&mock_a)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/file/bot111:token_a/queued_a.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(r#"{"commonPath":"/demo","files":[]}"#),
+        )
+        .expect(1)
+        .mount(&mock_a)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/bot222:token_b/GetFile"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ok": true,
+            "result": {
+                "file_id": "doc-b",
+                "file_unique_id": "uniq-b",
+                "file_size": 31,
+                "file_path": "current_b.json"
+            }
+        })))
+        .expect(1)
+        .mount(&mock_b)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/file/bot222:token_b/current_b.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(r#"{"commonPath":"/demo","files":[]}"#),
+        )
+        .expect(1)
+        .mount(&mock_b)
+        .await;
+
+    let telegram = TelegramRuntimeHandle::from_config(&TelegramConfig {
+        bot_token: "111:token_a".to_owned(),
+        user_id: 1001,
+        api_url: Some(mock_a.uri()),
+    })
+    .unwrap();
+    telegram
+        .apply_config(&TelegramConfig {
+            bot_token: "222:token_b".to_owned(),
+            user_id: 2002,
+            api_url: Some(mock_b.uri()),
+        })
+        .unwrap();
+
+    let recorded_versions = Arc::new(Mutex::new(Vec::new()));
+    let (db, handler) = build_test_handler(
+        telegram,
+        None,
+        Arc::new(AtomicUsize::new(1)),
+        recorded_versions.clone(),
+    )
+    .await;
+
+    // 1. Queued document from old poller (token_a) downloads from mock_a
+    on_process_media_sources(
+        handler.clone(),
+        ProcessMediaSources {
+            source: MediaSource::TgDocument {
+                file_id: "doc-a".into(),
+                file_name: "queued_a.json".into(),
+            },
+            description: None,
+            source_context: None,
+            channel_post: false,
+            reply_to_message_id: Some(7),
+            telegram_bot_key: telegram_bot_key("111:token_a"),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 2. Document from new poller (token_b) downloads from mock_b
+    on_process_media_sources(
+        handler.clone(),
+        ProcessMediaSources {
+            source: MediaSource::TgDocument {
+                file_id: "doc-b".into(),
+                file_name: "current_b.json".into(),
+            },
+            description: None,
+            source_context: None,
+            channel_post: false,
+            reply_to_message_id: Some(8),
+            telegram_bot_key: telegram_bot_key("222:token_b"),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 3. Unknown originating bot key fails cleanly without hitting mock_a or mock_b
+    on_process_media_sources(
+        handler,
+        ProcessMediaSources {
+            source: MediaSource::TgDocument {
+                file_id: "doc-x".into(),
+                file_name: "unknown.json".into(),
+            },
+            description: None,
+            source_context: None,
+            channel_post: false,
+            reply_to_message_id: Some(9),
+            telegram_bot_key: Some("unknown-bot-key".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(*recorded_versions.lock().unwrap(), vec![1, 1]);
+    mock_a.verify().await;
+    mock_b.verify().await;
+
+    let pending = SeaOrmEventStore::new(db)
+        .list_pending(
+            <Message as crate::infrastructure::event_bus::Event>::NAME,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 3);
+    assert!(pending[2].payload.contains("JSON/CAS 文件处理失败"));
 }
 
 #[tokio::test]
@@ -551,6 +700,7 @@ async fn on_process_media_sources_skips_tg_document_when_bot_token_is_cleared() 
             source_context: None,
             channel_post: false,
             reply_to_message_id: Some(9),
+            telegram_bot_key: None,
         },
     )
     .await

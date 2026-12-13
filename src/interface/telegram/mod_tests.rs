@@ -152,7 +152,7 @@ fn runtime_snapshot_validates_user_id_and_api_url_even_when_token_is_empty() {
 async fn runtime_handle_apply_config_and_reload_handler_update_snapshots_atomically() {
     let initial = TelegramConfig::default();
     let handle = TelegramRuntimeHandle::from_config(&initial).unwrap();
-    assert!(handle.bot_snapshot().is_none());
+    assert!(handle.bot_for_origin(None).is_none());
     assert_eq!(handle.authorized_user_id(), UserId(0));
     assert!(handle.sender_target().is_none());
 
@@ -172,7 +172,7 @@ async fn runtime_handle_apply_config_and_reload_handler_update_snapshots_atomica
     handle
         .on_section_updated(EditableSection::Library, &prev_app, &next_app)
         .await;
-    assert!(handle.bot_snapshot().is_none());
+    assert!(handle.bot_for_origin(None).is_none());
 
     // Updating Telegram section refreshes bot, user_id, and api_url
     handle
@@ -205,9 +205,89 @@ async fn runtime_handle_apply_config_and_reload_handler_update_snapshots_atomica
             })
             .unwrap()
     );
-    assert!(handle.bot_snapshot().is_none());
+    assert!(handle.bot_for_origin(None).is_none());
     assert!(handle.sender_target().is_none());
     assert_eq!(handle.authorized_user_id(), UserId(1001));
+}
+
+#[test]
+fn runtime_handle_retains_origin_bots_across_token_switches_and_purges_on_clear() {
+    let key_a = super::telegram_bot_key("111:token_a").unwrap();
+    let key_b = super::telegram_bot_key("222:token_b").unwrap();
+    assert_ne!(key_a, key_b);
+    assert!(!key_a.contains("token_a"));
+    assert!(super::telegram_bot_key("   ").is_none());
+
+    let handle = TelegramRuntimeHandle::from_config(&TelegramConfig {
+        bot_token: "111:token_a".to_owned(),
+        user_id: 1001,
+        api_url: Some("http://127.0.0.1:9001".to_owned()),
+    })
+    .unwrap();
+
+    handle
+        .apply_config(&TelegramConfig {
+            bot_token: "222:token_b".to_owned(),
+            user_id: 2002,
+            api_url: Some("http://127.0.0.1:9002".to_owned()),
+        })
+        .unwrap();
+
+    let bot_a = handle.bot_for_origin(Some(&key_a)).unwrap();
+    assert_eq!(bot_a.token(), "111:token_a");
+    assert_eq!(bot_a.api_url().as_str(), "http://127.0.0.1:9001/");
+
+    let bot_b = handle.bot_for_origin(Some(&key_b)).unwrap();
+    assert_eq!(bot_b.token(), "222:token_b");
+    assert_eq!(bot_b.api_url().as_str(), "http://127.0.0.1:9002/");
+    assert_eq!(handle.bot_for_origin(None).unwrap().token(), "222:token_b");
+    assert!(handle.bot_for_origin(Some("missing-key")).is_none());
+
+    // Updating api_url for the same token replaces its retained bot in-place
+    handle
+        .apply_config(&TelegramConfig {
+            bot_token: "222:token_b".to_owned(),
+            user_id: 2002,
+            api_url: Some("http://127.0.0.1:9003".to_owned()),
+        })
+        .unwrap();
+    assert_eq!(
+        handle
+            .bot_for_origin(Some(&key_b))
+            .unwrap()
+            .api_url()
+            .as_str(),
+        "http://127.0.0.1:9003/"
+    );
+
+    // Bounded retention evicts oldest beyond MAX_RETAINED_BOTS
+    for idx in 0..super::MAX_RETAINED_BOTS {
+        handle
+            .apply_config(&TelegramConfig {
+                bot_token: format!("{idx}:token_{idx}"),
+                user_id: 2002,
+                api_url: Some("http://127.0.0.1:9004".to_owned()),
+            })
+            .unwrap();
+    }
+    assert!(handle.bot_for_origin(Some(&key_a)).is_none());
+
+    // Clearing bot_token purges all retained bots
+    handle
+        .apply_config(&TelegramConfig {
+            bot_token: String::new(),
+            user_id: 2002,
+            api_url: Some("http://127.0.0.1:9004".to_owned()),
+        })
+        .unwrap();
+    assert!(handle.bot_for_origin(None).is_none());
+    let last_key = super::telegram_bot_key(&format!(
+        "{}:token_{}",
+        super::MAX_RETAINED_BOTS - 1,
+        super::MAX_RETAINED_BOTS - 1
+    ))
+    .unwrap();
+    assert!(handle.bot_for_origin(Some(&last_key)).is_none());
 }
 
 #[tokio::test]

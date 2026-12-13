@@ -2212,13 +2212,18 @@ library:
     shutdown_test_server(trigger_tx, server_task).await;
 }
 
+type MockTelegramFileSpecs =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (String, Option<Duration>)>>>;
+
 struct MockTelegramServer {
     server: wiremock::MockServer,
+    token: String,
     queue: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>>,
     next_id: std::sync::Arc<std::sync::atomic::AtomicI64>,
     get_me_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     poll_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     graceful_ack_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    file_specs: MockTelegramFileSpecs,
     get_file_ids: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     downloaded_files: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     sent_messages: std::sync::Arc<std::sync::Mutex<Vec<(i64, String)>>>,
@@ -2227,7 +2232,7 @@ struct MockTelegramServer {
 
 impl MockTelegramServer {
     async fn start(token: &str, file_name: &str, file_id: &str) -> Self {
-        use std::collections::VecDeque;
+        use std::collections::{HashMap, VecDeque};
         use std::sync::{
             Arc, Mutex,
             atomic::{AtomicI64, AtomicUsize},
@@ -2303,6 +2308,7 @@ impl MockTelegramServer {
         struct GetFileResponder {
             expected_file_id: String,
             file_path: String,
+            file_specs: MockTelegramFileSpecs,
             get_file_ids: Arc<Mutex<Vec<String>>>,
             activity: Arc<Notify>,
         }
@@ -2316,17 +2322,28 @@ impl MockTelegramServer {
                             .map(str::to_owned)
                     })
                     .unwrap_or_default();
+                let (resolved_path, delay) = self
+                    .file_specs
+                    .lock()
+                    .unwrap()
+                    .get(&requested_id)
+                    .cloned()
+                    .unwrap_or_else(|| (self.file_path.clone(), None));
                 self.get_file_ids.lock().unwrap().push(requested_id.clone());
                 self.activity.notify_waiters();
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                let mut template = ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "ok": true,
                     "result": {
                         "file_id": if requested_id.is_empty() { self.expected_file_id.clone() } else { requested_id },
                         "file_unique_id": "uniq-doc",
                         "file_size": 31,
-                        "file_path": self.file_path
+                        "file_path": resolved_path
                     }
-                }))
+                }));
+                if let Some(delay) = delay {
+                    template = template.set_delay(delay);
+                }
+                template
             }
         }
 
@@ -2390,6 +2407,7 @@ impl MockTelegramServer {
         let poll_count = Arc::new(AtomicUsize::new(0));
         let graceful_ack_count = Arc::new(AtomicUsize::new(0));
         let get_file_ids = Arc::new(Mutex::new(Vec::new()));
+        let file_specs = Arc::new(Mutex::new(HashMap::new()));
         let downloaded_files = Arc::new(Mutex::new(Vec::new()));
         let sent_messages = Arc::new(Mutex::new(Vec::new()));
         let activity = Arc::new(Notify::new());
@@ -2432,6 +2450,7 @@ impl MockTelegramServer {
             .respond_with(GetFileResponder {
                 expected_file_id: file_id.to_owned(),
                 file_path: file_name.to_owned(),
+                file_specs: file_specs.clone(),
                 get_file_ids: get_file_ids.clone(),
                 activity: activity.clone(),
             })
@@ -2459,16 +2478,58 @@ impl MockTelegramServer {
 
         Self {
             server,
+            token: token.to_owned(),
             queue,
             next_id,
             get_me_count,
             poll_count,
             graceful_ack_count,
+            file_specs,
             get_file_ids,
             downloaded_files,
             sent_messages,
             activity,
         }
+    }
+
+    async fn mount_extra_file(&self, file_id: &str, file_name: &str, delay: Option<Duration>) {
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::Notify;
+        use wiremock::{
+            Mock, Request, Respond, ResponseTemplate,
+            matchers::{method, path},
+        };
+
+        struct ExtraDownloadResponder {
+            file_name: String,
+            downloaded_files: Arc<Mutex<Vec<String>>>,
+            activity: Arc<Notify>,
+        }
+        impl Respond for ExtraDownloadResponder {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                self.downloaded_files
+                    .lock()
+                    .unwrap()
+                    .push(self.file_name.clone());
+                self.activity.notify_waiters();
+                ResponseTemplate::new(200).set_body_string(r#"{"commonPath":"/demo","files":[]}"#)
+            }
+        }
+
+        self.file_specs
+            .lock()
+            .unwrap()
+            .insert(file_id.to_owned(), (file_name.to_owned(), delay));
+
+        Mock::given(method("GET"))
+            .and(path(format!("/file/bot{}/{file_name}", self.token)))
+            .respond_with(ExtraDownloadResponder {
+                file_name: file_name.to_owned(),
+                downloaded_files: self.downloaded_files.clone(),
+                activity: self.activity.clone(),
+            })
+            .mount(&self.server)
+            .await;
     }
 
     fn uri(&self) -> String {
@@ -2801,6 +2862,125 @@ media_server:
         mock_b_settled_requests,
         "mock_b must stay completely idle with zero retry/polling requests after clearing bot_token"
     );
+
+    shutdown_test_server(trigger_tx, server_task).await;
+}
+
+#[tokio::test]
+async fn queued_telegram_document_uses_originating_bot_after_token_hot_reload() {
+    let data_dir = TempServerDataDir::new();
+    let media_port = free_port();
+    let console_port = free_port();
+
+    let mock_a = MockTelegramServer::start("111:token_a", "queued.json", "doc-queued").await;
+    mock_a
+        .mount_extra_file("doc-hold", "hold.json", Some(Duration::from_millis(800)))
+        .await;
+    let mock_b = MockTelegramServer::start("222:token_b", "unused.json", "doc-b").await;
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+telegram:
+  bot_token: "111:token_a"
+  user_id: 1001
+  api_url: "{}"
+"#,
+        mock_a.uri()
+    ));
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides::default(),
+        console_port,
+    )
+    .await;
+
+    mock_a
+        .wait_until("mock_a first GetUpdates poll", || {
+            mock_a.poll_count.load(Ordering::SeqCst) >= 1
+        })
+        .await;
+
+    // Enqueue both doc-hold (slow GetFile) and doc-queued into SQLite from mock_a
+    mock_a.enqueue_private_document(1001, "doc-hold", "hold.json");
+    mock_a.enqueue_private_document(1001, "doc-queued", "queued.json");
+
+    mock_a
+        .wait_until(
+            "doc-hold entered GetFile and doc-queued persisted to EventBus",
+            || {
+                let in_get_file = mock_a
+                    .get_file_ids
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|id| id == "doc-hold");
+                let queued_published = mock_a
+                    .sent_snapshot()
+                    .iter()
+                    .any(|(uid, msg)| *uid == 1001 && msg.contains("开始处理文件: queued.json"));
+                in_get_file && queued_published
+            },
+        )
+        .await;
+
+    // Hot-reload to mock_b while doc-queued is still waiting behind doc-hold in EventBus
+    let save_b = client
+        .put(format!("{console_base}/api/config/telegram"))
+        .json(&serde_json::json!({
+            "bot_token": { "action": "set", "value": "222:token_b" },
+            "user_id": 2002,
+            "api_url": mock_b.uri()
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_b.status(), reqwest::StatusCode::OK);
+
+    mock_b
+        .wait_until("mock_b first GetUpdates poll", || {
+            mock_b.poll_count.load(Ordering::SeqCst) >= 1
+        })
+        .await;
+
+    // Once doc-hold completes, doc-queued must still fetch GetFile + file bytes from mock_a (its originating bot)
+    mock_a
+        .wait_until("mock_a downloaded both hold.json and queued.json", || {
+            let files = mock_a.downloaded_files.lock().unwrap();
+            files.iter().any(|f| f == "hold.json") && files.iter().any(|f| f == "queued.json")
+        })
+        .await;
+
+    mock_b
+        .wait_until(
+            "mock_b received completion notices for both documents",
+            || {
+                mock_b
+                    .sent_snapshot()
+                    .iter()
+                    .filter(|(uid, msg)| *uid == 2002 && msg.contains("没有新入库的媒体"))
+                    .count()
+                    >= 2
+            },
+        )
+        .await;
+
+    assert_eq!(
+        mock_a.get_file_ids.lock().unwrap().as_slice(),
+        ["doc-hold".to_owned(), "doc-queued".to_owned()]
+    );
+    assert!(
+        mock_b.get_file_ids.lock().unwrap().is_empty(),
+        "mock_b must not be asked to download doc-queued from mock_a"
+    );
+    assert!(mock_b.downloaded_files.lock().unwrap().is_empty());
 
     shutdown_test_server(trigger_tx, server_task).await;
 }

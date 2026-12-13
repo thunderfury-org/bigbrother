@@ -31,7 +31,9 @@ pub async fn on_process_media_sources(
 ) -> AppResult<()> {
     // Capture task snapshot at entry before share resolution & identification run.
     let processor = (handler.processor_factory)();
-    let telegram_bot = handler.telegram.bot_snapshot();
+    let telegram_bot = handler
+        .telegram
+        .bot_for_origin(payload.telegram_bot_key.as_deref());
     let reply_to = payload.source_reply_to_message_id();
     let source_context = payload.source_context().cloned();
     let error_prefix = error_prefix(&payload.source);
@@ -149,7 +151,7 @@ async fn fetch_tg_document(
 
     let bot = bot.ok_or_else(|| {
         AppError::InvalidParameter(format!(
-            "telegram bot_token is not configured; cannot download document ({file_name})"
+            "telegram bot is not configured or no longer available; cannot download document ({file_name})"
         ))
     })?;
 

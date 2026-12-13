@@ -80,6 +80,8 @@ pub struct ProcessMediaSources {
     pub channel_post: bool,
     #[serde(default)]
     pub reply_to_message_id: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_bot_key: Option<String>,
 }
 
 impl Event for ProcessMediaSources {

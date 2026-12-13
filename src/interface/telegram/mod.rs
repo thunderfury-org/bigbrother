@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 use teloxide::prelude::*;
 use tracing::{error, info, warn};
@@ -19,6 +20,16 @@ pub(crate) mod handler;
 
 const NO_VALID_MEDIA_SOURCE_MESSAGE: &str =
     "未发现有效分享链接，仅支持 Pan123、115 分享链接，或 fslink、.json/.cas 文件";
+const MAX_RETAINED_BOTS: usize = 8;
+
+pub(crate) fn telegram_bot_key(token: &str) -> Option<String> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let digest = Sha256::digest(trimmed.as_bytes());
+    Some(hex::encode(digest))
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum SourceHandling {
@@ -39,6 +50,7 @@ pub(crate) struct TelegramRuntimeSnapshot {
     key: TelegramConfigKey,
     bot: Option<teloxide::Bot>,
     authorized_user_id: UserId,
+    retained_bots: Vec<(String, teloxide::Bot)>,
 }
 
 impl PartialEq for TelegramRuntimeSnapshot {
@@ -50,6 +62,25 @@ impl PartialEq for TelegramRuntimeSnapshot {
 impl Eq for TelegramRuntimeSnapshot {}
 
 impl TelegramRuntimeSnapshot {
+    fn from_parts(
+        key: TelegramConfigKey,
+        bot: Option<teloxide::Bot>,
+        authorized_user_id: UserId,
+    ) -> Self {
+        let retained_bots = bot
+            .as_ref()
+            .and_then(|active_bot| {
+                telegram_bot_key(&key.bot_token).map(|bot_key| vec![(bot_key, active_bot.clone())])
+            })
+            .unwrap_or_default();
+        Self {
+            key,
+            bot,
+            authorized_user_id,
+            retained_bots,
+        }
+    }
+
     pub(crate) fn from_config(config: &TelegramConfig) -> AppResult<Self> {
         let authorized_user_id = u64::try_from(config.user_id)
             .map(UserId)
@@ -86,19 +117,31 @@ impl TelegramRuntimeSnapshot {
             Some(bot)
         };
 
-        Ok(Self {
-            key: TelegramConfigKey {
+        Ok(Self::from_parts(
+            TelegramConfigKey {
                 bot_token: trimmed_token,
                 user_id: config.user_id,
                 api_url,
             },
             bot,
             authorized_user_id,
-        })
+        ))
     }
 
     pub(crate) fn bot(&self) -> Option<teloxide::Bot> {
         self.bot.clone()
+    }
+
+    pub(crate) fn bot_for_origin(&self, origin_bot_key: Option<&str>) -> Option<teloxide::Bot> {
+        match origin_bot_key {
+            None => self.bot.clone(),
+            Some(origin_key) => self
+                .retained_bots
+                .iter()
+                .rev()
+                .find(|(key, _)| key == origin_key)
+                .map(|(_, bot)| bot.clone()),
+        }
     }
 
     pub(crate) fn authorized_user_id(&self) -> UserId {
@@ -107,6 +150,31 @@ impl TelegramRuntimeSnapshot {
 
     pub(crate) fn sender_target(&self) -> Option<(teloxide::Bot, i64)> {
         self.bot.clone().map(|bot| (bot, self.key.user_id))
+    }
+
+    fn merge_retained_bots_from(&mut self, previous: &Self) {
+        let Some(active_bot) = self.bot.clone() else {
+            // Token cleared/revoked: purge retained bots so no further API calls use cleared tokens.
+            self.retained_bots.clear();
+            return;
+        };
+        let Some(active_key) = telegram_bot_key(&self.key.bot_token) else {
+            self.retained_bots.clear();
+            return;
+        };
+
+        let mut merged: Vec<(String, teloxide::Bot)> = previous
+            .retained_bots
+            .iter()
+            .filter(|(key, _)| key != &active_key)
+            .cloned()
+            .collect();
+        merged.push((active_key, active_bot));
+        if merged.len() > MAX_RETAINED_BOTS {
+            let overflow = merged.len() - MAX_RETAINED_BOTS;
+            merged.drain(..overflow);
+        }
+        self.retained_bots = merged;
     }
 }
 
@@ -133,23 +201,23 @@ impl TelegramRuntimeHandle {
             .map(UserId)
             .expect("valid test telegram user id");
         let bot = (!bot_token.is_empty()).then_some(bot);
-        let snapshot = TelegramRuntimeSnapshot {
-            key: TelegramConfigKey {
+        let snapshot = TelegramRuntimeSnapshot::from_parts(
+            TelegramConfigKey {
                 bot_token,
                 user_id,
                 api_url,
             },
             bot,
             authorized_user_id,
-        };
+        );
         let (state_tx, _) = tokio::sync::watch::channel(snapshot);
         Self {
             state_tx: Arc::new(state_tx),
         }
     }
 
-    pub(crate) fn bot_snapshot(&self) -> Option<teloxide::Bot> {
-        self.state_tx.borrow().bot()
+    pub(crate) fn bot_for_origin(&self, origin_bot_key: Option<&str>) -> Option<teloxide::Bot> {
+        self.state_tx.borrow().bot_for_origin(origin_bot_key)
     }
 
     pub(crate) fn authorized_user_id(&self) -> UserId {
@@ -161,11 +229,12 @@ impl TelegramRuntimeHandle {
     }
 
     pub(crate) fn apply_config(&self, config: &TelegramConfig) -> AppResult<bool> {
-        let next = TelegramRuntimeSnapshot::from_config(config)?;
+        let mut next = TelegramRuntimeSnapshot::from_config(config)?;
         let changed = self.state_tx.send_if_modified(|current| {
             if *current == next {
                 false
             } else {
+                next.merge_retained_bots_from(current);
                 *current = next;
                 true
             }
@@ -457,7 +526,11 @@ async fn run_session_with_retry(
     }
 }
 
-async fn handle_channel_post(runtime: BotRuntime, msg: Message) -> ResponseResult<()> {
+async fn handle_channel_post(
+    bot: teloxide::Bot,
+    runtime: BotRuntime,
+    msg: Message,
+) -> ResponseResult<()> {
     let sources = file_index::extract_media_sources(&msg);
     let source_context = file_index::telegram_source_context_from_message(&msg, true, None);
     if matches!(
@@ -474,6 +547,7 @@ async fn handle_channel_post(runtime: BotRuntime, msg: Message) -> ResponseResul
         return Ok(());
     }
 
+    let bot_key = telegram_bot_key(bot.token());
     let description = file_index::message_description(&msg);
     info!(
         source_chat_id = source_context.source_chat_id(),
@@ -484,12 +558,16 @@ async fn handle_channel_post(runtime: BotRuntime, msg: Message) -> ResponseResul
     );
 
     for source in sources {
+        let telegram_bot_key = matches!(source, file_index::MediaSource::TgDocument { .. })
+            .then(|| bot_key.clone())
+            .flatten();
         let event = file_index::ProcessMediaSources {
             source,
             description: description.clone(),
             source_context: Some(source_context.clone()),
             channel_post: true,
             reply_to_message_id: None,
+            telegram_bot_key,
         };
         info!(
             source_kind = event.source.kind(),
@@ -506,7 +584,11 @@ async fn handle_channel_post(runtime: BotRuntime, msg: Message) -> ResponseResul
     Ok(())
 }
 
-async fn handle_message(runtime: BotRuntime, msg: Message) -> ResponseResult<()> {
+async fn handle_message(
+    bot: teloxide::Bot,
+    runtime: BotRuntime,
+    msg: Message,
+) -> ResponseResult<()> {
     info!("Received message from {:?}", msg.chat);
 
     let authorized_user_id = runtime.user_id();
@@ -546,15 +628,20 @@ async fn handle_message(runtime: BotRuntime, msg: Message) -> ResponseResult<()>
         SourceHandling::Process { .. } => {}
     }
 
+    let bot_key = telegram_bot_key(bot.token());
     let mut published_sources = 0usize;
 
     for source in sources {
+        let telegram_bot_key = matches!(source, file_index::MediaSource::TgDocument { .. })
+            .then(|| bot_key.clone())
+            .flatten();
         let event = file_index::ProcessMediaSources {
             source,
             description: description.clone(),
             source_context: Some(source_context.clone()),
             channel_post: false,
             reply_to_message_id: reply_to,
+            telegram_bot_key,
         };
         info!(
             source_kind = event.source.kind(),
