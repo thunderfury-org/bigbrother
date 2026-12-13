@@ -291,6 +291,54 @@ async fn deliver_skips_notification_when_outcome_has_no_notice() {
     assert!(payloads.lock().unwrap().is_empty());
 }
 
+async fn build_test_handler(
+    telegram: TelegramRuntimeHandle,
+    pan115_api_url: Option<String>,
+    active_version: Arc<AtomicUsize>,
+    recorded_versions: Arc<Mutex<Vec<usize>>>,
+) -> (sea_orm::DatabaseConnection, ProcessMediaSourcesHandler) {
+    let mut options = ConnectOptions::new("sqlite::memory:");
+    options.sqlx_logging(false);
+    let db = Database::connect(options).await.unwrap();
+    Migrator::up(&db, None).await.unwrap();
+
+    let event_bus = EventBus::new(db.clone());
+    let file_index = FileIndexService::new(SeaOrmFileIndexRepository::new(db.clone()));
+    let recorded_import = RecordedImportService::new(SeaOrmImportRecordRepository::new(db.clone()));
+    let sub_repo = SeaOrmSubscriptionRepository::new(db.clone());
+
+    let processor_factory: Arc<dyn Fn() -> ProcessObservationService + Send + Sync> = {
+        Arc::new(move || {
+            ProcessObservationService::new(
+                file_index.clone(),
+                recorded_import.clone(),
+                EmptyIdentifier,
+                VersionedImporter {
+                    version: active_version.load(Ordering::SeqCst),
+                    recorded: recorded_versions.clone(),
+                },
+                sub_repo.clone(),
+            )
+        })
+    };
+
+    let pan115_client = match pan115_api_url {
+        Some(url) => pan115::Client::new_for_test_with_interval(url, Duration::from_millis(0)),
+        None => pan115::Client::default(),
+    };
+    let share_resolver = ShareResolverService::new(
+        Pan123ShareService::new(pan123::Client::default()),
+        Pan115ShareService::new(pan115_client),
+    );
+    let handler = ProcessMediaSourcesHandler {
+        processor_factory,
+        notify_service: EventBusPublisher::new(event_bus),
+        share_resolver,
+        telegram,
+    };
+    (db, handler)
+}
+
 #[tokio::test]
 async fn on_process_media_sources_captures_processor_snapshot_before_share_resolve() {
     struct DelayedSnapResponder {
@@ -310,11 +358,6 @@ async fn on_process_media_sources_captures_processor_snapshot_before_share_resol
                 }))
         }
     }
-
-    let mut options = ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
 
     let pan115_mock = MockServer::start().await;
     let share_entered = Arc::new(Notify::new());
@@ -342,44 +385,15 @@ async fn on_process_media_sources_captures_processor_snapshot_before_share_resol
 
     let active_version = Arc::new(AtomicUsize::new(1));
     let recorded_versions = Arc::new(Mutex::new(Vec::new()));
-    let event_bus = EventBus::new(db.clone());
-    let file_index = FileIndexService::new(SeaOrmFileIndexRepository::new(db.clone()));
-    let recorded_import = RecordedImportService::new(SeaOrmImportRecordRepository::new(db.clone()));
-    let sub_repo = SeaOrmSubscriptionRepository::new(db);
-
-    let processor_factory: Arc<dyn Fn() -> ProcessObservationService + Send + Sync> = {
-        let active_version = active_version.clone();
-        let recorded_versions = recorded_versions.clone();
-        Arc::new(move || {
-            ProcessObservationService::new(
-                file_index.clone(),
-                recorded_import.clone(),
-                EmptyIdentifier,
-                VersionedImporter {
-                    version: active_version.load(Ordering::SeqCst),
-                    recorded: recorded_versions.clone(),
-                },
-                sub_repo.clone(),
-            )
-        })
-    };
-
-    let share_resolver = ShareResolverService::new(
-        Pan123ShareService::new(pan123::Client::default()),
-        Pan115ShareService::new(pan115::Client::new_for_test_with_interval(
-            format!("{}/webapi/share/snap", pan115_mock.uri()),
-            Duration::from_millis(0),
-        )),
-    );
-    let handler = ProcessMediaSourcesHandler {
-        processor_factory,
-        notify_service: EventBusPublisher::new(event_bus),
-        share_resolver,
-        telegram: TelegramRuntimeHandle::from_bot_for_test(
-            teloxide::Bot::new("123456:dummy_token"),
-            1001,
-        ),
-    };
+    let telegram =
+        TelegramRuntimeHandle::from_bot_for_test(teloxide::Bot::new("123456:dummy_token"), 1001);
+    let (_db, handler) = build_test_handler(
+        telegram,
+        Some(format!("{}/webapi/share/snap", pan115_mock.uri())),
+        active_version.clone(),
+        recorded_versions.clone(),
+    )
+    .await;
 
     let first_task = {
         let handler = handler.clone();
@@ -421,11 +435,6 @@ async fn on_process_media_sources_captures_processor_snapshot_before_share_resol
 
 #[tokio::test]
 async fn on_process_media_sources_uses_refreshed_bot_snapshot_for_tg_document_download() {
-    let mut options = ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
-
     let mock_a = MockServer::start().await;
     let mock_b = MockServer::start().await;
     Mock::given(any())
@@ -471,37 +480,13 @@ async fn on_process_media_sources_uses_refreshed_bot_snapshot_for_tg_document_do
         .unwrap();
 
     let recorded_versions = Arc::new(Mutex::new(Vec::new()));
-    let event_bus = EventBus::new(db.clone());
-    let file_index = FileIndexService::new(SeaOrmFileIndexRepository::new(db.clone()));
-    let recorded_import = RecordedImportService::new(SeaOrmImportRecordRepository::new(db.clone()));
-    let sub_repo = SeaOrmSubscriptionRepository::new(db);
-
-    let processor_factory: Arc<dyn Fn() -> ProcessObservationService + Send + Sync> = {
-        let recorded_versions = recorded_versions.clone();
-        Arc::new(move || {
-            ProcessObservationService::new(
-                file_index.clone(),
-                recorded_import.clone(),
-                EmptyIdentifier,
-                VersionedImporter {
-                    version: 1,
-                    recorded: recorded_versions.clone(),
-                },
-                sub_repo.clone(),
-            )
-        })
-    };
-
-    let share_resolver = ShareResolverService::new(
-        Pan123ShareService::new(pan123::Client::default()),
-        Pan115ShareService::new(pan115::Client::default()),
-    );
-    let handler = ProcessMediaSourcesHandler {
-        processor_factory,
-        notify_service: EventBusPublisher::new(event_bus),
-        share_resolver,
+    let (_db, handler) = build_test_handler(
         telegram,
-    };
+        None,
+        Arc::new(AtomicUsize::new(1)),
+        recorded_versions.clone(),
+    )
+    .await;
 
     on_process_media_sources(
         handler,
@@ -526,11 +511,6 @@ async fn on_process_media_sources_uses_refreshed_bot_snapshot_for_tg_document_do
 
 #[tokio::test]
 async fn on_process_media_sources_skips_tg_document_when_bot_token_is_cleared() {
-    let mut options = ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
-
     let mock_b = MockServer::start().await;
     Mock::given(any())
         .respond_with(ResponseTemplate::new(200))
@@ -552,36 +532,13 @@ async fn on_process_media_sources_skips_tg_document_when_bot_token_is_cleared() 
         })
         .unwrap();
 
-    let event_bus = EventBus::new(db.clone());
-    let file_index = FileIndexService::new(SeaOrmFileIndexRepository::new(db.clone()));
-    let recorded_import = RecordedImportService::new(SeaOrmImportRecordRepository::new(db.clone()));
-    let sub_repo = SeaOrmSubscriptionRepository::new(db.clone());
-    let processor_factory: Arc<dyn Fn() -> ProcessObservationService + Send + Sync> = {
-        let recorded_versions = Arc::new(Mutex::new(Vec::new()));
-        Arc::new(move || {
-            ProcessObservationService::new(
-                file_index.clone(),
-                recorded_import.clone(),
-                EmptyIdentifier,
-                VersionedImporter {
-                    version: 1,
-                    recorded: recorded_versions.clone(),
-                },
-                sub_repo.clone(),
-            )
-        })
-    };
-
-    let share_resolver = ShareResolverService::new(
-        Pan123ShareService::new(pan123::Client::default()),
-        Pan115ShareService::new(pan115::Client::default()),
-    );
-    let handler = ProcessMediaSourcesHandler {
-        processor_factory,
-        notify_service: EventBusPublisher::new(event_bus),
-        share_resolver,
+    let (db, handler) = build_test_handler(
         telegram,
-    };
+        None,
+        Arc::new(AtomicUsize::new(1)),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
 
     on_process_media_sources(
         handler,

@@ -38,7 +38,7 @@ struct TelegramConfigKey {
 pub(crate) struct TelegramRuntimeSnapshot {
     key: TelegramConfigKey,
     bot: Option<teloxide::Bot>,
-    bot_user_id: UserId,
+    authorized_user_id: UserId,
 }
 
 impl PartialEq for TelegramRuntimeSnapshot {
@@ -51,7 +51,7 @@ impl Eq for TelegramRuntimeSnapshot {}
 
 impl TelegramRuntimeSnapshot {
     pub(crate) fn from_config(config: &TelegramConfig) -> AppResult<Self> {
-        let bot_user_id = u64::try_from(config.user_id)
+        let authorized_user_id = u64::try_from(config.user_id)
             .map(UserId)
             .map_err(|_| AppError::InvalidParameter("invalid telegram user id".to_owned()))?;
         let parsed_api_url = match config.get_api_url() {
@@ -93,7 +93,7 @@ impl TelegramRuntimeSnapshot {
                 api_url,
             },
             bot,
-            bot_user_id,
+            authorized_user_id,
         })
     }
 
@@ -101,8 +101,8 @@ impl TelegramRuntimeSnapshot {
         self.bot.clone()
     }
 
-    pub(crate) fn bot_user_id(&self) -> UserId {
-        self.bot_user_id
+    pub(crate) fn authorized_user_id(&self) -> UserId {
+        self.authorized_user_id
     }
 
     pub(crate) fn sender_target(&self) -> Option<(teloxide::Bot, i64)> {
@@ -129,7 +129,7 @@ impl TelegramRuntimeHandle {
     pub(crate) fn from_bot_for_test(bot: teloxide::Bot, user_id: i64) -> Self {
         let bot_token = bot.token().trim().to_owned();
         let api_url = Some(bot.api_url().as_str().to_owned());
-        let bot_user_id = u64::try_from(user_id)
+        let authorized_user_id = u64::try_from(user_id)
             .map(UserId)
             .expect("valid test telegram user id");
         let bot = (!bot_token.is_empty()).then_some(bot);
@@ -140,7 +140,7 @@ impl TelegramRuntimeHandle {
                 api_url,
             },
             bot,
-            bot_user_id,
+            authorized_user_id,
         };
         let (state_tx, _) = tokio::sync::watch::channel(snapshot);
         Self {
@@ -152,8 +152,8 @@ impl TelegramRuntimeHandle {
         self.state_tx.borrow().bot()
     }
 
-    pub(crate) fn bot_user_id(&self) -> UserId {
-        self.state_tx.borrow().bot_user_id()
+    pub(crate) fn authorized_user_id(&self) -> UserId {
+        self.state_tx.borrow().authorized_user_id()
     }
 
     pub(crate) fn sender_target(&self) -> Option<(teloxide::Bot, i64)> {
@@ -220,7 +220,7 @@ impl BotRuntime {
     }
 
     fn user_id(&self) -> UserId {
-        self.telegram.bot_user_id()
+        self.telegram.authorized_user_id()
     }
 
     fn notify_service(&self) -> &NotifyService {
@@ -355,13 +355,6 @@ async fn run_session_with_retry(
     initial_retry_delay: Duration,
     graceful_shutdown_timeout: Duration,
 ) {
-    if bot.token().trim().is_empty() {
-        info!("Telegram bot_token is empty; Telegram runtime staying idle");
-        let _ = shutdown_rx.wait_for(|&s| s).await;
-        info!("Shutting down idle Telegram bot runtime...");
-        return;
-    }
-
     let handler = dptree::entry()
         .branch(Update::filter_channel_post().endpoint(handle_channel_post))
         .branch(Update::filter_message().endpoint(handle_message));

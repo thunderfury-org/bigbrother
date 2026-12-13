@@ -144,7 +144,7 @@ fn runtime_snapshot_validates_user_id_and_api_url_even_when_token_is_empty() {
     };
     let snapshot = TelegramRuntimeSnapshot::from_config(&empty_ok).unwrap();
     assert!(snapshot.bot().is_none());
-    assert_eq!(snapshot.bot_user_id(), UserId(42));
+    assert_eq!(snapshot.authorized_user_id(), UserId(42));
     assert!(snapshot.sender_target().is_none());
 }
 
@@ -153,7 +153,7 @@ async fn runtime_handle_apply_config_and_reload_handler_update_snapshots_atomica
     let initial = TelegramConfig::default();
     let handle = TelegramRuntimeHandle::from_config(&initial).unwrap();
     assert!(handle.bot_snapshot().is_none());
-    assert_eq!(handle.bot_user_id(), UserId(0));
+    assert_eq!(handle.authorized_user_id(), UserId(0));
     assert!(handle.sender_target().is_none());
 
     // Equivalent config does not trigger modification
@@ -182,7 +182,7 @@ async fn runtime_handle_apply_config_and_reload_handler_update_snapshots_atomica
     assert_eq!(uid, 1001);
     assert_eq!(bot.token(), "123456:token_a");
     assert_eq!(bot.api_url().as_str(), "http://127.0.0.1:9001/");
-    assert_eq!(handle.bot_user_id(), UserId(1001));
+    assert_eq!(handle.authorized_user_id(), UserId(1001));
 
     // Re-applying equivalent URL with trailing slash is a no-op
     assert!(
@@ -207,7 +207,7 @@ async fn runtime_handle_apply_config_and_reload_handler_update_snapshots_atomica
     );
     assert!(handle.bot_snapshot().is_none());
     assert!(handle.sender_target().is_none());
-    assert_eq!(handle.bot_user_id(), UserId(1001));
+    assert_eq!(handle.authorized_user_id(), UserId(1001));
 }
 
 #[tokio::test]
@@ -789,8 +789,41 @@ async fn managed_runtime_forces_abort_when_old_poller_stalls_during_graceful_shu
 
 #[tokio::test]
 async fn managed_runtime_replaces_retry_backoff_immediately_on_config_update() {
+    use std::sync::Arc;
     use std::time::Duration;
-    use wiremock::MockServer;
+    use tokio::sync::Notify;
+    use wiremock::{
+        Mock, MockServer, Request, Respond, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    struct FailGetMeResponder(Arc<Notify>);
+    impl Respond for FailGetMeResponder {
+        fn respond(&self, _request: &Request) -> ResponseTemplate {
+            self.0.notify_waiters();
+            ResponseTemplate::new(500).set_body_json(json!({
+                "ok": false,
+                "error_code": 500,
+                "description": "upstream error"
+            }))
+        }
+    }
+
+    let mock_fail = MockServer::start().await;
+    let fail_get_me = Arc::new(Notify::new());
+    Mock::given(method("POST"))
+        .and(path("/bot111:dead/GetWebhookInfo"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "result": { "url": "", "has_custom_certificate": false, "pending_update_count": 0 }
+        })))
+        .mount(&mock_fail)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/bot111:dead/GetMe"))
+        .respond_with(FailGetMeResponder(fail_get_me.clone()))
+        .mount(&mock_fail)
+        .await;
 
     let mock_ok = MockServer::start().await;
     let (ok_me, _ok_poll) =
@@ -799,7 +832,7 @@ async fn managed_runtime_replaces_retry_backoff_immediately_on_config_update() {
     let (handle, runtime) = test_bot_runtime(&TelegramConfig {
         bot_token: "111:dead".to_owned(),
         user_id: 1001,
-        api_url: Some("http://127.0.0.1:1/".to_owned()),
+        api_url: Some(mock_fail.uri()),
     })
     .await;
 
@@ -814,8 +847,11 @@ async fn managed_runtime_replaces_retry_backoff_immediately_on_config_update() {
         .await;
     });
 
-    // Wait briefly so initial attempt fails and enters the 30s retry backoff
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Wait until GetMe actually failed so the session enters the 30s retry backoff
+    tokio::time::timeout(Duration::from_secs(2), fail_get_me.notified())
+        .await
+        .expect("initial session should attempt GetMe against mock_fail");
+    tokio::time::sleep(Duration::from_millis(20)).await;
 
     handle
         .apply_config(&TelegramConfig {
