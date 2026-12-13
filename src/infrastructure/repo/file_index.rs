@@ -719,7 +719,9 @@ mod tests {
             file_path: "/Movies".into(),
             description: None,
         };
-        repo.record_files(&[file.clone()]).await.unwrap();
+        repo.record_files(std::slice::from_ref(&file))
+            .await
+            .unwrap();
         assert!(repo.search_files("rare", 20).await.unwrap().is_empty());
 
         let mut with_description = file;

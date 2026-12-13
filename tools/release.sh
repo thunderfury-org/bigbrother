@@ -130,7 +130,8 @@ cargo test
 echo ""
 echo "--- Running lint ---"
 cargo fmt --all -- --check
-cargo clippy -- -D warnings
+cargo clippy --all-targets -- -D warnings -D clippy::await_holding_lock
+tools/check_arch.sh
 
 echo ""
 echo "--- Bumping version to $VERSION ---"

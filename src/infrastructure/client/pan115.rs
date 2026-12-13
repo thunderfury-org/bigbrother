@@ -294,48 +294,11 @@ fn map_list_error(errno: i32, error: &str) -> RequestError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    };
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
     use wiremock::{
-        Mock, MockServer, Request, Respond, ResponseTemplate,
+        Mock, MockServer, ResponseTemplate,
         matchers::{method, path, query_param},
     };
-
-    struct TimestampResponder {
-        first_seen_at_ms: Arc<AtomicU64>,
-        second_seen_at_ms: Arc<AtomicU64>,
-    }
-
-    impl Respond for TimestampResponder {
-        fn respond(&self, _request: &Request) -> ResponseTemplate {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_millis() as u64;
-            if self
-                .first_seen_at_ms
-                .compare_exchange(0, now, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err()
-            {
-                self.second_seen_at_ms.store(now, Ordering::SeqCst);
-            }
-
-            ResponseTemplate::new(200).set_body_string(
-                r#"{
-                    "state": true,
-                    "error": "",
-                    "errno": 0,
-                    "data": {
-                        "count": 0,
-                        "list": []
-                    }
-                }"#,
-            )
-        }
-    }
 
     #[test]
     fn test_file_entry_is_file() {
@@ -576,25 +539,38 @@ mod tests {
     #[tokio::test]
     async fn list_share_files_rate_limits_across_cloned_clients() {
         let server = MockServer::start().await;
-        let first_seen_at_ms = Arc::new(AtomicU64::new(0));
-        let second_seen_at_ms = Arc::new(AtomicU64::new(0));
 
         Mock::given(method("GET"))
             .and(path("/webapi/share/snap"))
-            .respond_with(TimestampResponder {
-                first_seen_at_ms: first_seen_at_ms.clone(),
-                second_seen_at_ms: second_seen_at_ms.clone(),
-            })
-            .expect(2)
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{
+                    "state": true,
+                    "error": "",
+                    "errno": 0,
+                    "data": {
+                        "count": 0,
+                        "list": []
+                    }
+                }"#,
+            ))
+            .expect(4)
             .mount(&server)
             .await;
 
         let client = Client::new_for_test_with_interval(
             format!("{}/webapi/share/snap", server.uri()),
-            Duration::from_millis(200),
+            Duration::from_millis(0),
         );
         let cloned = client.clone();
 
+        // Warm TCP/HTTP connection before measuring rate-limited calls.
+        client
+            .list_share_files("share115", "recv", "0")
+            .await
+            .unwrap();
+        client.set_request_interval(Duration::from_millis(120));
+
+        let start = tokio::time::Instant::now();
         client
             .list_share_files("share115", "recv", "0")
             .await
@@ -603,18 +579,17 @@ mod tests {
             .list_share_files("share115", "recv", "0")
             .await
             .unwrap();
+        client
+            .list_share_files("share115", "recv", "0")
+            .await
+            .unwrap();
 
-        let first = first_seen_at_ms.load(Ordering::SeqCst);
-        let second = second_seen_at_ms.load(Ordering::SeqCst);
+        let elapsed = start.elapsed();
         assert!(
-            first > 0 && second > 0,
-            "expected both requests to be observed"
+            elapsed >= Duration::from_millis(220),
+            "expected shared limiter to delay calls across cloned clients, elapsed={elapsed:?}"
         );
-        let observed_gap = second.saturating_sub(first);
-        assert!(
-            observed_gap >= 180,
-            "expected second request to be delayed, first={first}, second={second}, gap={observed_gap}"
-        );
+        server.verify().await;
     }
 
     #[tokio::test]
