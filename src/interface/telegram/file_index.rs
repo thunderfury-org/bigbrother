@@ -82,6 +82,8 @@ pub struct ProcessMediaSources {
     pub reply_to_message_id: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telegram_bot_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_document_key: Option<String>,
 }
 
 impl Event for ProcessMediaSources {
@@ -593,6 +595,35 @@ mod tests {
             MediaSource::ShareUrl(ref url) if url == "https://115.com/s/share-id?rc=abc"
         ));
         assert_eq!(payload.description.as_deref(), Some("资源说明"));
+    }
+
+    #[test]
+    fn process_media_sources_tg_document_deserializes_legacy_and_roundtrips_stage_key() {
+        let legacy: ProcessMediaSources = serde_json::from_value(json!({
+            "source": {
+                "TgDocument": {
+                    "file_id": "doc-legacy",
+                    "file_name": "legacy.json"
+                }
+            },
+            "description": null,
+            "telegram_bot_key": "bot-hash-a"
+        }))
+        .unwrap();
+        assert_eq!(legacy.telegram_bot_key.as_deref(), Some("bot-hash-a"));
+        assert_eq!(legacy.staged_document_key, None);
+
+        let staged = ProcessMediaSources {
+            staged_document_key: Some("tgdoc-1-2-3.bin".to_owned()),
+            ..legacy
+        };
+        let encoded = serde_json::to_value(&staged).unwrap();
+        assert_eq!(encoded["staged_document_key"], "tgdoc-1-2-3.bin");
+        let decoded: ProcessMediaSources = serde_json::from_value(encoded).unwrap();
+        assert_eq!(
+            decoded.staged_document_key.as_deref(),
+            Some("tgdoc-1-2-3.bin")
+        );
     }
 
     #[test]

@@ -34,7 +34,7 @@ use crate::{
     interface::{
         cli::config::TelegramConfig,
         telegram::{
-            TelegramRuntimeHandle,
+            TelegramDocumentStage, TelegramRuntimeHandle,
             file_index::{MediaSource, ProcessMediaSources, SourceContext, TelegramSourceContext},
             telegram_bot_key,
         },
@@ -42,6 +42,7 @@ use crate::{
     migration::{Migrator, MigratorTrait},
 };
 use sea_orm::{ConnectOptions, Database};
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -52,6 +53,35 @@ use wiremock::{
     Mock, MockServer, Request, Respond, ResponseTemplate,
     matchers::{any, method, path, query_param},
 };
+
+static HANDLER_TEST_STAGE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+struct TempStageRoot {
+    path: PathBuf,
+}
+
+impl TempStageRoot {
+    fn new() -> Self {
+        let idx = HANDLER_TEST_STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "bigbrother-handler-stage-test-{}-{idx}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempStageRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
 
 #[derive(Clone)]
 struct FakeShareResolver {
@@ -137,6 +167,7 @@ fn observation_from_payload_prefers_source_context_and_keeps_import_source() {
         channel_post: false,
         reply_to_message_id: Some(7),
         telegram_bot_key: None,
+        staged_document_key: None,
     };
 
     let observation = observation_from_payload(&payload, vec![sample_raw_file()]);
@@ -162,6 +193,7 @@ fn observation_from_payload_maps_telegram_document_source() {
         channel_post: false,
         reply_to_message_id: Some(8),
         telegram_bot_key: None,
+        staged_document_key: None,
     };
 
     let observation = observation_from_payload(&payload, Vec::new());
@@ -299,7 +331,68 @@ async fn build_test_handler(
     pan115_api_url: Option<String>,
     active_version: Arc<AtomicUsize>,
     recorded_versions: Arc<Mutex<Vec<usize>>>,
-) -> (sea_orm::DatabaseConnection, ProcessMediaSourcesHandler) {
+) -> (
+    sea_orm::DatabaseConnection,
+    ProcessMediaSourcesHandler,
+    TempStageRoot,
+) {
+    build_test_handler_with_importer(
+        telegram,
+        pan115_api_url,
+        VersionedImporterFactory {
+            active_version,
+            recorded_versions,
+        },
+    )
+    .await
+}
+
+#[derive(Clone)]
+struct VersionedImporterFactory {
+    active_version: Arc<AtomicUsize>,
+    recorded_versions: Arc<Mutex<Vec<usize>>>,
+}
+
+impl VersionedImporterFactory {
+    fn create(&self) -> VersionedImporter {
+        VersionedImporter {
+            version: self.active_version.load(Ordering::SeqCst),
+            recorded: self.recorded_versions.clone(),
+        }
+    }
+}
+
+async fn build_test_handler_with_importer(
+    telegram: TelegramRuntimeHandle,
+    pan115_api_url: Option<String>,
+    importer_factory: VersionedImporterFactory,
+) -> (
+    sea_orm::DatabaseConnection,
+    ProcessMediaSourcesHandler,
+    TempStageRoot,
+) {
+    let stage_root = TempStageRoot::new();
+    let handler_stage = TelegramDocumentStage::new(stage_root.path());
+    let (db, handler) = build_test_handler_with_custom_importer(
+        telegram,
+        pan115_api_url,
+        handler_stage,
+        move || importer_factory.create(),
+    )
+    .await;
+    (db, handler, stage_root)
+}
+
+async fn build_test_handler_with_custom_importer<I, F>(
+    telegram: TelegramRuntimeHandle,
+    pan115_api_url: Option<String>,
+    document_stage: TelegramDocumentStage,
+    make_importer: F,
+) -> (sea_orm::DatabaseConnection, ProcessMediaSourcesHandler)
+where
+    I: MediaImporter + 'static,
+    F: Fn() -> I + Send + Sync + 'static,
+{
     let mut options = ConnectOptions::new("sqlite::memory:");
     options.sqlx_logging(false);
     let db = Database::connect(options).await.unwrap();
@@ -316,10 +409,7 @@ async fn build_test_handler(
                 file_index.clone(),
                 recorded_import.clone(),
                 EmptyIdentifier,
-                VersionedImporter {
-                    version: active_version.load(Ordering::SeqCst),
-                    recorded: recorded_versions.clone(),
-                },
+                make_importer(),
                 sub_repo.clone(),
             )
         })
@@ -338,6 +428,7 @@ async fn build_test_handler(
         notify_service: EventBusPublisher::new(event_bus),
         share_resolver,
         telegram,
+        document_stage,
     };
     (db, handler)
 }
@@ -390,7 +481,7 @@ async fn on_process_media_sources_captures_processor_snapshot_before_share_resol
     let recorded_versions = Arc::new(Mutex::new(Vec::new()));
     let telegram =
         TelegramRuntimeHandle::from_bot_for_test(teloxide::Bot::new("123456:dummy_token"), 1001);
-    let (_db, handler) = build_test_handler(
+    let (_db, handler, _stage_root) = build_test_handler(
         telegram,
         Some(format!("{}/webapi/share/snap", pan115_mock.uri())),
         active_version.clone(),
@@ -410,6 +501,7 @@ async fn on_process_media_sources_captures_processor_snapshot_before_share_resol
                     channel_post: false,
                     reply_to_message_id: None,
                     telegram_bot_key: None,
+                    staged_document_key: None,
                 },
             )
             .await
@@ -429,6 +521,7 @@ async fn on_process_media_sources_captures_processor_snapshot_before_share_resol
             channel_post: false,
             reply_to_message_id: None,
             telegram_bot_key: None,
+            staged_document_key: None,
         },
     )
     .await
@@ -485,7 +578,7 @@ async fn on_process_media_sources_uses_refreshed_bot_snapshot_for_tg_document_do
         .unwrap();
 
     let recorded_versions = Arc::new(Mutex::new(Vec::new()));
-    let (_db, handler) = build_test_handler(
+    let (_db, handler, _stage_root) = build_test_handler(
         telegram,
         None,
         Arc::new(AtomicUsize::new(1)),
@@ -505,6 +598,7 @@ async fn on_process_media_sources_uses_refreshed_bot_snapshot_for_tg_document_do
             channel_post: false,
             reply_to_message_id: Some(7),
             telegram_bot_key: None,
+            staged_document_key: None,
         },
     )
     .await
@@ -581,7 +675,7 @@ async fn on_process_media_sources_uses_originating_bot_for_queued_tg_document_af
         .unwrap();
 
     let recorded_versions = Arc::new(Mutex::new(Vec::new()));
-    let (db, handler) = build_test_handler(
+    let (db, handler, _stage_root) = build_test_handler(
         telegram,
         None,
         Arc::new(AtomicUsize::new(1)),
@@ -602,6 +696,7 @@ async fn on_process_media_sources_uses_originating_bot_for_queued_tg_document_af
             channel_post: false,
             reply_to_message_id: Some(7),
             telegram_bot_key: telegram_bot_key("111:token_a"),
+            staged_document_key: None,
         },
     )
     .await
@@ -620,6 +715,7 @@ async fn on_process_media_sources_uses_originating_bot_for_queued_tg_document_af
             channel_post: false,
             reply_to_message_id: Some(8),
             telegram_bot_key: telegram_bot_key("222:token_b"),
+            staged_document_key: None,
         },
     )
     .await
@@ -638,6 +734,7 @@ async fn on_process_media_sources_uses_originating_bot_for_queued_tg_document_af
             channel_post: false,
             reply_to_message_id: Some(9),
             telegram_bot_key: Some("unknown-bot-key".to_owned()),
+            staged_document_key: None,
         },
     )
     .await
@@ -681,7 +778,7 @@ async fn on_process_media_sources_skips_tg_document_when_bot_token_is_cleared() 
         })
         .unwrap();
 
-    let (db, handler) = build_test_handler(
+    let (db, handler, _stage_root) = build_test_handler(
         telegram,
         None,
         Arc::new(AtomicUsize::new(1)),
@@ -701,6 +798,7 @@ async fn on_process_media_sources_skips_tg_document_when_bot_token_is_cleared() 
             channel_post: false,
             reply_to_message_id: Some(9),
             telegram_bot_key: None,
+            staged_document_key: None,
         },
     )
     .await
@@ -716,4 +814,403 @@ async fn on_process_media_sources_skips_tg_document_when_bot_token_is_cleared() 
         .unwrap();
     assert_eq!(pending.len(), 1);
     assert!(pending[0].payload.contains("JSON/CAS 文件处理失败"));
+}
+
+#[tokio::test]
+async fn on_process_media_sources_uses_staged_document_after_restart_without_bot_calls() {
+    let mock_a = MockServer::start().await;
+    let mock_b = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&mock_a)
+        .await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&mock_b)
+        .await;
+
+    let stage_root = TempStageRoot::new();
+    let stage = TelegramDocumentStage::new(stage_root.path());
+    let stage_key = stage
+        .write_bytes(br#"{"commonPath":"/demo","files":[]}"#)
+        .await
+        .unwrap();
+
+    // Fresh handle after simulated restart: only token_b exists in config
+    let restarted_telegram = TelegramRuntimeHandle::from_config(&TelegramConfig {
+        bot_token: "222:token_b".to_owned(),
+        user_id: 2002,
+        api_url: Some(mock_b.uri()),
+    })
+    .unwrap();
+
+    let called = Arc::new(AtomicUsize::new(0));
+    let called_clone = called.clone();
+    #[derive(Clone)]
+    struct CountingImporter(Arc<AtomicUsize>);
+    #[async_trait::async_trait]
+    impl MediaImporter for CountingImporter {
+        async fn import_groups(
+            &self,
+            _groups: Vec<Media>,
+            _unmatched: Vec<UnmatchedFile>,
+        ) -> AppResult<Vec<ImportedMedia>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+    }
+
+    let (db, handler) = build_test_handler_with_custom_importer(
+        restarted_telegram,
+        None,
+        stage.clone(),
+        move || CountingImporter(called_clone.clone()),
+    )
+    .await;
+
+    on_process_media_sources(
+        handler,
+        ProcessMediaSources {
+            source: MediaSource::TgDocument {
+                file_id: "doc-a".into(),
+                file_name: "queued_a.json".into(),
+            },
+            description: None,
+            source_context: None,
+            channel_post: false,
+            reply_to_message_id: Some(7),
+            telegram_bot_key: telegram_bot_key("111:token_a"),
+            staged_document_key: Some(stage_key.clone()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(called.load(Ordering::SeqCst), 1);
+    assert_eq!(stage.read_bytes(&stage_key).await.unwrap(), None);
+    mock_a.verify().await;
+    mock_b.verify().await;
+
+    let pending = SeaOrmEventStore::new(db)
+        .list_pending(
+            <Message as crate::infrastructure::event_bus::Event>::NAME,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].payload.contains("没有新入库的媒体"));
+}
+
+#[tokio::test]
+async fn on_process_media_sources_removes_staged_file_on_invalid_json_error() {
+    let mock_b = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&mock_b)
+        .await;
+
+    let stage_root = TempStageRoot::new();
+    let stage = TelegramDocumentStage::new(stage_root.path());
+    let stage_key = stage.write_bytes(b"{not-valid-json").await.unwrap();
+
+    let telegram = TelegramRuntimeHandle::from_config(&TelegramConfig {
+        bot_token: "222:token_b".to_owned(),
+        user_id: 2002,
+        api_url: Some(mock_b.uri()),
+    })
+    .unwrap();
+
+    let (db, handler) =
+        build_test_handler_with_custom_importer(telegram, None, stage.clone(), || {
+            VersionedImporter {
+                version: 1,
+                recorded: Arc::new(Mutex::new(Vec::new())),
+            }
+        })
+        .await;
+
+    on_process_media_sources(
+        handler,
+        ProcessMediaSources {
+            source: MediaSource::TgDocument {
+                file_id: "doc-bad-json".into(),
+                file_name: "broken.json".into(),
+            },
+            description: None,
+            source_context: None,
+            channel_post: false,
+            reply_to_message_id: Some(10),
+            telegram_bot_key: telegram_bot_key("111:token_a"),
+            staged_document_key: Some(stage_key.clone()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(stage.read_bytes(&stage_key).await.unwrap(), None);
+    mock_b.verify().await;
+
+    let pending = SeaOrmEventStore::new(db)
+        .list_pending(
+            <Message as crate::infrastructure::event_bus::Event>::NAME,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].payload.contains("JSON/CAS 文件处理失败"));
+}
+
+#[tokio::test]
+async fn on_process_media_sources_preserves_staged_file_on_retryable_process_error_then_removes() {
+    #[derive(Clone)]
+    struct FailOnceImporter(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl MediaImporter for FailOnceImporter {
+        async fn import_groups(
+            &self,
+            _groups: Vec<Media>,
+            _unmatched: Vec<UnmatchedFile>,
+        ) -> AppResult<Vec<ImportedMedia>> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(AppError::Network("temporary failure".into(), true))
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    let stage_root = TempStageRoot::new();
+    let stage = TelegramDocumentStage::new(stage_root.path());
+    let stage_key = stage
+        .write_bytes(br#"{"commonPath":"/demo","files":[]}"#)
+        .await
+        .unwrap();
+
+    let telegram = TelegramRuntimeHandle::from_config(&TelegramConfig::default()).unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_clone = attempts.clone();
+    let (db, handler) =
+        build_test_handler_with_custom_importer(telegram, None, stage.clone(), move || {
+            FailOnceImporter(attempts_clone.clone())
+        })
+        .await;
+
+    let payload = ProcessMediaSources {
+        source: MediaSource::TgDocument {
+            file_id: "doc-retry".into(),
+            file_name: "retry.json".into(),
+        },
+        description: None,
+        source_context: None,
+        channel_post: false,
+        reply_to_message_id: Some(11),
+        telegram_bot_key: None,
+        staged_document_key: Some(stage_key.clone()),
+    };
+
+    let err = on_process_media_sources(handler.clone(), payload.clone())
+        .await
+        .unwrap_err();
+    assert!(err.is_retryable());
+    assert!(
+        stage.read_bytes(&stage_key).await.unwrap().is_some(),
+        "staged document must remain on disk across retryable processing errors"
+    );
+
+    on_process_media_sources(handler, payload).await.unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(stage.read_bytes(&stage_key).await.unwrap(), None);
+
+    let pending = SeaOrmEventStore::new(db)
+        .list_pending(
+            <Message as crate::infrastructure::event_bus::Event>::NAME,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].payload.contains("没有新入库的媒体"));
+}
+
+#[tokio::test]
+async fn on_process_media_sources_rejects_invalid_staged_key_without_calling_bot() {
+    let mock_b = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&mock_b)
+        .await;
+
+    let telegram = TelegramRuntimeHandle::from_config(&TelegramConfig {
+        bot_token: "222:token_b".to_owned(),
+        user_id: 2002,
+        api_url: Some(mock_b.uri()),
+    })
+    .unwrap();
+
+    let (db, handler, _stage_root) = build_test_handler(
+        telegram,
+        None,
+        Arc::new(AtomicUsize::new(1)),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+
+    on_process_media_sources(
+        handler,
+        ProcessMediaSources {
+            source: MediaSource::TgDocument {
+                file_id: "doc-x".into(),
+                file_name: "escape.json".into(),
+            },
+            description: None,
+            source_context: None,
+            channel_post: false,
+            reply_to_message_id: Some(12),
+            telegram_bot_key: telegram_bot_key("222:token_b"),
+            staged_document_key: Some("../escape.bin".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+
+    mock_b.verify().await;
+    let pending = SeaOrmEventStore::new(db)
+        .list_pending(
+            <Message as crate::infrastructure::event_bus::Event>::NAME,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].payload.contains("JSON/CAS 文件处理失败"));
+}
+
+#[tokio::test]
+async fn on_process_media_sources_missing_staged_file_falls_back_to_origin_bot_only() {
+    let mock_a = MockServer::start().await;
+    let mock_b = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/bot111:token_a/GetFile"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ok": true,
+            "result": {
+                "file_id": "doc-a",
+                "file_unique_id": "uniq-a",
+                "file_size": 31,
+                "file_path": "fallback_a.json"
+            }
+        })))
+        .expect(1)
+        .mount(&mock_a)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/file/bot111:token_a/fallback_a.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(r#"{"commonPath":"/demo","files":[]}"#),
+        )
+        .expect(1)
+        .mount(&mock_a)
+        .await;
+
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&mock_b)
+        .await;
+
+    // Case 1: in-process hot-reload retains token_a -> falls back to mock_a when stage file is absent
+    let telegram_retained = TelegramRuntimeHandle::from_config(&TelegramConfig {
+        bot_token: "111:token_a".to_owned(),
+        user_id: 1001,
+        api_url: Some(mock_a.uri()),
+    })
+    .unwrap();
+    telegram_retained
+        .apply_config(&TelegramConfig {
+            bot_token: "222:token_b".to_owned(),
+            user_id: 2002,
+            api_url: Some(mock_b.uri()),
+        })
+        .unwrap();
+
+    let recorded_versions = Arc::new(Mutex::new(Vec::new()));
+    let (_db1, handler1, _stage_root1) = build_test_handler(
+        telegram_retained,
+        None,
+        Arc::new(AtomicUsize::new(1)),
+        recorded_versions.clone(),
+    )
+    .await;
+
+    on_process_media_sources(
+        handler1,
+        ProcessMediaSources {
+            source: MediaSource::TgDocument {
+                file_id: "doc-a".into(),
+                file_name: "fallback_a.json".into(),
+            },
+            description: None,
+            source_context: None,
+            channel_post: false,
+            reply_to_message_id: Some(13),
+            telegram_bot_key: telegram_bot_key("111:token_a"),
+            staged_document_key: Some("tgdoc-missing-1.bin".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(*recorded_versions.lock().unwrap(), vec![1]);
+
+    // Case 2: restarted runtime lacks token_a and stage file is absent -> skips cleanly without calling mock_b
+    let telegram_restarted = TelegramRuntimeHandle::from_config(&TelegramConfig {
+        bot_token: "222:token_b".to_owned(),
+        user_id: 2002,
+        api_url: Some(mock_b.uri()),
+    })
+    .unwrap();
+    let (db2, handler2, _stage_root2) = build_test_handler(
+        telegram_restarted,
+        None,
+        Arc::new(AtomicUsize::new(1)),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+
+    on_process_media_sources(
+        handler2,
+        ProcessMediaSources {
+            source: MediaSource::TgDocument {
+                file_id: "doc-a".into(),
+                file_name: "missing_after_restart.json".into(),
+            },
+            description: None,
+            source_context: None,
+            channel_post: false,
+            reply_to_message_id: Some(14),
+            telegram_bot_key: telegram_bot_key("111:token_a"),
+            staged_document_key: Some("tgdoc-missing-2.bin".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+
+    mock_a.verify().await;
+    mock_b.verify().await;
+    let pending2 = SeaOrmEventStore::new(db2)
+        .list_pending(
+            <Message as crate::infrastructure::event_bus::Event>::NAME,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending2.len(), 1);
+    assert!(pending2[0].payload.contains("JSON/CAS 文件处理失败"));
 }

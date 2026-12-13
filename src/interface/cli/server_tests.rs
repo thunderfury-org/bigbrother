@@ -2212,18 +2212,13 @@ library:
     shutdown_test_server(trigger_tx, server_task).await;
 }
 
-type MockTelegramFileSpecs =
-    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (String, Option<Duration>)>>>;
-
 struct MockTelegramServer {
     server: wiremock::MockServer,
-    token: String,
     queue: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>>,
     next_id: std::sync::Arc<std::sync::atomic::AtomicI64>,
     get_me_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     poll_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     graceful_ack_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    file_specs: MockTelegramFileSpecs,
     get_file_ids: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     downloaded_files: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     sent_messages: std::sync::Arc<std::sync::Mutex<Vec<(i64, String)>>>,
@@ -2232,7 +2227,7 @@ struct MockTelegramServer {
 
 impl MockTelegramServer {
     async fn start(token: &str, file_name: &str, file_id: &str) -> Self {
-        use std::collections::{HashMap, VecDeque};
+        use std::collections::VecDeque;
         use std::sync::{
             Arc, Mutex,
             atomic::{AtomicI64, AtomicUsize},
@@ -2308,7 +2303,6 @@ impl MockTelegramServer {
         struct GetFileResponder {
             expected_file_id: String,
             file_path: String,
-            file_specs: MockTelegramFileSpecs,
             get_file_ids: Arc<Mutex<Vec<String>>>,
             activity: Arc<Notify>,
         }
@@ -2322,28 +2316,17 @@ impl MockTelegramServer {
                             .map(str::to_owned)
                     })
                     .unwrap_or_default();
-                let (resolved_path, delay) = self
-                    .file_specs
-                    .lock()
-                    .unwrap()
-                    .get(&requested_id)
-                    .cloned()
-                    .unwrap_or_else(|| (self.file_path.clone(), None));
                 self.get_file_ids.lock().unwrap().push(requested_id.clone());
                 self.activity.notify_waiters();
-                let mut template = ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "ok": true,
                     "result": {
                         "file_id": if requested_id.is_empty() { self.expected_file_id.clone() } else { requested_id },
                         "file_unique_id": "uniq-doc",
                         "file_size": 31,
-                        "file_path": resolved_path
+                        "file_path": self.file_path
                     }
-                }));
-                if let Some(delay) = delay {
-                    template = template.set_delay(delay);
-                }
-                template
+                }))
             }
         }
 
@@ -2407,7 +2390,6 @@ impl MockTelegramServer {
         let poll_count = Arc::new(AtomicUsize::new(0));
         let graceful_ack_count = Arc::new(AtomicUsize::new(0));
         let get_file_ids = Arc::new(Mutex::new(Vec::new()));
-        let file_specs = Arc::new(Mutex::new(HashMap::new()));
         let downloaded_files = Arc::new(Mutex::new(Vec::new()));
         let sent_messages = Arc::new(Mutex::new(Vec::new()));
         let activity = Arc::new(Notify::new());
@@ -2450,7 +2432,6 @@ impl MockTelegramServer {
             .respond_with(GetFileResponder {
                 expected_file_id: file_id.to_owned(),
                 file_path: file_name.to_owned(),
-                file_specs: file_specs.clone(),
                 get_file_ids: get_file_ids.clone(),
                 activity: activity.clone(),
             })
@@ -2478,58 +2459,16 @@ impl MockTelegramServer {
 
         Self {
             server,
-            token: token.to_owned(),
             queue,
             next_id,
             get_me_count,
             poll_count,
             graceful_ack_count,
-            file_specs,
             get_file_ids,
             downloaded_files,
             sent_messages,
             activity,
         }
-    }
-
-    async fn mount_extra_file(&self, file_id: &str, file_name: &str, delay: Option<Duration>) {
-        use std::sync::{Arc, Mutex};
-        use tokio::sync::Notify;
-        use wiremock::{
-            Mock, Request, Respond, ResponseTemplate,
-            matchers::{method, path},
-        };
-
-        struct ExtraDownloadResponder {
-            file_name: String,
-            downloaded_files: Arc<Mutex<Vec<String>>>,
-            activity: Arc<Notify>,
-        }
-        impl Respond for ExtraDownloadResponder {
-            fn respond(&self, _request: &Request) -> ResponseTemplate {
-                self.downloaded_files
-                    .lock()
-                    .unwrap()
-                    .push(self.file_name.clone());
-                self.activity.notify_waiters();
-                ResponseTemplate::new(200).set_body_string(r#"{"commonPath":"/demo","files":[]}"#)
-            }
-        }
-
-        self.file_specs
-            .lock()
-            .unwrap()
-            .insert(file_id.to_owned(), (file_name.to_owned(), delay));
-
-        Mock::given(method("GET"))
-            .and(path(format!("/file/bot{}/{file_name}", self.token)))
-            .respond_with(ExtraDownloadResponder {
-                file_name: file_name.to_owned(),
-                downloaded_files: self.downloaded_files.clone(),
-                activity: self.activity.clone(),
-            })
-            .mount(&self.server)
-            .await;
     }
 
     fn uri(&self) -> String {
@@ -2866,16 +2805,96 @@ media_server:
     shutdown_test_server(trigger_tx, server_task).await;
 }
 
+fn staged_document_files(data_dir: &TempServerDataDir) -> Vec<PathBuf> {
+    let dir = data_dir.path().join("cache/telegram_documents");
+    if !dir.exists() {
+        return Vec::new();
+    }
+    fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+async fn mount_delayed_pan115_hold(
+    server: &wiremock::MockServer,
+    delay: Duration,
+) -> (Arc<std::sync::atomic::AtomicBool>, Arc<tokio::sync::Notify>) {
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+    use tokio::sync::Notify;
+    use wiremock::{
+        Mock, Request, Respond, ResponseTemplate,
+        matchers::{method, path, query_param},
+    };
+
+    struct HoldResponder {
+        entered: Arc<AtomicBool>,
+        notify: Arc<Notify>,
+        delay: Duration,
+    }
+    impl Respond for HoldResponder {
+        fn respond(&self, _request: &Request) -> ResponseTemplate {
+            self.entered.store(true, AtomicOrdering::SeqCst);
+            self.notify.notify_waiters();
+            ResponseTemplate::new(200)
+                .set_delay(self.delay)
+                .set_body_json(serde_json::json!({
+                    "state": true,
+                    "error": "",
+                    "errno": 0,
+                    "data": { "count": 0, "list": [] }
+                }))
+        }
+    }
+
+    let entered = Arc::new(AtomicBool::new(false));
+    let notify = Arc::new(Notify::new());
+    Mock::given(method("GET"))
+        .and(path("/webapi/share/snap"))
+        .and(query_param("share_code", "hold"))
+        .respond_with(HoldResponder {
+            entered: entered.clone(),
+            notify: notify.clone(),
+            delay,
+        })
+        .expect(1)
+        .mount(server)
+        .await;
+    (entered, notify)
+}
+
+async fn wait_for_atomic_flag(
+    desc: &str,
+    flag: &std::sync::atomic::AtomicBool,
+    notify: &tokio::sync::Notify,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let notified = notify.notified();
+        if flag.load(Ordering::SeqCst) {
+            return;
+        }
+        if tokio::time::timeout_at(deadline, notified).await.is_err()
+            && !flag.load(Ordering::SeqCst)
+        {
+            panic!("timed out waiting for {desc}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn queued_telegram_document_uses_originating_bot_after_token_hot_reload() {
     let data_dir = TempServerDataDir::new();
     let media_port = free_port();
     let console_port = free_port();
 
+    let pan115_mock = wiremock::MockServer::start().await;
+    let (hold_entered, hold_notify) =
+        mount_delayed_pan115_hold(&pan115_mock, Duration::from_millis(700)).await;
+
     let mock_a = MockTelegramServer::start("111:token_a", "queued.json", "doc-queued").await;
-    mock_a
-        .mount_extra_file("doc-hold", "hold.json", Some(Duration::from_millis(800)))
-        .await;
     let mock_b = MockTelegramServer::start("222:token_b", "unused.json", "doc-b").await;
 
     data_dir.write_config(&format!(
@@ -2897,7 +2916,10 @@ telegram:
 
     let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
         &data_dir,
-        super::super::context::TestEndpointOverrides::default(),
+        super::super::context::TestEndpointOverrides {
+            pan115_api_url: Some(format!("{}/webapi/share/snap", pan115_mock.uri())),
+            ..Default::default()
+        },
         console_port,
     )
     .await;
@@ -2908,30 +2930,38 @@ telegram:
         })
         .await;
 
-    // Enqueue both doc-hold (slow GetFile) and doc-queued into SQLite from mock_a
-    mock_a.enqueue_private_document(1001, "doc-hold", "hold.json");
-    mock_a.enqueue_private_document(1001, "doc-queued", "queued.json");
+    // 1. Block EventWorker on a slow Pan115 share import before enqueueing queued.json
+    mock_a.enqueue_private_text(1001, "https://115.com/s/hold?rc=1");
+    wait_for_atomic_flag(
+        "Pan115 hold entered EventWorker",
+        &hold_entered,
+        &hold_notify,
+    )
+    .await;
 
+    // 2. Send queued.json: ingress stages bytes from mock_a and queues ProcessMediaSources in SQLite
+    mock_a.enqueue_private_document(1001, "doc-queued", "queued.json");
     mock_a
         .wait_until(
-            "doc-hold entered GetFile and doc-queued persisted to EventBus",
+            "queued.json staged from mock_a and persisted to EventBus",
             || {
-                let in_get_file = mock_a
-                    .get_file_ids
+                let downloaded = mock_a
+                    .downloaded_files
                     .lock()
                     .unwrap()
                     .iter()
-                    .any(|id| id == "doc-hold");
+                    .any(|f| f == "queued.json");
                 let queued_published = mock_a
                     .sent_snapshot()
                     .iter()
                     .any(|(uid, msg)| *uid == 1001 && msg.contains("开始处理文件: queued.json"));
-                in_get_file && queued_published
+                downloaded && queued_published
             },
         )
         .await;
+    assert_eq!(staged_document_files(&data_dir).len(), 1);
 
-    // Hot-reload to mock_b while doc-queued is still waiting behind doc-hold in EventBus
+    // 3. Hot-reload to mock_b while queued.json sits waiting behind hold in EventBus
     let save_b = client
         .put(format!("{console_base}/api/config/telegram"))
         .json(&serde_json::json!({
@@ -2949,18 +2979,12 @@ telegram:
             mock_b.poll_count.load(Ordering::SeqCst) >= 1
         })
         .await;
+    let mock_a_after_switch = mock_a.request_count().await;
 
-    // Once doc-hold completes, doc-queued must still fetch GetFile + file bytes from mock_a (its originating bot)
-    mock_a
-        .wait_until("mock_a downloaded both hold.json and queued.json", || {
-            let files = mock_a.downloaded_files.lock().unwrap();
-            files.iter().any(|f| f == "hold.json") && files.iter().any(|f| f == "queued.json")
-        })
-        .await;
-
+    // 4. Once hold finishes, queued.json finishes via staged bytes without calling mock_b GetFile
     mock_b
         .wait_until(
-            "mock_b received completion notices for both documents",
+            "mock_b received completion notices for hold and queued.json",
             || {
                 mock_b
                     .sent_snapshot()
@@ -2974,13 +2998,193 @@ telegram:
 
     assert_eq!(
         mock_a.get_file_ids.lock().unwrap().as_slice(),
-        ["doc-hold".to_owned(), "doc-queued".to_owned()]
+        ["doc-queued".to_owned()]
+    );
+    assert_eq!(
+        mock_a.request_count().await,
+        mock_a_after_switch,
+        "mock_a must not receive extra requests after switching to mock_b"
     );
     assert!(
         mock_b.get_file_ids.lock().unwrap().is_empty(),
-        "mock_b must not be asked to download doc-queued from mock_a"
+        "mock_b must not be asked to download queued.json staged under mock_a"
     );
     assert!(mock_b.downloaded_files.lock().unwrap().is_empty());
+    assert!(
+        staged_document_files(&data_dir).is_empty(),
+        "staged document file should be deleted after queued event completes"
+    );
+    pan115_mock.verify().await;
 
     shutdown_test_server(trigger_tx, server_task).await;
+}
+
+#[tokio::test]
+async fn queued_telegram_document_survives_token_hot_reload_and_server_restart() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path, query_param},
+    };
+
+    let data_dir = TempServerDataDir::new();
+    let media_port = free_port();
+    let console_port = free_port();
+
+    let pan115_mock_1 = MockServer::start().await;
+    let (hold_entered, hold_notify) =
+        mount_delayed_pan115_hold(&pan115_mock_1, Duration::from_secs(10)).await;
+
+    let mock_a = MockTelegramServer::start("111:token_a", "queued.json", "doc-queued").await;
+    let mock_b = MockTelegramServer::start("222:token_b", "unused.json", "doc-b").await;
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+telegram:
+  bot_token: "111:token_a"
+  user_id: 1001
+  api_url: "{}"
+"#,
+        mock_a.uri()
+    ));
+
+    let (client_1, console_base_1, trigger_tx_1, server_task_1) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan115_api_url: Some(format!("{}/webapi/share/snap", pan115_mock_1.uri())),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+
+    mock_a
+        .wait_until("mock_a first GetUpdates poll", || {
+            mock_a.poll_count.load(Ordering::SeqCst) >= 1
+        })
+        .await;
+
+    // 1. Block EventWorker on a long Pan115 share call while queuing queued.json
+    mock_a.enqueue_private_text(1001, "https://115.com/s/hold?rc=1");
+    wait_for_atomic_flag(
+        "Pan115 hold entered EventWorker",
+        &hold_entered,
+        &hold_notify,
+    )
+    .await;
+
+    mock_a.enqueue_private_document(1001, "doc-queued", "queued.json");
+    mock_a
+        .wait_until(
+            "queued.json staged from mock_a and persisted to EventBus",
+            || {
+                let downloaded = mock_a
+                    .downloaded_files
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f == "queued.json");
+                let queued_published = mock_a
+                    .sent_snapshot()
+                    .iter()
+                    .any(|(uid, msg)| *uid == 1001 && msg.contains("开始处理文件: queued.json"));
+                downloaded && queued_published
+            },
+        )
+        .await;
+
+    // 2. Hot-reload Telegram token & user_id to mock_b, then shut down server #1 while both events are pending
+    let save_b = client_1
+        .put(format!("{console_base_1}/api/config/telegram"))
+        .json(&serde_json::json!({
+            "bot_token": { "action": "set", "value": "222:token_b" },
+            "user_id": 2002,
+            "api_url": mock_b.uri()
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_b.status(), reqwest::StatusCode::OK);
+
+    mock_b
+        .wait_until("mock_b first GetUpdates poll before restart", || {
+            mock_b.poll_count.load(Ordering::SeqCst) >= 1
+        })
+        .await;
+    let mock_a_requests_before_restart = mock_a.request_count().await;
+
+    shutdown_test_server(trigger_tx_1, server_task_1).await;
+
+    let persisted_yaml = fs::read_to_string(data_dir.path().join("config/config.yaml")).unwrap();
+    assert!(persisted_yaml.contains("222:token_b"));
+    assert!(!persisted_yaml.contains("111:token_a"));
+    assert_eq!(
+        staged_document_files(&data_dir).len(),
+        1,
+        "staged document must remain on disk across shutdown while event is pending"
+    );
+
+    // 3. Restart server #2 on the same data_dir; only token_b exists in config
+    let pan115_mock_2 = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/webapi/share/snap"))
+        .and(query_param("share_code", "hold"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "state": true,
+            "error": "",
+            "errno": 0,
+            "data": { "count": 0, "list": [] }
+        })))
+        .expect(1)
+        .mount(&pan115_mock_2)
+        .await;
+
+    let mock_b_sent_before_restart = mock_b.sent_snapshot().len();
+    let (_client_2, _console_base_2, trigger_tx_2, server_task_2) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan115_api_url: Some(format!("{}/webapi/share/snap", pan115_mock_2.uri())),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+
+    mock_b
+        .wait_until("mock_b received completion notices after restart", || {
+            mock_b.sent_snapshot()[mock_b_sent_before_restart..]
+                .iter()
+                .filter(|(uid, msg)| *uid == 2002 && msg.contains("没有新入库的媒体"))
+                .count()
+                >= 2
+        })
+        .await;
+
+    assert!(
+        mock_b
+            .sent_snapshot()
+            .iter()
+            .all(|(_, msg)| !msg.contains("JSON/CAS 文件处理失败")),
+        "queued document should import cleanly across restart without bot-missing error"
+    );
+    assert_eq!(
+        mock_a.request_count().await,
+        mock_a_requests_before_restart,
+        "mock_a must receive zero requests after server restart"
+    );
+    assert!(mock_b.get_file_ids.lock().unwrap().is_empty());
+    assert!(mock_b.downloaded_files.lock().unwrap().is_empty());
+    assert!(
+        staged_document_files(&data_dir).is_empty(),
+        "staged document file should be deleted after successful post-restart processing"
+    );
+    pan115_mock_2.verify().await;
+
+    shutdown_test_server(trigger_tx_2, server_task_2).await;
 }

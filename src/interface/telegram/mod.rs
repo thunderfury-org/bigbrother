@@ -14,9 +14,12 @@ use crate::{
     },
 };
 pub(crate) mod delivery;
+pub(crate) mod document_stage;
 pub mod export;
 pub mod file_index;
 pub(crate) mod handler;
+
+pub(crate) use document_stage::TelegramDocumentStage;
 
 const NO_VALID_MEDIA_SOURCE_MESSAGE: &str =
     "未发现有效分享链接，仅支持 Pan123、115 分享链接，或 fslink、.json/.cas 文件";
@@ -50,6 +53,10 @@ pub(crate) struct TelegramRuntimeSnapshot {
     key: TelegramConfigKey,
     bot: Option<teloxide::Bot>,
     authorized_user_id: UserId,
+    // Normal TgDocument ingress stages bytes into TelegramDocumentStage so queued documents
+    // survive both token hot-reloads and restarts without persisting rotated secrets outside
+    // config.yaml; retained_bots remains an in-memory fallback for transient ingress download
+    // failures and legacy un-staged EventBus rows.
     retained_bots: Vec<(String, teloxide::Bot)>,
 }
 
@@ -271,12 +278,14 @@ pub(crate) struct BotRuntime {
     pub telegram: TelegramRuntimeHandle,
     notify: NotifyService,
     event_bus: EventBus,
+    document_stage: TelegramDocumentStage,
 }
 
 pub(crate) struct BotRuntimeArgs {
     pub telegram: TelegramRuntimeHandle,
     pub notify_service: NotifyService,
     pub event_bus: EventBus,
+    pub document_stage: TelegramDocumentStage,
 }
 
 impl BotRuntime {
@@ -285,6 +294,7 @@ impl BotRuntime {
             telegram: args.telegram,
             notify: args.notify_service,
             event_bus: args.event_bus,
+            document_stage: args.document_stage,
         }
     }
 
@@ -298,6 +308,10 @@ impl BotRuntime {
 
     fn event_bus(&self) -> &EventBus {
         &self.event_bus
+    }
+
+    fn document_stage(&self) -> &TelegramDocumentStage {
+        &self.document_stage
     }
 }
 
@@ -547,7 +561,6 @@ async fn handle_channel_post(
         return Ok(());
     }
 
-    let bot_key = telegram_bot_key(bot.token());
     let description = file_index::message_description(&msg);
     info!(
         source_chat_id = source_context.source_chat_id(),
@@ -557,29 +570,16 @@ async fn handle_channel_post(
         "Received channel source record with media sources"
     );
 
-    for source in sources {
-        let telegram_bot_key = matches!(source, file_index::MediaSource::TgDocument { .. })
-            .then(|| bot_key.clone())
-            .flatten();
-        let event = file_index::ProcessMediaSources {
-            source,
-            description: description.clone(),
-            source_context: Some(source_context.clone()),
-            channel_post: true,
-            reply_to_message_id: None,
-            telegram_bot_key,
-        };
-        info!(
-            source_kind = event.source.kind(),
-            source_chat_id = ?event.source_chat_id(),
-            source_message_id = ?event.source_message_id(),
-            source_message_link = ?event.source_message_link(),
-            "Publishing ProcessMediaSources event"
-        );
-        if let Err(err) = runtime.event_bus().publish(&event).await {
-            error!("Failed to publish ProcessMediaSources event: {err}");
-        }
-    }
+    stage_and_publish_sources(
+        &bot,
+        &runtime,
+        sources,
+        description,
+        &source_context,
+        true,
+        None,
+    )
+    .await;
 
     Ok(())
 }
@@ -610,7 +610,7 @@ async fn handle_message(
     );
     let handling = decide_source_handling(false, &sources);
 
-    match &handling {
+    let confirm = match handling {
         SourceHandling::Ignore => return Ok(()),
         SourceHandling::NotifyNoValidMediaSource => {
             if let Err(err) = runtime
@@ -625,44 +625,27 @@ async fn handle_message(
             }
             return Ok(());
         }
-        SourceHandling::Process { .. } => {}
-    }
+        SourceHandling::Process { confirm } => confirm,
+    };
 
-    let bot_key = telegram_bot_key(bot.token());
-    let mut published_sources = 0usize;
+    let total_sources = sources.len();
+    let published_sources = stage_and_publish_sources(
+        &bot,
+        &runtime,
+        sources,
+        description,
+        &source_context,
+        false,
+        reply_to,
+    )
+    .await;
 
-    for source in sources {
-        let telegram_bot_key = matches!(source, file_index::MediaSource::TgDocument { .. })
-            .then(|| bot_key.clone())
-            .flatten();
-        let event = file_index::ProcessMediaSources {
-            source,
-            description: description.clone(),
-            source_context: Some(source_context.clone()),
-            channel_post: false,
-            reply_to_message_id: reply_to,
-            telegram_bot_key,
+    if !published_sources.is_empty() {
+        let confirm = if published_sources.len() == total_sources {
+            confirm
+        } else {
+            import_start_message(&published_sources)
         };
-        info!(
-            source_kind = event.source.kind(),
-            source_chat_id = ?event.source_chat_id(),
-            source_message_id = ?event.source_message_id(),
-            source_message_link = ?event.source_message_link(),
-            "Publishing ProcessMediaSources event"
-        );
-        match runtime.event_bus().publish(&event).await {
-            Ok(()) => {
-                published_sources += 1;
-            }
-            Err(err) => {
-                error!("Failed to publish ProcessMediaSources event: {err}");
-            }
-        }
-    }
-
-    if published_sources > 0
-        && let SourceHandling::Process { confirm } = handling
-    {
         file_index::send_observation_notification(
             runtime.notify_service(),
             Some(&source_context),
@@ -674,6 +657,102 @@ async fn handle_message(
     }
 
     Ok(())
+}
+
+async fn stage_and_publish_sources(
+    bot: &teloxide::Bot,
+    runtime: &BotRuntime,
+    sources: Vec<file_index::MediaSource>,
+    description: Option<String>,
+    source_context: &file_index::SourceContext,
+    channel_post: bool,
+    reply_to_message_id: Option<i32>,
+) -> Vec<file_index::MediaSource> {
+    let bot_key = telegram_bot_key(bot.token());
+    let mut published_sources = Vec::new();
+
+    for source in sources {
+        let (telegram_bot_key, staged_document_key) = match &source {
+            file_index::MediaSource::TgDocument { file_id, file_name } => {
+                match document_stage::download_tg_document_bytes_with_retries(
+                    bot,
+                    file_id,
+                    file_name,
+                    document_stage::DEFAULT_INGRESS_RETRY_DELAYS,
+                )
+                .await
+                {
+                    Ok(bytes) => match runtime.document_stage().write_bytes(&bytes).await {
+                        Ok(stage_key) => (bot_key.clone(), Some(stage_key)),
+                        Err(err) => {
+                            warn!(
+                                file_name = %file_name,
+                                error = %err,
+                                "Failed to stage downloaded Telegram document to cache; falling back to deferred fetch"
+                            );
+                            (bot_key.clone(), None)
+                        }
+                    },
+                    Err(err) if !err.is_retryable() => {
+                        warn!(
+                            file_name = %file_name,
+                            error = %err,
+                            "Skipping permanent Telegram document error at ingress"
+                        );
+                        file_index::send_import_error(
+                            runtime.notify_service(),
+                            Some(source_context),
+                            reply_to_message_id,
+                            "JSON/CAS 文件处理失败",
+                            &err,
+                        )
+                        .await;
+                        continue;
+                    }
+                    Err(err) => {
+                        warn!(
+                            file_name = %file_name,
+                            error = %err,
+                            "Failed to download Telegram document at ingress; falling back to deferred fetch"
+                        );
+                        (bot_key.clone(), None)
+                    }
+                }
+            }
+            file_index::MediaSource::ShareUrl(_) | file_index::MediaSource::Fslink(_) => {
+                (None, None)
+            }
+        };
+
+        let event = file_index::ProcessMediaSources {
+            source: source.clone(),
+            description: description.clone(),
+            source_context: Some(source_context.clone()),
+            channel_post,
+            reply_to_message_id,
+            telegram_bot_key,
+            staged_document_key: staged_document_key.clone(),
+        };
+        info!(
+            source_kind = event.source.kind(),
+            source_chat_id = ?event.source_chat_id(),
+            source_message_id = ?event.source_message_id(),
+            source_message_link = ?event.source_message_link(),
+            staged_document = event.staged_document_key.is_some(),
+            "Publishing ProcessMediaSources event"
+        );
+        match runtime.event_bus().publish(&event).await {
+            Ok(()) => published_sources.push(source),
+            Err(err) => {
+                if let Some(stage_key) = staged_document_key.as_deref() {
+                    runtime.document_stage().remove(stage_key).await;
+                }
+                error!("Failed to publish ProcessMediaSources event: {err}");
+            }
+        }
+    }
+
+    published_sources
 }
 
 fn decide_source_handling(
