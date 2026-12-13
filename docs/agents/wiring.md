@@ -7,6 +7,7 @@ Entrypoints for tracing configuration reload, client lifecycles, and runtime ser
 - **Config coordination**: `src/interface/config_coordinator.rs` (`ConfigCoordinator`, `ConfigReloadHandler`, atomic YAML write, `pending_restart_sections`)
 - **Background library sync**: `src/interface/library_sync.rs` (`LibrarySyncController::from_factory`)
 - **Web console HTTP context & embedded assets**: `src/interface/http/console.rs` (`ConsoleContext` snapshot factories, `rust_embed` `web/dist`)
+- **Event bus & event names**: `src/infrastructure/event_bus/{mod,worker}.rs` (`EventBus`, `EventWorker`) and `src/infrastructure/event/mod.rs` (`Message::NAME`)
 - **Telegram runtime, delivery & ingress**: `src/interface/telegram/mod.rs` (`TelegramRuntimeHandle`, `run_managed`), `src/interface/telegram/delivery.rs` (`TelegramDeliveryContext`), and `src/interface/telegram/handler.rs` (`ProcessMediaSourcesHandler::processor_factory`)
 - **Frontend settings state**: `web/src/lib/settingsState.ts` and `web/src/routes/SettingsPage.svelte`
 
