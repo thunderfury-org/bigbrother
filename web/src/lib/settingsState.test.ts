@@ -102,6 +102,7 @@ describe('section labels and tabs', () => {
       'pan1',
       'tmdb',
       'openai',
+      'telegram',
       'emby',
       'library',
     ];
@@ -117,7 +118,7 @@ describe('section labels and tabs', () => {
       });
     }
 
-    const restartSections: ConfigSectionName[] = ['media_server', 'emby_proxy', 'telegram'];
+    const restartSections: ConfigSectionName[] = ['media_server', 'emby_proxy'];
     for (const sec of restartSections) {
       expect(isHotReloadSection(sec)).toBe(false);
       expect(sectionReloadBadge(sec, [])).toEqual({
@@ -137,7 +138,7 @@ describe('section labels and tabs', () => {
     });
   });
 
-  test('computes save toast semantics across hot-reload, pending-restart, reverted, and interim telegram', () => {
+  test('computes save toast semantics across hot-reload, pending-restart, and reverted sections', () => {
     expect(saveSectionToast('pan123', '123 云盘', [])).toEqual({
       kind: 'success',
       message: '已保存「123 云盘」配置，已立即生效',
@@ -151,8 +152,8 @@ describe('section labels and tabs', () => {
       message: '已保存「Media Server」配置',
     });
     expect(saveSectionToast('telegram', 'Telegram 机器人', [])).toEqual({
-      kind: 'warning',
-      message: '已保存「Telegram 机器人」配置，需重启 BigBrother 服务后生效',
+      kind: 'success',
+      message: '已保存「Telegram 机器人」配置，已立即生效',
     });
   });
 });

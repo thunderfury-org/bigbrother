@@ -264,8 +264,7 @@ impl ConfigReloadHandler for BusinessRuntime {
             EditableSection::Library => {
                 self.write_library_snapshot(|snap| snap.library = current.library.clone());
             }
-            // Interim boundary (#201): ADR-0004 classifies telegram as hot-reloaded,
-            // which is implemented in #202.
+            // Telegram runtime hot-reload is handled by TelegramRuntimeHandle registered on ConfigCoordinator.
             EditableSection::Telegram
             | EditableSection::MediaServer
             | EditableSection::EmbyProxy => {}

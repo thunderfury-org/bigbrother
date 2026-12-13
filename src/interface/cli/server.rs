@@ -63,34 +63,13 @@ async fn run_with_shutdown_ctx(
 
     // Infrastructure
     let event_bus = EventBus::new(db.clone());
-    let mut bot = teloxide::Bot::new(config.get_telegram_config().bot_token.as_str());
-    if let Some(api_url) = config.get_telegram_config().get_api_url() {
-        let url = reqwest::Url::parse(api_url).map_err(|e| {
-            AppError::InvalidParameter(format!("invalid telegram api_url '{api_url}': {e}"))
-        })?;
-        if url.scheme() != "http" && url.scheme() != "https" {
-            return Err(AppError::InvalidParameter(format!(
-                "invalid telegram api_url '{api_url}': scheme must be http or https"
-            )));
-        }
-        if url.cannot_be_a_base() {
-            return Err(AppError::InvalidParameter(format!(
-                "invalid telegram api_url '{api_url}': url cannot be a base"
-            )));
-        }
-        bot = bot.set_api_url(url);
-    }
     let cache = Cache::new(db.clone());
     let business_runtime = ctx.business_runtime();
     let dynamic_gateway = business_runtime.dynamic_library_gateway();
 
     // Telegram
-    let user_id = config
-        .get_telegram_config()
-        .user_id
-        .try_into()
-        .map(teloxide::types::UserId)
-        .map_err(|_| AppError::InvalidParameter("invalid telegram user id".to_owned()))?;
+    let telegram_runtime =
+        telegram::TelegramRuntimeHandle::from_config(config.get_telegram_config())?;
 
     // Emby proxy
     let emby_proxy_config = if config.get_emby_proxy_config().is_enabled() {
@@ -134,16 +113,13 @@ async fn run_with_shutdown_ctx(
 
     // Telegram bot runtime
     let bot_runtime = telegram::BotRuntime::new(telegram::BotRuntimeArgs {
-        user_id,
+        telegram: telegram_runtime.clone(),
         notify_service: EventBusPublisher::new(event_bus.clone()),
         event_bus: event_bus.clone(),
     });
 
     // Event delivery
-    let event_delivery_telegram = TelegramDeliveryContext {
-        bot: bot.clone(),
-        user_id: config.get_telegram_config().user_id,
-    };
+    let event_delivery_telegram = TelegramDeliveryContext::new(telegram_runtime.clone());
     let subscription_repo = ctx.subscription_repo().await?;
     let notify_service = EventBusPublisher::new(event_bus.clone());
     let telegram_db = ctx.db().await?.clone();
@@ -169,7 +145,7 @@ async fn run_with_shutdown_ctx(
         processor_factory,
         notify_service,
         share_resolver: ctx.share_resolver(),
-        bot: bot.clone(),
+        telegram: telegram_runtime.clone(),
     };
 
     // Emby proxy server
@@ -190,7 +166,8 @@ async fn run_with_shutdown_ctx(
     // Console
     let config_coordinator =
         ConfigCoordinator::new(config.config_file_path(), config.app_config().clone())
-            .with_reload_handler(Arc::new(business_runtime.clone()));
+            .with_reload_handler(Arc::new(business_runtime.clone()))
+            .with_reload_handler(Arc::new(telegram_runtime));
     let (console_addr, console_router) = if config.get_console_config().is_enabled() {
         let repo = ctx.import_record_repository().await?;
         let file_index_service = ctx.file_index_service().await?;
@@ -301,9 +278,9 @@ async fn run_with_shutdown_ctx(
             info!("Shutting down event bus...");
             Ok::<(), AppError>(())
         },
-        // Telegram bot runtime (degraded background task with automatic retry)
+        // Telegram bot runtime (config-driven managed task with automatic retry & hot-reload)
         async move {
-            telegram::run(bot, bot_runtime, shutdown_rx_telegram).await;
+            telegram::run_managed(bot_runtime, shutdown_rx_telegram).await;
             Ok::<(), AppError>(())
         },
         // Cache cleanup

@@ -1,11 +1,16 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use teloxide::prelude::*;
 use tracing::{error, info, warn};
 
 use crate::{
     application::ports::{Message as OutboundMessage, MessageSender},
+    error::{AppError, AppResult},
     infrastructure::event_bus::EventBus,
-    interface::runtime::NotifyService,
+    interface::{
+        cli::config::{AppConfig, TelegramConfig},
+        config_coordinator::{ConfigReloadHandler, EditableSection},
+        runtime::NotifyService,
+    },
 };
 pub(crate) mod delivery;
 pub mod export;
@@ -22,15 +27,185 @@ enum SourceHandling {
     Process { confirm: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TelegramConfigKey {
+    bot_token: String,
+    user_id: i64,
+    api_url: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct TelegramRuntimeSnapshot {
+    key: TelegramConfigKey,
+    bot: Option<teloxide::Bot>,
+    bot_user_id: UserId,
+}
+
+impl PartialEq for TelegramRuntimeSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for TelegramRuntimeSnapshot {}
+
+impl TelegramRuntimeSnapshot {
+    pub(crate) fn from_config(config: &TelegramConfig) -> AppResult<Self> {
+        let bot_user_id = u64::try_from(config.user_id)
+            .map(UserId)
+            .map_err(|_| AppError::InvalidParameter("invalid telegram user id".to_owned()))?;
+        let parsed_api_url = match config.get_api_url() {
+            Some(api_url) => {
+                let url = reqwest::Url::parse(api_url).map_err(|e| {
+                    AppError::InvalidParameter(format!("invalid telegram api_url '{api_url}': {e}"))
+                })?;
+                if url.scheme() != "http" && url.scheme() != "https" {
+                    return Err(AppError::InvalidParameter(format!(
+                        "invalid telegram api_url '{api_url}': scheme must be http or https"
+                    )));
+                }
+                if url.cannot_be_a_base() {
+                    return Err(AppError::InvalidParameter(format!(
+                        "invalid telegram api_url '{api_url}': url cannot be a base"
+                    )));
+                }
+                Some(url)
+            }
+            None => None,
+        };
+
+        let trimmed_token = config.bot_token.trim().to_owned();
+        let api_url = parsed_api_url.as_ref().map(|url| url.as_str().to_owned());
+        let bot = if trimmed_token.is_empty() {
+            None
+        } else {
+            let mut bot = teloxide::Bot::new(trimmed_token.as_str());
+            if let Some(url) = parsed_api_url {
+                bot = bot.set_api_url(url);
+            }
+            Some(bot)
+        };
+
+        Ok(Self {
+            key: TelegramConfigKey {
+                bot_token: trimmed_token,
+                user_id: config.user_id,
+                api_url,
+            },
+            bot,
+            bot_user_id,
+        })
+    }
+
+    pub(crate) fn bot(&self) -> Option<teloxide::Bot> {
+        self.bot.clone()
+    }
+
+    pub(crate) fn bot_user_id(&self) -> UserId {
+        self.bot_user_id
+    }
+
+    pub(crate) fn sender_target(&self) -> Option<(teloxide::Bot, i64)> {
+        self.bot.clone().map(|bot| (bot, self.key.user_id))
+    }
+}
+
+/// Shared atomic Telegram configuration snapshot and reload coordinator handle.
+#[derive(Clone)]
+pub(crate) struct TelegramRuntimeHandle {
+    state_tx: Arc<tokio::sync::watch::Sender<TelegramRuntimeSnapshot>>,
+}
+
+impl TelegramRuntimeHandle {
+    pub(crate) fn from_config(config: &TelegramConfig) -> AppResult<Self> {
+        let snapshot = TelegramRuntimeSnapshot::from_config(config)?;
+        let (state_tx, _) = tokio::sync::watch::channel(snapshot);
+        Ok(Self {
+            state_tx: Arc::new(state_tx),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_bot_for_test(bot: teloxide::Bot, user_id: i64) -> Self {
+        let bot_token = bot.token().trim().to_owned();
+        let api_url = Some(bot.api_url().as_str().to_owned());
+        let bot_user_id = u64::try_from(user_id)
+            .map(UserId)
+            .expect("valid test telegram user id");
+        let bot = (!bot_token.is_empty()).then_some(bot);
+        let snapshot = TelegramRuntimeSnapshot {
+            key: TelegramConfigKey {
+                bot_token,
+                user_id,
+                api_url,
+            },
+            bot,
+            bot_user_id,
+        };
+        let (state_tx, _) = tokio::sync::watch::channel(snapshot);
+        Self {
+            state_tx: Arc::new(state_tx),
+        }
+    }
+
+    pub(crate) fn bot_snapshot(&self) -> Option<teloxide::Bot> {
+        self.state_tx.borrow().bot()
+    }
+
+    pub(crate) fn bot_user_id(&self) -> UserId {
+        self.state_tx.borrow().bot_user_id()
+    }
+
+    pub(crate) fn sender_target(&self) -> Option<(teloxide::Bot, i64)> {
+        self.state_tx.borrow().sender_target()
+    }
+
+    pub(crate) fn apply_config(&self, config: &TelegramConfig) -> AppResult<bool> {
+        let next = TelegramRuntimeSnapshot::from_config(config)?;
+        let changed = self.state_tx.send_if_modified(|current| {
+            if *current == next {
+                false
+            } else {
+                *current = next;
+                true
+            }
+        });
+        Ok(changed)
+    }
+
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<TelegramRuntimeSnapshot> {
+        self.state_tx.subscribe()
+    }
+}
+
+#[async_trait::async_trait]
+impl ConfigReloadHandler for TelegramRuntimeHandle {
+    async fn on_section_updated(
+        &self,
+        section: EditableSection,
+        _previous: &AppConfig,
+        current: &AppConfig,
+    ) {
+        if section != EditableSection::Telegram {
+            return;
+        }
+        match self.apply_config(&current.telegram) {
+            Ok(true) => info!("Reloaded Telegram runtime configuration"),
+            Ok(false) => {}
+            Err(err) => error!("Failed to reload Telegram runtime configuration: {err}"),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct BotRuntime {
-    pub user_id: UserId,
+    pub telegram: TelegramRuntimeHandle,
     notify: NotifyService,
     event_bus: EventBus,
 }
 
 pub(crate) struct BotRuntimeArgs {
-    pub user_id: UserId,
+    pub telegram: TelegramRuntimeHandle,
     pub notify_service: NotifyService,
     pub event_bus: EventBus,
 }
@@ -38,10 +213,14 @@ pub(crate) struct BotRuntimeArgs {
 impl BotRuntime {
     pub(crate) fn new(args: BotRuntimeArgs) -> Self {
         Self {
-            user_id: args.user_id,
+            telegram: args.telegram,
             notify: args.notify_service,
             event_bus: args.event_bus,
         }
+    }
+
+    fn user_id(&self) -> UserId {
+        self.telegram.bot_user_id()
     }
 
     fn notify_service(&self) -> &NotifyService {
@@ -53,19 +232,128 @@ impl BotRuntime {
     }
 }
 
-pub(crate) async fn run(
-    bot: teloxide::Bot,
+const DEFAULT_INITIAL_RETRY_DELAY: Duration = Duration::from_secs(5);
+const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+enum SessionStop {
+    Completed,
+    Reload,
+    Shutdown,
+}
+
+pub(crate) async fn run_managed(
     runtime: BotRuntime,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) {
-    run_with_retry(bot, runtime, shutdown_rx, Duration::from_secs(5)).await;
+    run_managed_with_options(
+        runtime,
+        shutdown_rx,
+        DEFAULT_INITIAL_RETRY_DELAY,
+        DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT,
+    )
+    .await;
 }
 
-pub(crate) async fn run_with_retry(
+async fn run_managed_with_options(
+    runtime: BotRuntime,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    initial_retry_delay: Duration,
+    graceful_shutdown_timeout: Duration,
+) {
+    let mut config_rx = runtime.telegram.subscribe();
+
+    loop {
+        if *shutdown_rx.borrow() {
+            info!("Telegram managed runtime shutdown requested before starting");
+            break;
+        }
+
+        let current = config_rx.borrow_and_update().clone();
+        let Some(bot) = current.bot() else {
+            info!("Telegram bot_token is empty; Telegram runtime staying idle");
+            tokio::select! {
+                res = config_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                }
+                _ = shutdown_rx.wait_for(|&s| s) => {
+                    info!("Shutting down idle Telegram bot runtime...");
+                    break;
+                }
+            }
+            continue;
+        };
+
+        let (session_stop_tx, session_stop_rx) = tokio::sync::watch::channel(false);
+        let mut session_handle = tokio::spawn(run_session_with_retry(
+            bot,
+            runtime.clone(),
+            session_stop_rx,
+            initial_retry_delay,
+            graceful_shutdown_timeout,
+        ));
+
+        let stop_reason = tokio::select! {
+            res = &mut session_handle => {
+                if let Err(err) = res && !err.is_cancelled() {
+                    error!("Telegram managed session task panicked or failed: {err}");
+                }
+                SessionStop::Completed
+            }
+            res = config_rx.changed() => {
+                match res {
+                    Ok(()) => SessionStop::Reload,
+                    Err(_) => SessionStop::Shutdown,
+                }
+            }
+            _ = shutdown_rx.wait_for(|&s| s) => SessionStop::Shutdown,
+        };
+
+        match stop_reason {
+            SessionStop::Reload => {
+                info!("Telegram config updated; restarting polling session");
+                let _ = session_stop_tx.send(true);
+                let _ = session_handle.await;
+            }
+            SessionStop::Shutdown => {
+                let _ = session_stop_tx.send(true);
+                let _ = session_handle.await;
+                break;
+            }
+            SessionStop::Completed => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+                if config_rx.has_changed().unwrap_or(false) {
+                    continue;
+                }
+                warn!(
+                    "Telegram dispatcher session ended unexpectedly; restarting in {:?}",
+                    initial_retry_delay
+                );
+                tokio::select! {
+                    _ = tokio::time::sleep(initial_retry_delay) => {}
+                    res = config_rx.changed() => {
+                        if res.is_err() {
+                            break;
+                        }
+                    }
+                    _ = shutdown_rx.wait_for(|&s| s) => {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn run_session_with_retry(
     bot: teloxide::Bot,
     runtime: BotRuntime,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
     initial_retry_delay: Duration,
+    graceful_shutdown_timeout: Duration,
 ) {
     if bot.token().trim().is_empty() {
         info!("Telegram bot_token is empty; Telegram runtime staying idle");
@@ -156,7 +444,7 @@ pub(crate) async fn run_with_retry(
                 info!("Shutdown signal received, stopping Telegram bot...");
                 match shutdown_token.shutdown() {
                     Ok(shutdown_fut) => {
-                        if tokio::time::timeout(Duration::from_secs(5), shutdown_fut)
+                        if tokio::time::timeout(graceful_shutdown_timeout, shutdown_fut)
                             .await
                             .is_err()
                         {
@@ -228,7 +516,8 @@ async fn handle_channel_post(runtime: BotRuntime, msg: Message) -> ResponseResul
 async fn handle_message(runtime: BotRuntime, msg: Message) -> ResponseResult<()> {
     info!("Received message from {:?}", msg.chat);
 
-    if msg.from.as_ref().is_none_or(|u| u.id != runtime.user_id) {
+    let authorized_user_id = runtime.user_id();
+    if msg.from.as_ref().is_none_or(|u| u.id != authorized_user_id) {
         info!("Ignoring message from unauthorized user: {:?}", msg.from);
         return Ok(());
     }
@@ -336,393 +625,5 @@ fn import_start_message(sources: &[file_index::MediaSource]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        NO_VALID_MEDIA_SOURCE_MESSAGE, SourceHandling, decide_source_handling, import_start_message,
-    };
-    use crate::interface::telegram::file_index::{MediaSource, extract_media_sources};
-    use serde_json::json;
-    use teloxide::types::Message;
-
-    #[test]
-    fn import_start_message_is_specific_for_single_share_url() {
-        let message = import_start_message(&[MediaSource::ShareUrl(
-            "https://115.com/s/share-id?rc=abc".to_string(),
-        )]);
-
-        assert_eq!(message, "开始处理分享: https://115.com/s/share-id?rc=abc");
-    }
-
-    #[test]
-    fn import_start_message_summarizes_multiple_media_sources() {
-        let message = import_start_message(&[
-            MediaSource::ShareUrl("https://115.com/s/share-id?rc=abc".to_string()),
-            MediaSource::Fslink(
-                "123FSLinkV2$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#100#movie.mkv".into(),
-            ),
-        ]);
-
-        assert_eq!(message, "发现 2 个有效来源，开始处理");
-    }
-
-    #[test]
-    fn private_message_without_media_sources_replies_once_with_supported_input_hint() {
-        assert_eq!(
-            decide_source_handling(false, &[]),
-            SourceHandling::NotifyNoValidMediaSource
-        );
-        assert_eq!(
-            NO_VALID_MEDIA_SOURCE_MESSAGE,
-            "未发现有效分享链接，仅支持 Pan123、115 分享链接，或 fslink、.json/.cas 文件"
-        );
-    }
-
-    #[test]
-    fn channel_post_without_media_sources_is_silently_ignored() {
-        assert_eq!(decide_source_handling(true, &[]), SourceHandling::Ignore);
-    }
-
-    #[test]
-    fn pan189_urls_are_ignored_in_channels_and_rejected_in_private_messages() {
-        for url in [
-            "https://cloud.189.cn/t/share189",
-            "https://cloud.189.cn/web/share?code=share189",
-        ] {
-            let sources = extract_media_sources(&private_text_message(url));
-            assert!(sources.is_empty(), "expected no media sources for {url}");
-            assert_eq!(
-                decide_source_handling(true, &sources),
-                SourceHandling::Ignore
-            );
-            assert_eq!(
-                decide_source_handling(false, &sources),
-                SourceHandling::NotifyNoValidMediaSource
-            );
-        }
-    }
-
-    fn private_text_message(text: &str) -> Message {
-        serde_json::from_value(json!({
-            "message_id": 1,
-            "date": 1_700_000_000,
-            "chat": {
-                "id": 42,
-                "type": "private"
-            },
-            "text": text
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn former_slash_commands_are_treated_as_plain_text_without_media_sources() {
-        for text in ["/help", "/delete_media foo"] {
-            let sources = extract_media_sources(&private_text_message(text));
-            assert!(sources.is_empty(), "{text}");
-            assert_eq!(
-                decide_source_handling(false, &sources),
-                SourceHandling::NotifyNoValidMediaSource,
-                "{text}"
-            );
-        }
-    }
-
-    #[test]
-    fn mixed_supported_and_unsupported_inputs_only_process_supported_sources() {
-        let msg = private_text_message(
-            "https://115.com/s/share-id?rc=abc\nhttps://www.themoviedb.org/tv/314784",
-        );
-
-        let sources = extract_media_sources(&msg);
-        let handling = decide_source_handling(false, &sources);
-
-        assert_eq!(
-            sources,
-            vec![MediaSource::ShareUrl(
-                "https://115.com/s/share-id?rc=abc".to_string()
-            )]
-        );
-        assert_eq!(
-            handling,
-            SourceHandling::Process {
-                confirm: "开始处理分享: https://115.com/s/share-id?rc=abc".to_string()
-            }
-        );
-    }
-
-    #[tokio::test]
-    async fn run_does_not_panic_and_retries_on_network_failure() {
-        use sea_orm_migration::MigratorTrait;
-
-        let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-        options.sqlx_logging(false);
-        let db = sea_orm::Database::connect(options).await.unwrap();
-        crate::migration::Migrator::up(&db, None).await.unwrap();
-        let event_bus = crate::infrastructure::event_bus::EventBus::new(db);
-        let notify_service =
-            crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
-        let runtime = super::BotRuntime::new(super::BotRuntimeArgs {
-            user_id: teloxide::types::UserId(123),
-            notify_service,
-            event_bus,
-        });
-
-        let bot = teloxide::Bot::new("123456:dummy_token")
-            .set_api_url(reqwest::Url::parse("http://127.0.0.1:1/").unwrap());
-
-        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-
-        let handle = tokio::spawn(async move {
-            super::run_with_retry(
-                bot,
-                runtime,
-                shutdown_rx,
-                std::time::Duration::from_millis(30),
-            )
-            .await;
-        });
-
-        // Let it attempt multiple retries in the background
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-        // Verify task did not panic or exit prematurely
-        assert!(
-            !handle.is_finished(),
-            "telegram task should keep retrying in background"
-        );
-
-        // Now trigger shutdown signal
-        shutdown_tx.send(true).unwrap();
-
-        // The task should stop cleanly within 500ms
-        let join_res = tokio::time::timeout(std::time::Duration::from_millis(500), handle)
-            .await
-            .expect("telegram task should stop cleanly on shutdown signal");
-
-        assert!(
-            join_res.is_ok(),
-            "telegram task should exit cleanly without panic"
-        );
-    }
-
-    #[tokio::test]
-    async fn run_deletes_configured_webhook_before_polling() {
-        use sea_orm_migration::MigratorTrait;
-        use wiremock::{
-            Mock, MockServer, ResponseTemplate,
-            matchers::{method, path},
-        };
-
-        let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-        options.sqlx_logging(false);
-        let db = sea_orm::Database::connect(options).await.unwrap();
-        crate::migration::Migrator::up(&db, None).await.unwrap();
-        let event_bus = crate::infrastructure::event_bus::EventBus::new(db);
-        let notify_service =
-            crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
-        let runtime = super::BotRuntime::new(super::BotRuntimeArgs {
-            user_id: teloxide::types::UserId(123),
-            notify_service,
-            event_bus,
-        });
-
-        let server = MockServer::start().await;
-
-        Mock::given(method("POST"))
-            .and(path("/bot123456:dummy_token/GetWebhookInfo"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "ok": true,
-                "result": {
-                    "url": "https://example.com/webhook",
-                    "has_custom_certificate": false,
-                    "pending_update_count": 0
-                }
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        Mock::given(method("POST"))
-            .and(path("/bot123456:dummy_token/DeleteWebhook"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "ok": true,
-                "result": true,
-                "description": "Webhook was deleted"
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        Mock::given(method("POST"))
-            .and(path("/bot123456:dummy_token/GetMe"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "ok": true,
-                "result": {
-                    "id": 123456,
-                    "is_bot": true,
-                    "first_name": "Test Bot",
-                    "username": "test_bot",
-                    "can_join_groups": true,
-                    "can_read_all_group_messages": false,
-                    "supports_inline_queries": false,
-                    "has_main_web_app": false
-                }
-            })))
-            .mount(&server)
-            .await;
-
-        Mock::given(method("POST"))
-            .and(path("/bot123456:dummy_token/GetUpdates"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "ok": true,
-                "result": []
-            })))
-            .mount(&server)
-            .await;
-
-        let bot = teloxide::Bot::new("123456:dummy_token")
-            .set_api_url(reqwest::Url::parse(&format!("{}/", server.uri())).unwrap());
-
-        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-
-        let handle = tokio::spawn(async move {
-            super::run_with_retry(
-                bot,
-                runtime,
-                shutdown_rx,
-                std::time::Duration::from_millis(30),
-            )
-            .await;
-        });
-
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-        shutdown_tx.send(true).unwrap();
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), handle).await;
-
-        server.verify().await;
-    }
-
-    #[tokio::test]
-    async fn run_shutdown_cancels_in_flight_stalled_request_promptly() {
-        use sea_orm_migration::MigratorTrait;
-
-        let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-        options.sqlx_logging(false);
-        let db = sea_orm::Database::connect(options).await.unwrap();
-        crate::migration::Migrator::up(&db, None).await.unwrap();
-        let event_bus = crate::infrastructure::event_bus::EventBus::new(db);
-        let notify_service =
-            crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
-        let runtime = super::BotRuntime::new(super::BotRuntimeArgs {
-            user_id: teloxide::types::UserId(123),
-            notify_service,
-            event_bus,
-        });
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let stall_server = tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
-                tokio::spawn(async move {
-                    use tokio::io::AsyncReadExt;
-                    let mut buf = [0u8; 1024];
-                    while let Ok(n) = socket.read(&mut buf).await {
-                        if n == 0 {
-                            break;
-                        }
-                    }
-                });
-            }
-        });
-
-        let bot = teloxide::Bot::new("123456:dummy_token")
-            .set_api_url(reqwest::Url::parse(&format!("http://{addr}/")).unwrap());
-
-        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-
-        let handle = tokio::spawn(async move {
-            super::run_with_retry(
-                bot,
-                runtime,
-                shutdown_rx,
-                std::time::Duration::from_millis(30),
-            )
-            .await;
-        });
-
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert!(
-            !handle.is_finished(),
-            "telegram task should be in-flight/stalled"
-        );
-
-        shutdown_tx.send(true).unwrap();
-
-        let join_res = tokio::time::timeout(std::time::Duration::from_millis(500), handle)
-            .await
-            .expect("telegram task should cancel in-flight stalled request promptly on shutdown");
-
-        assert!(join_res.is_ok(), "telegram task should exit cleanly");
-        stall_server.abort();
-    }
-
-    #[tokio::test]
-    async fn run_stays_idle_without_polling_when_bot_token_is_empty() {
-        use sea_orm_migration::MigratorTrait;
-        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
-
-        for empty_token in ["", "   "] {
-            let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-            options.sqlx_logging(false);
-            let db = sea_orm::Database::connect(options).await.unwrap();
-            crate::migration::Migrator::up(&db, None).await.unwrap();
-            let event_bus = crate::infrastructure::event_bus::EventBus::new(db);
-            let notify_service =
-                crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
-            let runtime = super::BotRuntime::new(super::BotRuntimeArgs {
-                user_id: teloxide::types::UserId(123),
-                notify_service,
-                event_bus,
-            });
-
-            let server = MockServer::start().await;
-            Mock::given(any())
-                .respond_with(ResponseTemplate::new(200))
-                .expect(0)
-                .mount(&server)
-                .await;
-
-            let bot = teloxide::Bot::new(empty_token)
-                .set_api_url(reqwest::Url::parse(&format!("{}/", server.uri())).unwrap());
-
-            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-
-            let handle = tokio::spawn(async move {
-                super::run_with_retry(
-                    bot,
-                    runtime,
-                    shutdown_rx,
-                    std::time::Duration::from_millis(20),
-                )
-                .await;
-            });
-
-            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-            assert!(
-                !handle.is_finished(),
-                "idle telegram task should remain alive until shutdown"
-            );
-
-            shutdown_tx.send(true).unwrap();
-
-            let join_res = tokio::time::timeout(std::time::Duration::from_millis(500), handle)
-                .await
-                .expect("idle telegram task should stop cleanly on shutdown");
-            assert!(join_res.is_ok(), "idle telegram task should exit cleanly");
-
-            server.verify().await;
-        }
-    }
-}
+#[path = "mod_tests.rs"]
+mod tests;
