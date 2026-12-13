@@ -2211,3 +2211,596 @@ library:
     auth_b.verify().await;
     shutdown_test_server(trigger_tx, server_task).await;
 }
+
+struct MockTelegramServer {
+    server: wiremock::MockServer,
+    queue: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>>,
+    next_id: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    get_me_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    poll_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    graceful_ack_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    get_file_ids: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    downloaded_files: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    sent_messages: std::sync::Arc<std::sync::Mutex<Vec<(i64, String)>>>,
+    activity: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl MockTelegramServer {
+    async fn start(token: &str, file_name: &str, file_id: &str) -> Self {
+        use std::collections::VecDeque;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicI64, AtomicUsize},
+        };
+        use tokio::sync::Notify;
+        use wiremock::{
+            Mock, MockServer, Request, Respond, ResponseTemplate,
+            matchers::{method, path},
+        };
+
+        struct GetMeResponder {
+            count: Arc<AtomicUsize>,
+            activity: Arc<Notify>,
+        }
+        impl Respond for GetMeResponder {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                self.count.fetch_add(1, Ordering::SeqCst);
+                self.activity.notify_waiters();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "ok": true,
+                    "result": {
+                        "id": 777,
+                        "is_bot": true,
+                        "first_name": "Test Bot",
+                        "username": "test_bot",
+                        "can_join_groups": true,
+                        "can_read_all_group_messages": false,
+                        "supports_inline_queries": false,
+                        "has_main_web_app": false
+                    }
+                }))
+            }
+        }
+
+        struct QueuedUpdatesResponder {
+            queue: Arc<Mutex<VecDeque<serde_json::Value>>>,
+            poll_count: Arc<AtomicUsize>,
+            graceful_ack_count: Arc<AtomicUsize>,
+            activity: Arc<Notify>,
+        }
+        impl Respond for QueuedUpdatesResponder {
+            fn respond(&self, request: &Request) -> ResponseTemplate {
+                let is_graceful_ack = serde_json::from_slice::<serde_json::Value>(&request.body)
+                    .ok()
+                    .and_then(|v| v.get("timeout").and_then(|t| t.as_u64()))
+                    == Some(0);
+                if is_graceful_ack {
+                    self.graceful_ack_count.fetch_add(1, Ordering::SeqCst);
+                    self.activity.notify_waiters();
+                    return ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "ok": true,
+                        "result": []
+                    }));
+                }
+
+                let updates: Vec<serde_json::Value> = {
+                    let mut guard = self.queue.lock().unwrap();
+                    guard.drain(..).collect()
+                };
+                self.poll_count.fetch_add(1, Ordering::SeqCst);
+                self.activity.notify_waiters();
+                let mut template = ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "ok": true,
+                    "result": updates
+                }));
+                if updates.is_empty() {
+                    template = template.set_delay(Duration::from_millis(25));
+                }
+                template
+            }
+        }
+
+        struct GetFileResponder {
+            expected_file_id: String,
+            file_path: String,
+            get_file_ids: Arc<Mutex<Vec<String>>>,
+            activity: Arc<Notify>,
+        }
+        impl Respond for GetFileResponder {
+            fn respond(&self, request: &Request) -> ResponseTemplate {
+                let requested_id = serde_json::from_slice::<serde_json::Value>(&request.body)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("file_id")
+                            .and_then(|id| id.as_str())
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_default();
+                self.get_file_ids.lock().unwrap().push(requested_id.clone());
+                self.activity.notify_waiters();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "ok": true,
+                    "result": {
+                        "file_id": if requested_id.is_empty() { self.expected_file_id.clone() } else { requested_id },
+                        "file_unique_id": "uniq-doc",
+                        "file_size": 31,
+                        "file_path": self.file_path
+                    }
+                }))
+            }
+        }
+
+        struct DownloadFileResponder {
+            file_name: String,
+            downloaded_files: Arc<Mutex<Vec<String>>>,
+            activity: Arc<Notify>,
+        }
+        impl Respond for DownloadFileResponder {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                self.downloaded_files
+                    .lock()
+                    .unwrap()
+                    .push(self.file_name.clone());
+                self.activity.notify_waiters();
+                ResponseTemplate::new(200).set_body_string(r#"{"commonPath":"/demo","files":[]}"#)
+            }
+        }
+
+        struct SendMessageResponder {
+            sent_messages: Arc<Mutex<Vec<(i64, String)>>>,
+            activity: Arc<Notify>,
+        }
+        impl Respond for SendMessageResponder {
+            fn respond(&self, request: &Request) -> ResponseTemplate {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&request.body).unwrap_or_default();
+                let chat_id = body
+                    .get("chat_id")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or_default();
+                let text = body
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                self.sent_messages
+                    .lock()
+                    .unwrap()
+                    .push((chat_id, text.clone()));
+                self.activity.notify_waiters();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "ok": true,
+                    "result": {
+                        "message_id": 900,
+                        "date": 1_700_000_000,
+                        "chat": {
+                            "id": chat_id,
+                            "type": "private"
+                        },
+                        "text": text
+                    }
+                }))
+            }
+        }
+
+        let server = MockServer::start().await;
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let next_id = Arc::new(AtomicI64::new(1));
+        let get_me_count = Arc::new(AtomicUsize::new(0));
+        let poll_count = Arc::new(AtomicUsize::new(0));
+        let graceful_ack_count = Arc::new(AtomicUsize::new(0));
+        let get_file_ids = Arc::new(Mutex::new(Vec::new()));
+        let downloaded_files = Arc::new(Mutex::new(Vec::new()));
+        let sent_messages = Arc::new(Mutex::new(Vec::new()));
+        let activity = Arc::new(Notify::new());
+
+        Mock::given(method("POST"))
+            .and(path(format!("/bot{token}/GetWebhookInfo")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ok": true,
+                "result": {
+                    "url": "",
+                    "has_custom_certificate": false,
+                    "pending_update_count": 0
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path(format!("/bot{token}/GetMe")))
+            .respond_with(GetMeResponder {
+                count: get_me_count.clone(),
+                activity: activity.clone(),
+            })
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path(format!("/bot{token}/GetUpdates")))
+            .respond_with(QueuedUpdatesResponder {
+                queue: queue.clone(),
+                poll_count: poll_count.clone(),
+                graceful_ack_count: graceful_ack_count.clone(),
+                activity: activity.clone(),
+            })
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path(format!("/bot{token}/GetFile")))
+            .respond_with(GetFileResponder {
+                expected_file_id: file_id.to_owned(),
+                file_path: file_name.to_owned(),
+                get_file_ids: get_file_ids.clone(),
+                activity: activity.clone(),
+            })
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path(format!("/file/bot{token}/{file_name}")))
+            .respond_with(DownloadFileResponder {
+                file_name: file_name.to_owned(),
+                downloaded_files: downloaded_files.clone(),
+                activity: activity.clone(),
+            })
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path(format!("/bot{token}/SendMessage")))
+            .respond_with(SendMessageResponder {
+                sent_messages: sent_messages.clone(),
+                activity: activity.clone(),
+            })
+            .mount(&server)
+            .await;
+
+        Self {
+            server,
+            queue,
+            next_id,
+            get_me_count,
+            poll_count,
+            graceful_ack_count,
+            get_file_ids,
+            downloaded_files,
+            sent_messages,
+            activity,
+        }
+    }
+
+    fn uri(&self) -> String {
+        self.server.uri()
+    }
+
+    fn enqueue_private_text(&self, user_id: i64, text: &str) {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        self.queue.lock().unwrap().push_back(serde_json::json!({
+            "update_id": id,
+            "message": {
+                "message_id": id,
+                "date": 1_700_000_000,
+                "chat": { "id": user_id, "type": "private" },
+                "from": {
+                    "id": user_id,
+                    "is_bot": false,
+                    "first_name": "Operator"
+                },
+                "text": text
+            }
+        }));
+    }
+
+    fn enqueue_private_document(&self, user_id: i64, file_id: &str, file_name: &str) {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        self.queue.lock().unwrap().push_back(serde_json::json!({
+            "update_id": id,
+            "message": {
+                "message_id": id,
+                "date": 1_700_000_000,
+                "chat": { "id": user_id, "type": "private" },
+                "from": {
+                    "id": user_id,
+                    "is_bot": false,
+                    "first_name": "Operator"
+                },
+                "document": {
+                    "file_id": file_id,
+                    "file_unique_id": format!("uniq-{file_id}"),
+                    "file_name": file_name,
+                    "file_size": 31
+                }
+            }
+        }));
+    }
+
+    async fn wait_until(&self, desc: &str, mut cond: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let notified = self.activity.notified();
+            if cond() {
+                return;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() && !cond() {
+                panic!("timed out waiting for {desc}");
+            }
+        }
+    }
+
+    async fn request_count(&self) -> usize {
+        self.server.received_requests().await.unwrap().len()
+    }
+
+    fn sent_snapshot(&self) -> Vec<(i64, String)> {
+        self.sent_messages.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn hot_reload_telegram_from_empty_standby_through_config_switch_to_clear_idle() {
+    let data_dir = TempServerDataDir::new();
+    let media_port = free_port();
+    let console_port = free_port();
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+"#
+    ));
+
+    let mock_a = MockTelegramServer::start("111:token_a", "batch_a.json", "doc-a").await;
+    let mock_b = MockTelegramServer::start("222:token_b", "batch_b.json", "doc-b").await;
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides::default(),
+        console_port,
+    )
+    .await;
+
+    // 1. Empty startup stays in idle standby without contacting Telegram APIs
+    let initial_cfg: serde_json::Value = client
+        .get(format!("{console_base}/api/config"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        initial_cfg["sections"]["telegram"]["bot_token"]["configured"],
+        false
+    );
+    assert_eq!(
+        initial_cfg["pending_restart_sections"],
+        serde_json::json!([])
+    );
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(mock_a.request_count().await, 0);
+    assert_eq!(mock_b.request_count().await, 0);
+
+    // 2. Save valid telegram config -> starts polling mock_a and processes private document
+    let save_a = client
+        .put(format!("{console_base}/api/config/telegram"))
+        .json(&serde_json::json!({
+            "bot_token": { "action": "set", "value": "111:token_a" },
+            "user_id": 1001,
+            "api_url": mock_a.uri()
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_a.status(), reqwest::StatusCode::OK);
+    let save_a_json: serde_json::Value = save_a.json().await.unwrap();
+    assert_eq!(
+        save_a_json["pending_restart_sections"],
+        serde_json::json!([])
+    );
+
+    mock_a
+        .wait_until("mock_a first GetUpdates poll", || {
+            mock_a.poll_count.load(Ordering::SeqCst) >= 1
+        })
+        .await;
+
+    // Stranger 9999 should be ignored without reply
+    let polls_before_stranger = mock_a.poll_count.load(Ordering::SeqCst);
+    mock_a.enqueue_private_text(9999, "https://115.com/s/stranger");
+    mock_a
+        .wait_until("mock_a poll delivering stranger update", || {
+            mock_a.poll_count.load(Ordering::SeqCst) > polls_before_stranger
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(mock_a.sent_snapshot().is_empty());
+
+    // Authorized user 1001 sends private .json document -> downloads from mock_a and notifies chat 1001
+    mock_a.enqueue_private_document(1001, "doc-a", "batch_a.json");
+    mock_a
+        .wait_until(
+            "mock_a document download and outbound notifications",
+            || {
+                let sent = mock_a.sent_snapshot();
+                sent.iter()
+                    .any(|(uid, msg)| *uid == 1001 && msg.contains("开始处理文件: batch_a.json"))
+                    && sent
+                        .iter()
+                        .any(|(uid, msg)| *uid == 1001 && msg.contains("没有新入库的媒体"))
+            },
+        )
+        .await;
+    assert_eq!(
+        mock_a.get_file_ids.lock().unwrap().as_slice(),
+        ["doc-a".to_owned()]
+    );
+    assert_eq!(
+        mock_a.downloaded_files.lock().unwrap().as_slice(),
+        ["batch_a.json".to_owned()]
+    );
+    assert!(
+        mock_a.sent_snapshot().iter().all(|(uid, _)| *uid == 1001),
+        "only authorized user 1001 should receive replies on mock_a"
+    );
+
+    // 3. Hot-update bot_token, user_id, and api_url -> stops mock_a and switches to mock_b
+    let save_b = client
+        .put(format!("{console_base}/api/config/telegram"))
+        .json(&serde_json::json!({
+            "bot_token": { "action": "set", "value": "222:token_b" },
+            "user_id": 2002,
+            "api_url": mock_b.uri()
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_b.status(), reqwest::StatusCode::OK);
+    let save_b_json: serde_json::Value = save_b.json().await.unwrap();
+    assert_eq!(
+        save_b_json["pending_restart_sections"],
+        serde_json::json!([])
+    );
+
+    mock_b
+        .wait_until("mock_b first GetUpdates poll", || {
+            mock_b.poll_count.load(Ordering::SeqCst) >= 1
+        })
+        .await;
+    let mock_a_after_switch = mock_a.request_count().await;
+
+    // Old user_id 1001 is immediately unauthorized on mock_b
+    let polls_before_old_1001 = mock_b.poll_count.load(Ordering::SeqCst);
+    mock_b.enqueue_private_text(1001, "stale user text");
+    mock_b
+        .wait_until("mock_b poll delivering old user_id 1001", || {
+            mock_b.poll_count.load(Ordering::SeqCst) > polls_before_old_1001
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(mock_b.sent_snapshot().is_empty());
+
+    // New user_id 2002 sends document -> downloaded & delivered via mock_b
+    mock_b.enqueue_private_document(2002, "doc-b", "batch_b.json");
+    mock_b
+        .wait_until(
+            "mock_b document download and outbound notifications",
+            || {
+                let sent = mock_b.sent_snapshot();
+                sent.iter()
+                    .any(|(uid, msg)| *uid == 2002 && msg.contains("开始处理文件: batch_b.json"))
+                    && sent
+                        .iter()
+                        .any(|(uid, msg)| *uid == 2002 && msg.contains("没有新入库的媒体"))
+            },
+        )
+        .await;
+    assert_eq!(
+        mock_b.get_file_ids.lock().unwrap().as_slice(),
+        ["doc-b".to_owned()]
+    );
+    assert_eq!(
+        mock_b.downloaded_files.lock().unwrap().as_slice(),
+        ["batch_b.json".to_owned()]
+    );
+    assert_eq!(
+        mock_a.request_count().await,
+        mock_a_after_switch,
+        "mock_a must not receive any further requests after switching to mock_b"
+    );
+
+    // 4. Update user_id only (bot_token: keep) -> restarts poller and applies new auth + delivery user_id
+    let get_me_before_uid_change = mock_b.get_me_count.load(Ordering::SeqCst);
+    let save_uid = client
+        .put(format!("{console_base}/api/config/telegram"))
+        .json(&serde_json::json!({
+            "bot_token": { "action": "keep" },
+            "user_id": 3003,
+            "api_url": mock_b.uri()
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_uid.status(), reqwest::StatusCode::OK);
+
+    mock_b
+        .wait_until("mock_b GetMe after user_id reload", || {
+            mock_b.get_me_count.load(Ordering::SeqCst) > get_me_before_uid_change
+        })
+        .await;
+    let poll_after_uid_get_me = mock_b.poll_count.load(Ordering::SeqCst);
+    mock_b
+        .wait_until("mock_b GetUpdates after user_id reload", || {
+            mock_b.poll_count.load(Ordering::SeqCst) > poll_after_uid_get_me
+        })
+        .await;
+
+    let polls_before_old_2002 = mock_b.poll_count.load(Ordering::SeqCst);
+    mock_b.enqueue_private_text(2002, "old user 2002");
+    mock_b
+        .wait_until("mock_b poll delivering old user_id 2002", || {
+            mock_b.poll_count.load(Ordering::SeqCst) > polls_before_old_2002
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        mock_b.sent_snapshot().iter().all(|(uid, _)| *uid != 3003),
+        "old user_id 2002 must not trigger reply"
+    );
+    let sent_before_3003 = mock_b.sent_snapshot().len();
+
+    mock_b.enqueue_private_text(3003, "plain text without links");
+    mock_b
+        .wait_until("mock_b reply delivered to new user_id 3003", || {
+            mock_b.sent_snapshot()[sent_before_3003..]
+                .iter()
+                .any(|(uid, msg)| *uid == 3003 && msg.contains("未发现有效分享链接"))
+        })
+        .await;
+    assert!(
+        mock_b.sent_snapshot()[sent_before_3003..]
+            .iter()
+            .all(|(uid, _)| *uid == 3003),
+        "only new user_id 3003 should receive replies after user_id reload"
+    );
+
+    // 5. Clear bot_token -> graceful stop and return to idle standby
+    let acks_before_clear = mock_b.graceful_ack_count.load(Ordering::SeqCst);
+    let clear_resp = client
+        .put(format!("{console_base}/api/config/telegram"))
+        .json(&serde_json::json!({
+            "bot_token": { "action": "clear" },
+            "user_id": 3003,
+            "api_url": mock_b.uri()
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clear_resp.status(), reqwest::StatusCode::OK);
+    let clear_json: serde_json::Value = clear_resp.json().await.unwrap();
+    assert_eq!(
+        clear_json["sections"]["telegram"]["bot_token"]["configured"],
+        false
+    );
+
+    mock_b
+        .wait_until("mock_b graceful shutdown GetUpdates ack", || {
+            mock_b.graceful_ack_count.load(Ordering::SeqCst) > acks_before_clear
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let mock_b_settled_requests = mock_b.request_count().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        mock_b.request_count().await,
+        mock_b_settled_requests,
+        "mock_b must stay completely idle with zero retry/polling requests after clearing bot_token"
+    );
+
+    shutdown_test_server(trigger_tx, server_task).await;
+}

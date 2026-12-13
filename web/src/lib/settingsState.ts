@@ -10,14 +10,13 @@ export interface SectionReloadBadge {
   label: string;
 }
 
-// Interim boundary (#201): ADR-0004 also classifies `telegram` as hot-reloaded;
-// #202 implements Telegram runtime hot-reload and moves `telegram` into HOT_RELOAD_SECTIONS.
 const HOT_RELOAD_SECTIONS: ReadonlySet<ConfigSectionName> = new Set<ConfigSectionName>([
   'pan123',
   'pan115',
   'pan1',
   'tmdb',
   'openai',
+  'telegram',
   'emby',
   'library',
 ]);
@@ -209,9 +208,7 @@ export function saveSectionToast(
   label: string,
   pendingRestartSections: readonly string[],
 ): SectionSaveToast {
-  // Interim boundary (#201): `telegram` is not yet hot-reloaded until #202 and is intentionally
-  // omitted from backend `pending_restart_sections` (per ADR-0004).
-  if (pendingRestartSections.includes(section) || section === 'telegram') {
+  if (pendingRestartSections.includes(section)) {
     return {
       kind: 'warning',
       message: `已保存「${label}」配置，需重启 BigBrother 服务后生效`,

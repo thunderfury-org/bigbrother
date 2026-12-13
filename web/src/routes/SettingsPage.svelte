@@ -997,7 +997,7 @@
               label="Bot Token"
               field={telegramDraft.bot_token}
               error={fieldErrors.telegram?.bot_token}
-              hint="为空时启动不轮询也不刷屏重试日志。"
+              hint="为空时保持静默待命，不轮询也不刷屏重试日志。"
               onchange={(next: SecretFieldState) => (telegramDraft.bot_token = next)}
             />
 
