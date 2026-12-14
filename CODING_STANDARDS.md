@@ -22,3 +22,10 @@ Review-time judgement calls for changes in this repository. Deterministic rules 
 
 - `tools/check_arch.sh` enforces the 300-line cap on inline `#[cfg(test)] mod tests { ... }` modules, blocks adding >15 inline test lines to `LEGACY_INLINE_TEST_ALLOWLIST` files without extracting them into sibling `#[cfg(test)] #[path = "*_tests.rs"] mod tests;` files, and forbids non-test `interface` code from depending directly on `infrastructure::client::RequestError`.
 - Keep timing and rate-limit tests deterministic: warm HTTP connections first and assert lower bounds on multi-call client elapsed durations (or paused Tokio time) rather than server-arrival timestamps across cold sockets.
+
+## Web Console UI & Visual Verification
+
+- Start new console pages or major view redesigns with an explicit layout and interaction design pass (controlled reading width, clear visual hierarchy, restrained primary CTAs, and dirty/empty/error states) rather than appending flat `.panel` card grids at the end of backend PRs.
+- Preserve `CONTEXT.md` domain boundaries conceptually, but write Web console labels and status text in natural operator-facing Chinese (avoid bilingual developer-jargon parentheses such as `中文（English Term）` or raw booleans/enums).
+- Keep route files focused by extracting cohesive sections and reusable controls under `web/src/lib/` instead of letting single `.svelte` routes grow into 1,000+ line monoliths.
+- For new console pages or layout/visual changes, inspect rendered desktop (`1280x800`) and mobile (`430x932`) screenshots via headless browser before finishing; do not rely solely on `happy-dom` DOM tests.

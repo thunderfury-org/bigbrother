@@ -6,7 +6,7 @@ Checklist for opening, reviewing, and merging PRs in this repository.
 
 - **Summary**: concise list of behavior changes and affected modules.
 - **Linked issue**: `Closes #<issue>` (plus parent PRD when applicable).
-- **Interface / payload evidence**: concrete request/response payloads, Telegram transcripts, or UI badge/state changes whenever user-visible HTTP, Telegram, or playback behavior changes.
+- **Interface / payload evidence**: concrete request/response payloads, Telegram transcripts, or UI badge/state changes whenever user-visible HTTP, Telegram, or playback behavior changes. When adding a Web console page or changing visual layout, include desktop (`1280x800`) and mobile (`430x932`) rendered visual verification evidence.
 - **Test evidence**: exact results from `make lint` and `make test` (note any skipped checks and why).
 
 ## Pre-Merge Gates
