@@ -395,16 +395,23 @@ pub(crate) async fn run_auth_pan123(data_dir: &str, force: bool) -> AppResult<()
     logger::init_console();
 
     let ctx = CliContext::new(data_dir)?;
-    let pan123 = ctx.pan123();
+    run_auth_pan123_with_ctx(&ctx, force).await
+}
+
+async fn run_auth_pan123_with_ctx(ctx: &CliContext, force: bool) -> AppResult<()> {
     let pan123_config = ctx.config().get_pan123_config();
+    let drive_auth = ctx.drive_auth_service();
 
     println!("==================================================");
     println!("🔍 123 云盘（pan123）授权测试");
     println!("==================================================");
     println!("配置信息：");
     let username = pan123_config.username.trim();
-    let masked_user = if username.len() > 7 {
-        format!("{}****{}", &username[..3], &username[username.len() - 4..])
+    let masked_user = if username.chars().count() > 7 {
+        let chars: Vec<char> = username.chars().collect();
+        let prefix: String = chars[..3].iter().collect();
+        let suffix: String = chars[chars.len() - 4..].iter().collect();
+        format!("{prefix}****{suffix}")
     } else if !username.is_empty() {
         "***".to_string()
     } else {
@@ -417,24 +424,27 @@ pub(crate) async fn run_auth_pan123(data_dir: &str, force: bool) -> AppResult<()
 
     if force {
         println!("正在清除本地 Token 缓存并重新发起授权...");
-        pan123.clear_token_cache().await?;
     }
 
-    println!("正在获取 / 验证 Access Token...");
-    let token = pan123.get_token().await?;
-
-    let masked_token = if token.len() > 20 {
-        format!("{}...{}", &token[..10], &token[token.len() - 10..])
+    println!("正在获取 / 验证 Access Token & OpenAPI 接口 (根目录列表)...");
+    let outcome = if force {
+        drive_auth.force_reauthorize().await
     } else {
-        token.clone()
-    };
-    println!("✅ Access Token 获取成功: {}", masked_token);
+        drive_auth.test_connection().await
+    }
+    .map_err(|failure| failure.error)?;
 
-    println!("正在调用 123 OpenAPI 接口测试连接 (根目录列表)...");
-    let files = pan123.list(0).await?;
+    println!(
+        "✅ Access Token 获取成功: {}",
+        outcome
+            .verify
+            .masked_access_token
+            .as_deref()
+            .unwrap_or("***")
+    );
     println!(
         "✅ OpenAPI 调用成功！根目录下文件/目录数量: {}",
-        files.len()
+        outcome.verify.root_entry_count
     );
     println!("==================================================");
     println!("🎉 123 云盘授权验证通过！");
@@ -560,5 +570,125 @@ mod tests {
     #[test]
     fn format_share_list_output_reports_empty_result() {
         assert_eq!(format_share_list_output(&[]), vec!["未找到任何文件"]);
+    }
+
+    #[tokio::test]
+    async fn run_auth_pan123_with_ctx_supports_cached_test_and_force_reauthorize() {
+        use crate::interface::cli::context::{CliContext, TestEndpointOverrides};
+        use base64::{Engine, engine::general_purpose};
+        use std::{
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{method, path},
+        };
+
+        let server = MockServer::start().await;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir =
+            std::env::temp_dir().join(format!("bb-cli-auth-test-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(data_dir.join("config")).unwrap();
+        fs::write(
+            data_dir.join("config/config.yaml"),
+            format!(
+                "pan123:\n  username: 13800138000\n  password: cli-secret-password\n  auth_server_base_url: {}\n",
+                server.uri()
+            ),
+        )
+        .unwrap();
+
+        let auth_url = format!(
+            "{}/auth?client_id=cid&redirect_uri={}/callback&scope=user:base&state=OpenList",
+            server.uri(),
+            server.uri()
+        );
+        Mock::given(method("GET"))
+            .and(path("/123cloud/requests"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": auth_url
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/user/sign_in"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "token": "web-tok" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/oauth2/user/authorize"))
+            .respond_with(ResponseTemplate::new(302).insert_header(
+                "Location",
+                format!("{}/callback?code=c1&state=OpenList", server.uri()),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let fragment = general_purpose::STANDARD.encode(
+            serde_json::json!({
+                "access_token": "forced-access-token",
+                "refresh_token": "forced-refresh-token",
+            })
+            .to_string(),
+        );
+        Mock::given(method("GET"))
+            .and(path("/callback"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("Location", format!("{}/#{}", server.uri(), fragment)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v2/file/list"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "lastFileId": -1, "fileList": [] }
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let ctx = CliContext::new_with_test_endpoints(
+            data_dir.to_str().unwrap(),
+            TestEndpointOverrides {
+                pan123_base_url: Some(server.uri()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cache_file = data_dir.join("cache/pan123/open_api_token.json");
+        fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
+        fs::write(
+            &cache_file,
+            serde_json::json!({
+                "token": "cached-access-token",
+                "refresh_token": "cached-rt",
+                "expire": "2099-01-01T00:00:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // First call without --force reuses cached token
+        super::run_auth_pan123_with_ctx(&ctx, false).await.unwrap();
+        // Second call with --force clears cache and triggers OAuth flow
+        super::run_auth_pan123_with_ctx(&ctx, true).await.unwrap();
+
+        let disk_raw = fs::read_to_string(&cache_file).unwrap();
+        assert!(disk_raw.contains("forced-access-token"));
+        let _ = fs::remove_dir_all(data_dir);
     }
 }

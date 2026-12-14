@@ -8,16 +8,25 @@
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Save from '@lucide/svelte/icons/save';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+  import Pan123DriveAuthCard from '../lib/Pan123DriveAuthCard.svelte';
   import {
+    clearPan123AuthCache,
     getConfig,
+    getPan123AuthStatus,
+    reauthorizePan123Auth,
+    testPan123Auth,
     updateConfigSection,
     type ConfigResponse,
     type ConfigSectionUpdateMap,
     type EditableConfigSection,
+    type Pan123AuthStatus,
   } from '../lib/api';
   import {
     createSecretFieldState,
+    driveAuthBanner,
+    driveAuthNeedsAttention,
     parseConfigApiError,
+    parseDriveAuthApiError,
     pendingRestartLabel,
     saveSectionToast,
     sectionReloadBadge,
@@ -100,10 +109,17 @@
   let sectionError = $state<Partial<Record<EditableConfigSection, string>>>({});
   let fieldErrors = $state<Partial<Record<EditableConfigSection, Record<string, string>>>>({});
 
+  let driveAuth = $state<Pan123AuthStatus | null>(null);
+  let driveAuthLoading = $state(false);
+  let driveAuthError = $state('');
+  let driveAuthBusyAction = $state<'test' | 'reauthorize' | 'clear' | null>(null);
+
   const pendingRestartSections = $derived(config?.pending_restart_sections ?? []);
   const pendingRestartSummary = $derived(
     pendingRestartSections.map(pendingRestartLabel).join('、'),
   );
+  const authAttentionBanner = $derived(driveAuthBanner(driveAuth));
+  const authAttention = $derived(driveAuthNeedsAttention(driveAuth));
 
   function tabHasPendingRestart(tab: SettingsTabId): boolean {
     return pendingRestartSections.some((sec) => sectionTabId(sec) === tab);
@@ -213,19 +229,74 @@
     }
   }
 
+  async function loadDriveAuthStatus() {
+    driveAuthLoading = true;
+    driveAuthError = '';
+    try {
+      driveAuth = await getPan123AuthStatus();
+    } catch (err) {
+      const parsed = parseDriveAuthApiError(err);
+      driveAuthError = parsed.message;
+    } finally {
+      driveAuthLoading = false;
+    }
+  }
+
   async function loadConfig() {
     loading = true;
     loadError = '';
+    const [configResult] = await Promise.all([
+      (async () => {
+        try {
+          const data = await getConfig();
+          config = data;
+          syncAllDrafts(data);
+        } catch (err) {
+          const parsed = parseConfigApiError(err);
+          loadError = parsed.summary;
+          toasts.error(`加载配置失败: ${parsed.summary}`);
+        }
+      })(),
+      loadDriveAuthStatus(),
+    ]);
+    void configResult;
+    loading = false;
+  }
+
+  async function runDriveAuthAction(action: 'test' | 'reauthorize' | 'clear') {
+    if (driveAuthBusyAction || driveAuthLoading) return;
+    driveAuthBusyAction = action;
+    driveAuthError = '';
     try {
-      const data = await getConfig();
-      config = data;
-      syncAllDrafts(data);
+      let next: Pan123AuthStatus;
+      if (action === 'test') {
+        next = await testPan123Auth();
+        driveAuth = next;
+        toasts.success(next.last_check?.message || '123 云盘连接测试通过');
+      } else if (action === 'reauthorize') {
+        next = await reauthorizePan123Auth();
+        driveAuth = next;
+        toasts.success(next.last_check?.message || '123 云盘重新授权成功');
+      } else {
+        next = await clearPan123AuthCache();
+        driveAuth = next;
+        toasts.success('已清除 123 云盘令牌与目录缓存（已保留 Drive Credential）');
+      }
     } catch (err) {
-      const parsed = parseConfigApiError(err);
-      loadError = parsed.summary;
-      toasts.error(`加载配置失败: ${parsed.summary}`);
+      const parsed = parseDriveAuthApiError(err);
+      if (parsed.driveAuth) {
+        driveAuth = parsed.driveAuth;
+      }
+      driveAuthError = parsed.message;
+      const label =
+        action === 'test'
+          ? '测试连接失败'
+          : action === 'reauthorize'
+            ? '重新授权失败'
+            : '清除缓存失败';
+      toasts.error(`123 云盘${label}: ${parsed.message}`);
     } finally {
-      loading = false;
+      driveAuthBusyAction = null;
     }
   }
 
@@ -269,6 +340,9 @@
         toasts.warning(toast.message);
       } else {
         toasts.success(toast.message);
+      }
+      if (section === 'pan123') {
+        await loadDriveAuthStatus();
       }
     } catch (err) {
       const parsed = parseConfigApiError(err);
@@ -413,6 +487,30 @@
     </div>
   </header>
 
+  {#if authAttentionBanner}
+    <div
+      class={authAttentionBanner.tone === 'danger' ? 'banner banner-error' : 'banner banner-warn'}
+      role="status"
+    >
+      <AlertTriangle size={18} />
+      <div class="banner-content banner-row">
+        <div>
+          <strong>{authAttentionBanner.title}</strong>
+          <span>{authAttentionBanner.detail}</span>
+        </div>
+        {#if activeTab !== 'drives'}
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            onclick={() => (activeTab = 'drives')}
+          >
+            前往 123 云盘授权
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
   {#if pendingRestartSections.length > 0}
     <div class="banner banner-warn" role="status">
       <AlertTriangle size={18} />
@@ -473,6 +571,9 @@
       >
         <HardDrive size={15} />
         <span>网盘与社区认证</span>
+        {#if authAttention}
+          <span class="tab-dot" title="123 云盘未配置或尚未完成授权"></span>
+        {/if}
       </button>
       <button
         type="button"
@@ -588,6 +689,14 @@
             </button>
           </div>
         </form>
+
+        <Pan123DriveAuthCard
+          {driveAuth}
+          loading={driveAuthLoading}
+          error={driveAuthError}
+          busyAction={driveAuthBusyAction}
+          onAction={(action) => void runDriveAuthAction(action)}
+        />
 
         <form class="panel settings-card" novalidate onsubmit={submitPan1}>
           <div class="panel-header">
@@ -1278,6 +1387,21 @@
   }
 
   .banner-content {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .banner-row {
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .banner-row > div {
     display: flex;
     flex-direction: column;
     gap: 2px;

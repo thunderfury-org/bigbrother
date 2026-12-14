@@ -4,13 +4,14 @@ use tracing::{error, info};
 
 use crate::{
     application::{
-        import::MediaImporterHandle, media_source_observation::ProcessObservationService,
-        ports::CommunityCatalogHandle, recorded_import::RecordedImportService,
+        drive_auth::DriveAuthorizationService, import::MediaImporterHandle,
+        media_source_observation::ProcessObservationService, ports::CommunityCatalogHandle,
+        recorded_import::RecordedImportService,
     },
     error::{AppError, AppResult},
     infrastructure::{cache::Cache, event::publisher::EventBusPublisher, event_bus::EventBus},
     interface::{
-        config_coordinator::ConfigCoordinator,
+        config_coordinator::{ConfigCoordinator, ConfigReloadHandler, EditableSection},
         http,
         http::console::{self, ConsoleContext},
         http::media::{self, MediaServerContext},
@@ -49,6 +50,22 @@ pub(super) async fn run_with_shutdown_and_endpoints(
         shutdown_trigger,
     )
     .await
+}
+
+struct DriveAuthReloadHandler(DriveAuthorizationService);
+
+#[async_trait::async_trait]
+impl ConfigReloadHandler for DriveAuthReloadHandler {
+    async fn on_section_updated(
+        &self,
+        section: EditableSection,
+        _previous: &super::config::AppConfig,
+        _current: &super::config::AppConfig,
+    ) {
+        if section == EditableSection::Pan123 {
+            self.0.invalidate_status_feedback();
+        }
+    }
 }
 
 async fn run_with_shutdown_ctx(
@@ -167,9 +184,11 @@ async fn run_with_shutdown_ctx(
     let emby_proxy_addr = emby_proxy_config.map(|config| config.addr);
 
     // Console
+    let drive_auth = ctx.drive_auth_service();
     let config_coordinator =
         ConfigCoordinator::new(config.config_file_path(), config.app_config().clone())
             .with_reload_handler(Arc::new(business_runtime.clone()))
+            .with_reload_handler(Arc::new(DriveAuthReloadHandler(drive_auth.clone())))
             .with_reload_handler(Arc::new(telegram_runtime));
     let (console_addr, console_router) = if config.get_console_config().is_enabled() {
         let repo = ctx.import_record_repository().await?;
@@ -213,6 +232,7 @@ async fn run_with_shutdown_ctx(
                 Arc::new(ctx.share_resolver()),
                 library_sync_controller,
                 config_coordinator,
+                drive_auth,
             ))),
         )
     } else {

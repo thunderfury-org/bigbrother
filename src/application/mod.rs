@@ -1,5 +1,6 @@
 pub mod community;
 pub mod delete_media;
+pub mod drive_auth;
 pub mod emby_proxy;
 pub mod file_index;
 pub mod file_index_import;

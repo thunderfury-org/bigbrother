@@ -602,3 +602,55 @@ export async function updateConfigSection<K extends EditableConfigSection>(
   return (await res.json()) as ConfigResponse;
 }
 
+// ── Drive Auth (Pan123) ──
+
+export type DriveAuthorizationState =
+  | 'unconfigured'
+  | 'unauthorized'
+  | 'authorized'
+  | 'expired';
+
+export type DriveAuthActionKind = 'test' | 'reauthorize';
+
+export interface DriveAuthLastCheck {
+  action: DriveAuthActionKind;
+  ok: boolean;
+  checked_at: string;
+  message: string;
+  error: string | null;
+  root_entry_count: number | null;
+}
+
+export interface Pan123AuthStatus {
+  credentials_configured: boolean;
+  status: DriveAuthorizationState;
+  expires_at: string | null;
+  has_refresh_token: boolean;
+  last_check: DriveAuthLastCheck | null;
+}
+
+async function postJsonEmpty<T>(url: string): Promise<T> {
+  const res = await fetch(url, { method: 'POST' });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as T;
+}
+
+export async function getPan123AuthStatus(): Promise<Pan123AuthStatus> {
+  return fetchJson<Pan123AuthStatus>('/api/drive/pan123/auth');
+}
+
+export async function testPan123Auth(): Promise<Pan123AuthStatus> {
+  return postJsonEmpty<Pan123AuthStatus>('/api/drive/pan123/auth/test');
+}
+
+export async function reauthorizePan123Auth(): Promise<Pan123AuthStatus> {
+  return postJsonEmpty<Pan123AuthStatus>('/api/drive/pan123/auth/reauthorize');
+}
+
+export async function clearPan123AuthCache(): Promise<Pan123AuthStatus> {
+  return postJsonEmpty<Pan123AuthStatus>('/api/drive/pan123/auth/cache/clear');
+}
+

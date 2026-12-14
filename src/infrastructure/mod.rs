@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod client;
 pub mod community;
+pub mod drive_auth;
 pub mod entity;
 mod error_conversions;
 pub mod event;

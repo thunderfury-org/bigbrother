@@ -14,11 +14,11 @@ Review-time judgement calls for changes in this repository. Deterministic rules 
 
 ## Boundaries and Module Consistency
 
-- Keep third-party API field names, endpoints, and protocol quirks inside `infrastructure/client`; translate them into domain/application concepts in adapters.
-- Map adapter errors into existing `AppError` variants at the boundary; keep HTTP and Telegram transport rendering in `interface`.
+- Keep third-party API field names, endpoints, and protocol quirks inside `infrastructure/client`; translate them into domain/application concepts in adapters under `infrastructure/`.
+- Map adapter errors into existing `AppError` variants at the boundary; keep HTTP and Telegram transport rendering in `interface` and delegate shared HTTP status mapping to `console::app_error_status` (extending only for upstream `502` where the route calls an external drive/media service directly).
 - Match adjacent modules rather than introducing speculative cross-cutting abstractions or extra shared layers.
 
 ## Test Hygiene
 
-- `tools/check_arch.sh` enforces the 300-line cap on inline `#[cfg(test)] mod tests { ... }` modules for new and non-grandfathered files; when substantially modifying a grandfathered file in `LEGACY_INLINE_TEST_ALLOWLIST`, extract its tests into a sibling `#[cfg(test)] #[path = "*_tests.rs"] mod tests;` file and remove it from the allowlist.
+- `tools/check_arch.sh` enforces the 300-line cap on inline `#[cfg(test)] mod tests { ... }` modules, blocks adding >15 inline test lines to `LEGACY_INLINE_TEST_ALLOWLIST` files without extracting them into sibling `#[cfg(test)] #[path = "*_tests.rs"] mod tests;` files, and forbids non-test `interface` code from depending directly on `infrastructure::client::RequestError`.
 - Keep timing and rate-limit tests deterministic: warm HTTP connections first and assert lower bounds on multi-call client elapsed durations (or paused Tokio time) rather than server-arrival timestamps across cold sockets.
