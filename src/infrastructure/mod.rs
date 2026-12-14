@@ -8,6 +8,7 @@ pub mod event;
 pub mod event_bus;
 pub mod fs;
 pub mod import;
+pub mod integration_check;
 pub mod library_update;
 pub mod repo;
 pub mod share;

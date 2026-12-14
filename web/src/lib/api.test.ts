@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { ApiError, clearPan123AuthCache, deleteMediaDirs, getConfig, getImport, getLibrarySync, getPan123AuthStatus, importCommunityThreads, importShareUrl, listImports, listMediaDirs, reauthorizePan123Auth, searchCommunityThreads, searchFiles, searchMediaDirs, startLibrarySync, testPan123Auth, updateConfigSection } from './api';
+import { ApiError, clearPan123AuthCache, deleteMediaDirs, getConfig, getImport, getLibrarySync, getPan123AuthStatus, importCommunityThreads, importShareUrl, listImports, listMediaDirs, reauthorizePan123Auth, searchCommunityThreads, searchFiles, searchMediaDirs, startLibrarySync, testIntegrationConnection, testPan123Auth, updateConfigSection } from './api';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -449,5 +449,45 @@ describe('pan123 drive auth API', () => {
       status: 401,
       body,
     });
+  });
+});
+
+describe('integration connectivity API', () => {
+  test('testIntegrationConnection posts to /api/integrations/{target}/test for all 5 targets', async () => {
+    for (const target of ['pan1', 'tmdb', 'openai', 'emby', 'telegram'] as const) {
+      const payload = {
+        target,
+        ok: true,
+        checked_at: '2026-12-14T08:00:00Z',
+        message: `${target} ok`,
+        details: null,
+        error: null,
+      };
+      const fetchMock = stubFetchOnce(payload);
+
+      await expect(testIntegrationConnection(target)).resolves.toEqual(payload);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe(`/api/integrations/${target}/test`);
+      expect(init).toMatchObject({ method: 'POST' });
+    }
+  });
+
+  test('testIntegrationConnection surfaces 400, 401, and 502 error payloads via ApiError', async () => {
+    for (const status of [400, 401, 502]) {
+      const body = JSON.stringify({
+        target: 'openai',
+        ok: false,
+        checked_at: '2026-12-14T08:00:00Z',
+        message: status === 400 ? '配置未完成' : status === 401 ? '鉴权失败' : '连接测试失败',
+        details: null,
+        error: `error status ${status}`,
+      });
+      stubFetchPlainOnce(body, { status });
+
+      await expect(testIntegrationConnection('openai')).rejects.toMatchObject({
+        status,
+        body,
+      });
+    }
   });
 });

@@ -1,6 +1,7 @@
 pub mod community;
 pub mod drive_auth;
 pub mod import;
+pub mod integration_check;
 pub mod library_update;
 pub mod notify;
 pub mod share;
@@ -16,6 +17,10 @@ pub use drive_auth::{
 pub use import::{
     LibraryGateway, LibraryGatewayHandle, MetadataCatalog, MetadataCatalogHandle, TitleExtractor,
     TitleExtractorHandle,
+};
+pub use integration_check::{
+    IntegrationProbe, IntegrationProbeDetails, IntegrationProbeHandle, IntegrationProbeSuccess,
+    IntegrationTarget,
 };
 pub use library_update::{
     LibraryMediaUpdate, LibraryMediaUpdateKind, LibraryUpdateNotifier, LibraryUpdateNotifierHandle,

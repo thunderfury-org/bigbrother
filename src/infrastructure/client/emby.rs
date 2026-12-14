@@ -1,9 +1,12 @@
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use super::{RequestError, RequestResult};
+use super::{
+    RequestError, RequestResult, map_probe_reqwest_error, map_probe_status_error,
+    sanitize_error_message,
+};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct MediaUpdate {
@@ -17,6 +20,17 @@ pub struct MediaUpdate {
 struct MediaUpdatedRequest<'a> {
     #[serde(rename = "Updates")]
     updates: &'a [MediaUpdate],
+}
+
+#[derive(Debug, Default, Clone, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SystemInfo {
+    #[serde(rename = "ServerName")]
+    pub server_name: Option<String>,
+    #[serde(rename = "Version")]
+    pub version: Option<String>,
+    #[serde(rename = "Id")]
+    pub id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -37,10 +51,66 @@ impl Client {
             .build()
             .expect("failed to create emby http client");
         Self {
-            base_url: base_url.trim_end_matches('/').to_owned(),
+            base_url: base_url.trim().trim_end_matches('/').to_owned(),
             api_key: api_key.to_owned(),
             http,
         }
+    }
+
+    pub async fn get_system_info(&self) -> RequestResult<SystemInfo> {
+        let base_url = self.base_url.trim();
+        let api_key = self.api_key.trim();
+        if base_url.is_empty() || api_key.is_empty() {
+            return Err(RequestError::BadRequest(
+                "emby server_url or api_key is not configured".to_owned(),
+            ));
+        }
+
+        let url = format!("{base_url}/emby/System/Info");
+        let secrets = [api_key];
+        let response = self
+            .http
+            .get(&url)
+            .header("X-Emby-Token", api_key)
+            .header("accept", "application/json")
+            .send()
+            .await
+            .map_err(|err| map_probe_reqwest_error(err, &secrets))?;
+
+        let status = response.status();
+        let final_url = response.url().to_string();
+        let payload = response
+            .text()
+            .await
+            .map_err(|err| map_probe_reqwest_error(err, &secrets))?;
+
+        if status.is_success() {
+            let info = serde_json::from_str::<SystemInfo>(&payload).map_err(|err| {
+                RequestError::Other(sanitize_error_message(
+                    &format!("decode emby system info failed: {err}"),
+                    &secrets,
+                ))
+            })?;
+            let has_identity = [
+                info.server_name.as_deref(),
+                info.version.as_deref(),
+                info.id.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.trim().is_empty());
+            if !has_identity {
+                return Err(RequestError::Other(
+                    "unexpected emby system info response: missing ServerName/Version/Id"
+                        .to_owned(),
+                ));
+            }
+            return Ok(info);
+        }
+
+        Err(map_probe_status_error(
+            status, &final_url, &payload, &secrets,
+        ))
     }
 
     pub async fn report_media_updated(&self, updates: &[MediaUpdate]) -> RequestResult<()> {

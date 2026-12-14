@@ -140,6 +140,14 @@ impl BusinessRuntime {
         self.tmdb.clone()
     }
 
+    pub(crate) fn tmdb_snapshot(&self) -> client::tmdb::Client {
+        self.tmdb.snapshot()
+    }
+
+    pub(crate) fn pan1_snapshot(&self) -> client::pan1::Client {
+        self.pan1.snapshot()
+    }
+
     fn openai_snapshot(&self) -> Option<client::openai::Client> {
         self.openai
             .read()

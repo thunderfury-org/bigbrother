@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import type { ConfigResponse, Pan123AuthStatus } from '../lib/api';
+import type { ConfigResponse, IntegrationCheckResult, Pan123AuthStatus } from '../lib/api';
 import SettingsPage from './SettingsPage.svelte';
 
 function makeConfigResponse(): ConfigResponse {
@@ -168,9 +168,16 @@ describe('SettingsPage pan123 drive auth UI', () => {
     );
     expect(authFetchCount).toBe(1);
 
-    const testBtn = screen.getByRole('button', { name: '测试连接' }) as HTMLButtonElement;
-    const reauthBtn = screen.getByRole('button', { name: '重新授权' }) as HTMLButtonElement;
-    const clearBtn = screen.getByRole('button', { name: '清除令牌缓存' }) as HTMLButtonElement;
+    const driveAuthCard = screen.getByRole('article', { name: '123 云盘授权状态' });
+    const testBtn = within(driveAuthCard).getByRole('button', {
+      name: '测试连接',
+    }) as HTMLButtonElement;
+    const reauthBtn = within(driveAuthCard).getByRole('button', {
+      name: '重新授权',
+    }) as HTMLButtonElement;
+    const clearBtn = within(driveAuthCard).getByRole('button', {
+      name: '清除令牌缓存',
+    }) as HTMLButtonElement;
 
     await fireEvent.click(testBtn);
     await waitFor(() => {
@@ -211,5 +218,161 @@ describe('SettingsPage pan123 drive auth UI', () => {
     await waitFor(() => {
       expect(authFetchCount).toBe(2);
     });
+  });
+});
+
+describe('SettingsPage integration connectivity UI', () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  test('tests all 5 integrations with pending lock, result chips, failure feedback, and save reset', async () => {
+    let resolvePan1Test: ((value: Response) => void) | undefined;
+    let pan1CallCount = 0;
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url === '/api/config' && method === 'GET') {
+        return jsonResponse(makeConfigResponse());
+      }
+      if (url === '/api/config/pan1' && method === 'PUT') {
+        return jsonResponse(makeConfigResponse());
+      }
+      if (url === '/api/drive/pan123/auth' && method === 'GET') {
+        return jsonResponse({
+          credentials_configured: false,
+          status: 'unconfigured',
+          expires_at: null,
+          has_refresh_token: false,
+          last_check: null,
+        } satisfies Pan123AuthStatus);
+      }
+      if (url === '/api/integrations/pan1/test' && method === 'POST') {
+        pan1CallCount += 1;
+        return await new Promise<Response>((resolve) => {
+          resolvePan1Test = resolve;
+        });
+      }
+      if (url === '/api/integrations/tmdb/test' && method === 'POST') {
+        const res: IntegrationCheckResult = {
+          target: 'tmdb',
+          ok: false,
+          checked_at: '2026-12-14T08:00:00Z',
+          message: '配置未完成',
+          details: null,
+          error: 'invalid parameter: 未配置 TMDB API Key',
+        };
+        return jsonResponse(res, 400);
+      }
+      if (url === '/api/integrations/openai/test' && method === 'POST') {
+        const res: IntegrationCheckResult = {
+          target: 'openai',
+          ok: true,
+          checked_at: '2026-12-14T08:00:00Z',
+          message: 'OpenAI 连接正常，模型「gpt-4o-mini」可用',
+          details: {
+            kind: 'openai',
+            model: 'gpt-4o-mini',
+            listed_models_count: 5,
+            model_listed: true,
+          },
+          error: null,
+        };
+        return jsonResponse(res);
+      }
+      if (url === '/api/integrations/telegram/test' && method === 'POST') {
+        const res: IntegrationCheckResult = {
+          target: 'telegram',
+          ok: true,
+          checked_at: '2026-12-14T08:00:00Z',
+          message: 'Telegram 机器人连接正常（@demo_bot）',
+          details: {
+            kind: 'telegram',
+            bot_id: 99,
+            username: 'demo_bot',
+            first_name: 'Demo',
+          },
+          error: null,
+        };
+        return jsonResponse(res);
+      }
+      if (url === '/api/integrations/emby/test' && method === 'POST') {
+        const res: IntegrationCheckResult = {
+          target: 'emby',
+          ok: false,
+          checked_at: '2026-12-14T08:00:00Z',
+          message: '鉴权失败',
+          details: null,
+          error: 'unauthorized: Emby 认证失败或凭据无效 (401/403)',
+        };
+        return jsonResponse(res, 401);
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    }) as typeof fetch;
+
+    render(SettingsPage);
+    await screen.findByText('123 分享社区（Community Source）');
+
+    // 1. Pan1 card test with loading state preventing duplicate clicks, then save clears stale result
+    const pan1Form = screen.getByRole('form', { name: '123 分享社区' });
+    const pan1TestBtn = within(pan1Form).getByRole('button', {
+      name: '测试连接',
+    }) as HTMLButtonElement;
+    await fireEvent.click(pan1TestBtn);
+    await waitFor(() => {
+      expect(pan1TestBtn.disabled).toBe(true);
+    });
+    await fireEvent.click(pan1TestBtn);
+    expect(pan1CallCount).toBe(1);
+    await within(pan1Form).findByText('正在测试当前已保存配置的连通性...');
+
+    resolvePan1Test!(
+      jsonResponse({
+        target: 'pan1',
+        ok: true,
+        checked_at: '2026-12-14T08:00:00Z',
+        message: '123 分享社区连接正常，Cookie 已登录（uid=25729）',
+        details: { kind: 'pan1', uid: 25729 },
+        error: null,
+      } satisfies IntegrationCheckResult),
+    );
+    await within(pan1Form).findByText('UID: 25729');
+    expect(pan1TestBtn.disabled).toBe(false);
+
+    await fireEvent.click(within(pan1Form).getByRole('button', { name: '保存社区配置' }));
+    await waitFor(() => {
+      expect(within(pan1Form).queryByText('UID: 25729')).toBeNull();
+    });
+
+    // 2. Switch to metadata tab and test TMDB, OpenAI, Telegram, and Emby cards
+    await fireEvent.click(screen.getByRole('tab', { name: '元数据与通知' }));
+
+    const tmdbForm = screen.getByRole('form', { name: 'TMDB 元数据' });
+    await fireEvent.click(within(tmdbForm).getByRole('button', { name: '测试连接' }));
+    await within(tmdbForm).findByText('配置未完成');
+    await within(tmdbForm).findByText('invalid parameter: 未配置 TMDB API Key');
+
+    const openaiForm = screen.getByRole('form', { name: 'OpenAI 标题解析' });
+    await fireEvent.click(within(openaiForm).getByRole('button', { name: '测试连接' }));
+    await within(openaiForm).findByText('模型: gpt-4o-mini');
+    await within(openaiForm).findByText('模型在列');
+
+    const telegramForm = screen.getByRole('form', { name: 'Telegram 机器人' });
+    await fireEvent.click(within(telegramForm).getByRole('button', { name: '测试连接' }));
+    await within(telegramForm).findByText('@demo_bot');
+    await within(telegramForm).findByText('Bot ID: 99');
+
+    const embyForm = screen.getByRole('form', { name: 'Emby 增量通知' });
+    await fireEvent.click(within(embyForm).getByRole('button', { name: '测试连接' }));
+    await within(embyForm).findByText('鉴权失败');
+    await within(embyForm).findByText('unauthorized: Emby 认证失败或凭据无效 (401/403)');
   });
 });

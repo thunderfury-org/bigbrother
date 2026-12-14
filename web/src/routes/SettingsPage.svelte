@@ -1,5 +1,6 @@
 <script lang="ts">
   import AlertTriangle from '@lucide/svelte/icons/triangle-alert';
+  import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
   import HardDrive from '@lucide/svelte/icons/hard-drive';
   import FolderCog from '@lucide/svelte/icons/folder-cog';
   import Sparkles from '@lucide/svelte/icons/sparkles';
@@ -8,25 +9,32 @@
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Save from '@lucide/svelte/icons/save';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+  import IntegrationCheckFeedback from '../lib/IntegrationCheckFeedback.svelte';
   import Pan123DriveAuthCard from '../lib/Pan123DriveAuthCard.svelte';
   import {
     clearPan123AuthCache,
     getConfig,
     getPan123AuthStatus,
     reauthorizePan123Auth,
+    testIntegrationConnection,
     testPan123Auth,
     updateConfigSection,
     type ConfigResponse,
     type ConfigSectionUpdateMap,
     type EditableConfigSection,
+    type IntegrationCheckResult,
+    type IntegrationTestTarget,
     type Pan123AuthStatus,
   } from '../lib/api';
   import {
     createSecretFieldState,
     driveAuthBanner,
     driveAuthNeedsAttention,
+    integrationDisplayName,
+    isIntegrationTestableSection,
     parseConfigApiError,
     parseDriveAuthApiError,
+    parseIntegrationCheckError,
     pendingRestartLabel,
     saveSectionToast,
     sectionReloadBadge,
@@ -113,6 +121,9 @@
   let driveAuthLoading = $state(false);
   let driveAuthError = $state('');
   let driveAuthBusyAction = $state<'test' | 'reauthorize' | 'clear' | null>(null);
+
+  let testingIntegration = $state<Partial<Record<IntegrationTestTarget, boolean>>>({});
+  let integrationResults = $state<Partial<Record<IntegrationTestTarget, IntegrationCheckResult>>>({});
 
   const pendingRestartSections = $derived(config?.pending_restart_sections ?? []);
   const pendingRestartSummary = $derived(
@@ -343,6 +354,10 @@
       }
       if (section === 'pan123') {
         await loadDriveAuthStatus();
+      } else if (isIntegrationTestableSection(section)) {
+        const nextResults = { ...integrationResults };
+        delete nextResults[section];
+        integrationResults = nextResults;
       }
     } catch (err) {
       const parsed = parseConfigApiError(err);
@@ -351,6 +366,31 @@
       toasts.error(`保存「${label}」失败: ${parsed.summary}`);
     } finally {
       saving = { ...saving, [section]: false };
+    }
+  }
+
+  async function runIntegrationTest(target: IntegrationTestTarget) {
+    if (testingIntegration[target] || saving[target]) return;
+    testingIntegration = { ...testingIntegration, [target]: true };
+    const label = integrationDisplayName(target);
+    try {
+      const result = await testIntegrationConnection(target);
+      integrationResults = { ...integrationResults, [target]: result };
+      toasts.success(result.message || `${label} 连接测试通过`);
+    } catch (err) {
+      const parsed = parseIntegrationCheckError(err);
+      const fallbackResult: IntegrationCheckResult = parsed.result ?? {
+        target,
+        ok: false,
+        checked_at: new Date().toISOString(),
+        message: '连接测试失败',
+        details: null,
+        error: parsed.message,
+      };
+      integrationResults = { ...integrationResults, [target]: fallbackResult };
+      toasts.error(`${label} 测试失败: ${parsed.message}`);
+    } finally {
+      testingIntegration = { ...testingIntegration, [target]: false };
     }
   }
 
@@ -698,7 +738,7 @@
           onAction={(action) => void runDriveAuthAction(action)}
         />
 
-        <form class="panel settings-card" novalidate onsubmit={submitPan1}>
+        <form class="panel settings-card" aria-label="123 分享社区" novalidate onsubmit={submitPan1}>
           <div class="panel-header">
             <div>
               <h2 class="panel-title">123 分享社区（Community Source）</h2>
@@ -747,7 +787,22 @@
             </div>
           </div>
 
+          <IntegrationCheckFeedback
+            testing={Boolean(testingIntegration.pan1)}
+            result={integrationResults.pan1 ?? null}
+          />
+
           <div class="card-actions">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm test-conn-btn"
+              disabled={Boolean(testingIntegration.pan1 || saving.pan1)}
+              title="针对当前已保存配置执行只读连通性测试"
+              onclick={() => void runIntegrationTest('pan1')}
+            >
+              <CheckCircle2 size={14} />
+              <span>{testingIntegration.pan1 ? '测试中...' : '测试连接'}</span>
+            </button>
             <button
               type="button"
               class="btn btn-ghost btn-sm"
@@ -981,7 +1036,7 @@
       </div>
     {:else if activeTab === 'metadata'}
       <div class="settings-grid">
-        <form class="panel settings-card" novalidate onsubmit={submitTmdb}>
+        <form class="panel settings-card" aria-label="TMDB 元数据" novalidate onsubmit={submitTmdb}>
           <div class="panel-header">
             <div>
               <h2 class="panel-title">TMDB 元数据</h2>
@@ -1004,7 +1059,22 @@
             />
           </div>
 
+          <IntegrationCheckFeedback
+            testing={Boolean(testingIntegration.tmdb)}
+            result={integrationResults.tmdb ?? null}
+          />
+
           <div class="card-actions">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm test-conn-btn"
+              disabled={Boolean(testingIntegration.tmdb || saving.tmdb)}
+              title="针对当前已保存配置执行只读连通性测试"
+              onclick={() => void runIntegrationTest('tmdb')}
+            >
+              <CheckCircle2 size={14} />
+              <span>{testingIntegration.tmdb ? '测试中...' : '测试连接'}</span>
+            </button>
             <button
               type="button"
               class="btn btn-ghost btn-sm"
@@ -1021,7 +1091,7 @@
           </div>
         </form>
 
-        <form class="panel settings-card" novalidate onsubmit={submitOpenai}>
+        <form class="panel settings-card" aria-label="OpenAI 标题解析" novalidate onsubmit={submitOpenai}>
           <div class="panel-header">
             <div>
               <h2 class="panel-title">OpenAI 标题解析（可选）</h2>
@@ -1070,7 +1140,22 @@
             </div>
           </div>
 
+          <IntegrationCheckFeedback
+            testing={Boolean(testingIntegration.openai)}
+            result={integrationResults.openai ?? null}
+          />
+
           <div class="card-actions">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm test-conn-btn"
+              disabled={Boolean(testingIntegration.openai || saving.openai)}
+              title="针对当前已保存配置执行只读连通性测试"
+              onclick={() => void runIntegrationTest('openai')}
+            >
+              <CheckCircle2 size={14} />
+              <span>{testingIntegration.openai ? '测试中...' : '测试连接'}</span>
+            </button>
             <button
               type="button"
               class="btn btn-ghost btn-sm"
@@ -1087,7 +1172,7 @@
           </div>
         </form>
 
-        <form class="panel settings-card" novalidate onsubmit={submitTelegram}>
+        <form class="panel settings-card" aria-label="Telegram 机器人" novalidate onsubmit={submitTelegram}>
           <div class="panel-header">
             <div>
               <h2 class="panel-title">Telegram 机器人</h2>
@@ -1141,7 +1226,22 @@
             </div>
           </div>
 
+          <IntegrationCheckFeedback
+            testing={Boolean(testingIntegration.telegram)}
+            result={integrationResults.telegram ?? null}
+          />
+
           <div class="card-actions">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm test-conn-btn"
+              disabled={Boolean(testingIntegration.telegram || saving.telegram)}
+              title="针对当前已保存配置执行只读连通性测试"
+              onclick={() => void runIntegrationTest('telegram')}
+            >
+              <CheckCircle2 size={14} />
+              <span>{testingIntegration.telegram ? '测试中...' : '测试连接'}</span>
+            </button>
             <button
               type="button"
               class="btn btn-ghost btn-sm"
@@ -1158,7 +1258,7 @@
           </div>
         </form>
 
-        <form class="panel settings-card" novalidate onsubmit={submitEmby}>
+        <form class="panel settings-card" aria-label="Emby 增量通知" novalidate onsubmit={submitEmby}>
           <div class="panel-header">
             <div>
               <h2 class="panel-title">Emby 增量通知</h2>
@@ -1226,7 +1326,22 @@
             </div>
           </div>
 
+          <IntegrationCheckFeedback
+            testing={Boolean(testingIntegration.emby)}
+            result={integrationResults.emby ?? null}
+          />
+
           <div class="card-actions">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm test-conn-btn"
+              disabled={Boolean(testingIntegration.emby || saving.emby)}
+              title="针对当前已保存配置执行只读连通性测试"
+              onclick={() => void runIntegrationTest('emby')}
+            >
+              <CheckCircle2 size={14} />
+              <span>{testingIntegration.emby ? '测试中...' : '测试连接'}</span>
+            </button>
             <button
               type="button"
               class="btn btn-ghost btn-sm"
@@ -1536,9 +1651,14 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 8px;
     padding-top: 8px;
     border-top: 1px solid var(--color-bb-line);
+  }
+
+  .test-conn-btn {
+    margin-right: auto;
   }
 
   .readonly-card {
