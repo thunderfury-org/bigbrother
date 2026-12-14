@@ -1,5 +1,6 @@
 <script lang="ts">
   import AlertTriangle from '@lucide/svelte/icons/triangle-alert';
+  import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
   import HardDrive from '@lucide/svelte/icons/hard-drive';
   import FolderCog from '@lucide/svelte/icons/folder-cog';
   import Sparkles from '@lucide/svelte/icons/sparkles';
@@ -8,16 +9,28 @@
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Save from '@lucide/svelte/icons/save';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
   import {
+    clearPan123AuthCache,
     getConfig,
+    getPan123AuthStatus,
+    reauthorizePan123Auth,
+    testPan123Auth,
     updateConfigSection,
     type ConfigResponse,
     type ConfigSectionUpdateMap,
     type EditableConfigSection,
+    type Pan123AuthStatus,
   } from '../lib/api';
   import {
     createSecretFieldState,
+    driveAuthActionLabel,
+    driveAuthBanner,
+    driveAuthNeedsAttention,
+    driveAuthStatusMeta,
+    formatDriveTimestamp,
     parseConfigApiError,
+    parseDriveAuthApiError,
     pendingRestartLabel,
     saveSectionToast,
     sectionReloadBadge,
@@ -100,10 +113,17 @@
   let sectionError = $state<Partial<Record<EditableConfigSection, string>>>({});
   let fieldErrors = $state<Partial<Record<EditableConfigSection, Record<string, string>>>>({});
 
+  let driveAuth = $state<Pan123AuthStatus | null>(null);
+  let driveAuthLoading = $state(false);
+  let driveAuthError = $state('');
+  let driveAuthBusyAction = $state<'test' | 'reauthorize' | 'clear' | null>(null);
+
   const pendingRestartSections = $derived(config?.pending_restart_sections ?? []);
   const pendingRestartSummary = $derived(
     pendingRestartSections.map(pendingRestartLabel).join('、'),
   );
+  const authAttentionBanner = $derived(driveAuthBanner(driveAuth));
+  const authAttention = $derived(driveAuthNeedsAttention(driveAuth));
 
   function tabHasPendingRestart(tab: SettingsTabId): boolean {
     return pendingRestartSections.some((sec) => sectionTabId(sec) === tab);
@@ -213,19 +233,74 @@
     }
   }
 
+  async function loadDriveAuthStatus() {
+    driveAuthLoading = true;
+    driveAuthError = '';
+    try {
+      driveAuth = await getPan123AuthStatus();
+    } catch (err) {
+      const parsed = parseDriveAuthApiError(err);
+      driveAuthError = parsed.message;
+    } finally {
+      driveAuthLoading = false;
+    }
+  }
+
   async function loadConfig() {
     loading = true;
     loadError = '';
+    const [configResult] = await Promise.all([
+      (async () => {
+        try {
+          const data = await getConfig();
+          config = data;
+          syncAllDrafts(data);
+        } catch (err) {
+          const parsed = parseConfigApiError(err);
+          loadError = parsed.summary;
+          toasts.error(`加载配置失败: ${parsed.summary}`);
+        }
+      })(),
+      loadDriveAuthStatus(),
+    ]);
+    void configResult;
+    loading = false;
+  }
+
+  async function runDriveAuthAction(action: 'test' | 'reauthorize' | 'clear') {
+    if (driveAuthBusyAction || driveAuthLoading) return;
+    driveAuthBusyAction = action;
+    driveAuthError = '';
     try {
-      const data = await getConfig();
-      config = data;
-      syncAllDrafts(data);
+      let next: Pan123AuthStatus;
+      if (action === 'test') {
+        next = await testPan123Auth();
+        driveAuth = next;
+        toasts.success(next.last_check?.message || '123 云盘连接测试通过');
+      } else if (action === 'reauthorize') {
+        next = await reauthorizePan123Auth();
+        driveAuth = next;
+        toasts.success(next.last_check?.message || '123 云盘重新授权成功');
+      } else {
+        next = await clearPan123AuthCache();
+        driveAuth = next;
+        toasts.success('已清除 123 云盘令牌与目录缓存（已保留 Drive Credential）');
+      }
     } catch (err) {
-      const parsed = parseConfigApiError(err);
-      loadError = parsed.summary;
-      toasts.error(`加载配置失败: ${parsed.summary}`);
+      const parsed = parseDriveAuthApiError(err);
+      if (parsed.driveAuth) {
+        driveAuth = parsed.driveAuth;
+      }
+      driveAuthError = parsed.message;
+      const label =
+        action === 'test'
+          ? '测试连接失败'
+          : action === 'reauthorize'
+            ? '重新授权失败'
+            : '清除缓存失败';
+      toasts.error(`123 云盘${label}: ${parsed.message}`);
     } finally {
-      loading = false;
+      driveAuthBusyAction = null;
     }
   }
 
@@ -269,6 +344,9 @@
         toasts.warning(toast.message);
       } else {
         toasts.success(toast.message);
+      }
+      if (section === 'pan123') {
+        await loadDriveAuthStatus();
       }
     } catch (err) {
       const parsed = parseConfigApiError(err);
@@ -413,6 +491,30 @@
     </div>
   </header>
 
+  {#if authAttentionBanner}
+    <div
+      class={authAttentionBanner.tone === 'danger' ? 'banner banner-error' : 'banner banner-warn'}
+      role="status"
+    >
+      <AlertTriangle size={18} />
+      <div class="banner-content banner-row">
+        <div>
+          <strong>{authAttentionBanner.title}</strong>
+          <span>{authAttentionBanner.detail}</span>
+        </div>
+        {#if activeTab !== 'drives'}
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            onclick={() => (activeTab = 'drives')}
+          >
+            前往 123 云盘授权
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
   {#if pendingRestartSections.length > 0}
     <div class="banner banner-warn" role="status">
       <AlertTriangle size={18} />
@@ -473,6 +575,9 @@
       >
         <HardDrive size={15} />
         <span>网盘与社区认证</span>
+        {#if authAttention}
+          <span class="tab-dot" title="123 云盘未配置或尚未完成授权"></span>
+        {/if}
       </button>
       <button
         type="button"
@@ -588,6 +693,110 @@
             </button>
           </div>
         </form>
+
+        <article class="panel settings-card" aria-label="123 云盘授权状态">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">123 云盘授权状态（Drive Authorization）</h2>
+              <p class="card-desc">展示当前 Library Drive 授权与缓存状态，并支持手动测试连接、强制重新授权与清除令牌缓存（不返回明文令牌）。</p>
+            </div>
+            {#if driveAuth}
+              {@const meta = driveAuthStatusMeta(driveAuth.status)}
+              <span
+                class="section-pill"
+                class:is-live={meta.tone === 'ok'}
+                class:is-warn={meta.tone === 'warn'}
+                class:is-danger={meta.tone === 'danger'}
+                class:is-readonly={meta.tone === 'muted'}
+              >
+                {meta.label}
+              </span>
+            {/if}
+          </div>
+
+          {#if driveAuthError && !driveAuth?.last_check?.error}
+            <div class="banner banner-error" role="alert">{driveAuthError}</div>
+          {/if}
+
+          {#if driveAuthLoading && !driveAuth}
+            <div class="skeleton-stack">
+              <Skeleton width="100%" height="2.25rem" />
+              <Skeleton width="100%" height="2.25rem" />
+            </div>
+          {:else if driveAuth}
+            <dl class="readonly-grid">
+              <div class="readonly-item">
+                <dt>Drive Credential</dt>
+                <dd>{driveAuth.credentials_configured ? '已配置' : '未配置'}</dd>
+              </div>
+              <div class="readonly-item">
+                <dt>授权状态</dt>
+                <dd>{driveAuthStatusMeta(driveAuth.status).label}</dd>
+              </div>
+              <div class="readonly-item">
+                <dt>令牌过期时间</dt>
+                <dd class="mono">{formatDriveTimestamp(driveAuth.expires_at)}</dd>
+              </div>
+              <div class="readonly-item">
+                <dt>Refresh Token</dt>
+                <dd>{driveAuth.has_refresh_token ? '已持有' : '未持有'}</dd>
+              </div>
+            </dl>
+
+            {#if driveAuth.last_check}
+              <div
+                class="auth-check-box"
+                class:is-ok={driveAuth.last_check.ok}
+                class:is-fail={!driveAuth.last_check.ok}
+              >
+                <div class="auth-check-header">
+                  <strong>
+                    最近{driveAuthActionLabel(driveAuth.last_check.action)}：{driveAuth.last_check.ok ? '成功' : '失败'}
+                  </strong>
+                  <span class="mono">{formatDriveTimestamp(driveAuth.last_check.checked_at)}</span>
+                </div>
+                <p class="auth-check-msg">{driveAuth.last_check.message}</p>
+                {#if driveAuth.last_check.error}
+                  <p class="auth-check-err">{driveAuth.last_check.error}</p>
+                {/if}
+              </div>
+            {:else}
+              <div class="readonly-note">
+                尚未执行过连接测试或重新授权。保存凭据后点击下方「测试连接」或「重新授权」即可验证访问状态。
+              </div>
+            {/if}
+          {/if}
+
+          <div class="card-actions auth-actions">
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              disabled={driveAuthBusyAction !== null || driveAuthLoading}
+              onclick={() => void runDriveAuthAction('test')}
+            >
+              <CheckCircle2 size={14} />
+              <span>{driveAuthBusyAction === 'test' ? '测试中...' : '测试连接'}</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              disabled={driveAuthBusyAction !== null || driveAuthLoading}
+              onclick={() => void runDriveAuthAction('reauthorize')}
+            >
+              <RefreshCw size={14} />
+              <span>{driveAuthBusyAction === 'reauthorize' ? '授权中...' : '重新授权'}</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-danger-ghost btn-sm"
+              disabled={driveAuthBusyAction !== null || driveAuthLoading}
+              onclick={() => void runDriveAuthAction('clear')}
+            >
+              <Trash2 size={14} />
+              <span>{driveAuthBusyAction === 'clear' ? '清除中...' : '清除令牌缓存'}</span>
+            </button>
+          </div>
+        </article>
 
         <form class="panel settings-card" novalidate onsubmit={submitPan1}>
           <div class="panel-header">
@@ -1283,6 +1492,21 @@
     gap: 2px;
   }
 
+  .banner-row {
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .banner-row > div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
   .banner-content span {
     font-size: 12px;
     opacity: 0.9;
@@ -1346,6 +1570,12 @@
     color: #fbbf24;
     background: rgba(245, 158, 11, 0.12);
     border-color: rgba(245, 158, 11, 0.28);
+  }
+
+  .section-pill.is-danger {
+    color: #fb7185;
+    background: rgba(244, 63, 94, 0.12);
+    border-color: rgba(244, 63, 94, 0.28);
   }
 
   .section-pill.is-readonly {
@@ -1415,6 +1645,58 @@
     gap: 8px;
     padding-top: 8px;
     border-top: 1px solid var(--color-bb-line);
+  }
+
+  .auth-actions {
+    flex-wrap: wrap;
+  }
+
+  .auth-check-box {
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--color-bb-line);
+    background: rgba(10, 14, 20, 0.7);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .auth-check-box.is-ok {
+    border-color: rgba(16, 185, 129, 0.32);
+    background: rgba(16, 185, 129, 0.08);
+  }
+
+  .auth-check-box.is-fail {
+    border-color: rgba(244, 63, 94, 0.38);
+    background: rgba(244, 63, 94, 0.08);
+  }
+
+  .auth-check-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: #ffffff;
+  }
+
+  .auth-check-header span {
+    font-size: 11px;
+    color: var(--color-bb-muted);
+  }
+
+  .auth-check-msg {
+    margin: 0;
+    font-size: 12px;
+    color: var(--color-bb-ink);
+  }
+
+  .auth-check-err {
+    margin: 0;
+    font-size: 12px;
+    color: #fda4af;
+    overflow-wrap: anywhere;
   }
 
   .readonly-card {

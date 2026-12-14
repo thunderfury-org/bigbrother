@@ -1,4 +1,5 @@
 pub mod community;
+pub mod drive_auth;
 pub mod import;
 pub mod library_update;
 pub mod notify;
@@ -6,6 +7,11 @@ pub mod share;
 
 pub use community::{
     CommunityCatalog, CommunityCatalogHandle, CommunityThread, CommunityThreadShares,
+};
+pub use drive_auth::{
+    DriveAuthAction, DriveAuthGateway, DriveAuthGatewayHandle, DriveAuthInspection,
+    DriveAuthSession, DriveAuthSessionHandle, DriveAuthTokenSnapshot, DriveAuthVerifyOutput,
+    DriveAuthorizationState,
 };
 pub use import::{
     LibraryGateway, LibraryGatewayHandle, MetadataCatalog, MetadataCatalogHandle, TitleExtractor,

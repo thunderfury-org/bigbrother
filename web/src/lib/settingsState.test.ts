@@ -3,9 +3,15 @@ import { ApiError } from './api';
 import {
   cancelSecretClear,
   createSecretFieldState,
+  driveAuthActionLabel,
+  driveAuthBanner,
+  driveAuthNeedsAttention,
+  driveAuthStatusMeta,
+  formatDriveTimestamp,
   isHotReloadSection,
   markSecretClear,
   parseConfigApiError,
+  parseDriveAuthApiError,
   pendingRestartLabel,
   saveSectionToast,
   secretPlaceholder,
@@ -154,6 +160,116 @@ describe('section labels and tabs', () => {
     expect(saveSectionToast('telegram', 'Telegram 机器人', [])).toEqual({
       kind: 'success',
       message: '已保存「Telegram 机器人」配置，已立即生效',
+    });
+  });
+});
+
+describe('pan123 drive auth state helpers', () => {
+  test('maps status labels, action labels, and top attention banners', () => {
+    expect(driveAuthStatusMeta('unconfigured')).toEqual({ label: '未配置', tone: 'muted' });
+    expect(driveAuthStatusMeta('unauthorized')).toEqual({ label: '未授权', tone: 'warn' });
+    expect(driveAuthStatusMeta('authorized')).toEqual({ label: '已授权', tone: 'ok' });
+    expect(driveAuthStatusMeta('expired')).toEqual({ label: '已过期', tone: 'danger' });
+
+    expect(driveAuthActionLabel('test')).toBe('测试连接');
+    expect(driveAuthActionLabel('reauthorize')).toBe('重新授权');
+
+    expect(driveAuthNeedsAttention(null)).toBe(false);
+    expect(
+      driveAuthNeedsAttention({
+        credentials_configured: false,
+        status: 'unconfigured',
+        expires_at: null,
+        has_refresh_token: false,
+        last_check: null,
+      }),
+    ).toBe(false);
+    expect(
+      driveAuthBanner({
+        credentials_configured: false,
+        status: 'unconfigured',
+        expires_at: null,
+        has_refresh_token: false,
+        last_check: null,
+      }),
+    ).toBeNull();
+    expect(
+      driveAuthNeedsAttention({
+        credentials_configured: true,
+        status: 'authorized',
+        expires_at: null,
+        has_refresh_token: true,
+        last_check: null,
+      }),
+    ).toBe(false);
+    expect(
+      driveAuthBanner({
+        credentials_configured: true,
+        status: 'authorized',
+        expires_at: null,
+        has_refresh_token: true,
+        last_check: null,
+      }),
+    ).toBeNull();
+
+    const unauthorized = {
+      credentials_configured: true,
+      status: 'unauthorized' as const,
+      expires_at: null,
+      has_refresh_token: false,
+      last_check: null,
+    };
+    expect(driveAuthNeedsAttention(unauthorized)).toBe(true);
+    expect(driveAuthBanner(unauthorized)).toMatchObject({
+      tone: 'warn',
+      title: '123 云盘（Library Drive）尚未完成授权',
+    });
+
+    const expired = {
+      credentials_configured: true,
+      status: 'expired' as const,
+      expires_at: '2025-01-01T00:00:00Z',
+      has_refresh_token: false,
+      last_check: null,
+    };
+    expect(driveAuthNeedsAttention(expired)).toBe(true);
+    expect(driveAuthBanner(expired)).toMatchObject({
+      tone: 'danger',
+      title: '123 云盘（Library Drive）访问令牌已过期',
+    });
+    expect(formatDriveTimestamp(null)).toBe('—');
+  });
+
+  test('parseDriveAuthApiError extracts message and updated drive_auth snapshot', () => {
+    const snapshot = {
+      credentials_configured: true,
+      status: 'unauthorized' as const,
+      expires_at: null,
+      has_refresh_token: false,
+      last_check: {
+        action: 'test' as const,
+        ok: false,
+        checked_at: '2026-12-14T07:00:00Z',
+        message: '连接测试失败',
+        error: 'unauthorized: invalid token',
+        root_entry_count: null,
+      },
+    };
+    const err = new ApiError(
+      401,
+      JSON.stringify({
+        error: 'unauthorized: invalid token',
+        drive_auth: snapshot,
+      }),
+    );
+
+    expect(parseDriveAuthApiError(err)).toEqual({
+      message: 'unauthorized: invalid token',
+      driveAuth: snapshot,
+    });
+    expect(parseDriveAuthApiError(new ApiError(503, 'unavailable'))).toEqual({
+      message: 'unavailable',
+      driveAuth: null,
     });
   });
 });

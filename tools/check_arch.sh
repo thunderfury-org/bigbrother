@@ -33,7 +33,6 @@ LEGACY_INLINE_TEST_ALLOWLIST=(
     "src/domain/import/policy.rs"
     "src/infrastructure/client/http.rs"
     "src/infrastructure/client/pan115.rs"
-    "src/infrastructure/client/pan123.rs"
     "src/infrastructure/import/gateway.rs"
     "src/infrastructure/repo/file_index.rs"
     "src/infrastructure/repo/import_record.rs"

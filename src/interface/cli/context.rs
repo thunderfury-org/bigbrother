@@ -8,9 +8,13 @@ use tokio::sync::OnceCell;
 use crate::{
     application::{
         delete_media::DeleteMediaService,
+        drive_auth::DriveAuthorizationService,
         import::MediaImporterHandle,
         import_local_store::ImportLocalStore,
-        ports::{DownloadUrlSource, LibraryUpdateNotifierHandle, NoopLibraryUpdateNotifier},
+        ports::{
+            DownloadUrlSource, DriveAuthGateway, DriveAuthSessionHandle,
+            LibraryUpdateNotifierHandle, NoopLibraryUpdateNotifier,
+        },
         sync_strm::{SyncStrmConfig, SyncStrmService},
     },
     error::AppResult,
@@ -18,6 +22,7 @@ use crate::{
         cache::Cache,
         client,
         community::Pan1CommunityCatalog,
+        drive_auth::Pan123DriveAuthSession,
         fs::tokio_file_store::TokioFileStore,
         import::gateway::{PanLibraryGateway, TmdbMetadataGateway},
         library_update::EmbyLibraryUpdateNotifier,
@@ -119,6 +124,12 @@ impl BusinessRuntime {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .gateway
             .pan123_client()
+    }
+
+    pub(crate) fn clear_pan123_dir_cache(&self) {
+        self.write_library_snapshot(|snap| {
+            snap.gateway = PanLibraryGateway::new(snap.gateway.pan123_client());
+        });
     }
 
     pub(crate) fn pan115_client(&self) -> client::pan115::Client {
@@ -407,6 +418,12 @@ impl CliContext {
         self.business_runtime.clone()
     }
 
+    pub(super) fn drive_auth_service(&self) -> DriveAuthorizationService {
+        DriveAuthorizationService::new(Arc::new(RuntimeDriveAuthGateway::new(
+            self.business_runtime.clone(),
+        )))
+    }
+
     pub(super) async fn db(&self) -> AppResult<&DatabaseConnection> {
         self.db
             .get_or_try_init(|| async { connect_db(&self.config.get_db_dir()).await })
@@ -415,10 +432,6 @@ impl CliContext {
 
     pub(super) fn pan115(&self) -> client::pan115::Client {
         self.business_runtime.pan115_client()
-    }
-
-    pub(super) fn pan123(&self) -> client::pan123::Client {
-        self.business_runtime.pan123_client()
     }
 
     pub(super) fn tmdb(&self) -> client::tmdb::Client {
@@ -495,6 +508,28 @@ impl CliContext {
     pub(super) async fn import_record_repository(&self) -> AppResult<SeaOrmImportRecordRepository> {
         let db = self.db().await?.clone();
         Ok(SeaOrmImportRecordRepository::new(db))
+    }
+}
+
+#[derive(Clone)]
+struct RuntimeDriveAuthGateway {
+    runtime: BusinessRuntime,
+}
+
+impl RuntimeDriveAuthGateway {
+    fn new(runtime: BusinessRuntime) -> Self {
+        Self { runtime }
+    }
+}
+
+impl DriveAuthGateway for RuntimeDriveAuthGateway {
+    fn snapshot_session(&self) -> DriveAuthSessionHandle {
+        let client = self.runtime.pan123_client();
+        let runtime = self.runtime.clone();
+        Arc::new(Pan123DriveAuthSession::new(
+            client,
+            Arc::new(move || runtime.clear_pan123_dir_cache()),
+        ))
     }
 }
 

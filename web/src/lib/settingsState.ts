@@ -1,4 +1,12 @@
-import { ApiError, type EditableConfigSection, type SecretStatus, type SecretUpdate } from './api';
+import {
+  ApiError,
+  type DriveAuthActionKind,
+  type DriveAuthorizationState,
+  type EditableConfigSection,
+  type Pan123AuthStatus,
+  type SecretStatus,
+  type SecretUpdate,
+} from './api';
 
 export type SecretKind = 'password' | 'secret';
 export type SettingsTabId = 'drives' | 'media' | 'metadata' | 'services';
@@ -224,4 +232,106 @@ export function saveSectionToast(
     kind: 'success',
     message: `已保存「${label}」配置`,
   };
+}
+
+export type DriveAuthTone = 'muted' | 'warn' | 'ok' | 'danger';
+
+export interface DriveAuthStatusMeta {
+  label: string;
+  tone: DriveAuthTone;
+}
+
+export function driveAuthStatusMeta(status: DriveAuthorizationState): DriveAuthStatusMeta {
+  switch (status) {
+    case 'unconfigured':
+      return { label: '未配置', tone: 'muted' };
+    case 'unauthorized':
+      return { label: '未授权', tone: 'warn' };
+    case 'authorized':
+      return { label: '已授权', tone: 'ok' };
+    case 'expired':
+      return { label: '已过期', tone: 'danger' };
+  }
+}
+
+export function driveAuthActionLabel(action: DriveAuthActionKind): string {
+  return action === 'test' ? '测试连接' : '重新授权';
+}
+
+export function driveAuthNeedsAttention(auth: Pan123AuthStatus | null): boolean {
+  return auth !== null && (auth.status === 'unauthorized' || auth.status === 'expired');
+}
+
+export interface DriveAuthBannerInfo {
+  tone: 'warn' | 'danger';
+  title: string;
+  detail: string;
+}
+
+export function driveAuthBanner(auth: Pan123AuthStatus | null): DriveAuthBannerInfo | null {
+  if (!auth) {
+    return null;
+  }
+  switch (auth.status) {
+    case 'unconfigured':
+    case 'authorized':
+      return null;
+    case 'unauthorized':
+      return {
+        tone: 'warn',
+        title: '123 云盘（Library Drive）尚未完成授权',
+        detail: '当前未持有有效访问令牌，请前往「网盘与社区认证」执行「测试连接」或「重新授权」。',
+      };
+    case 'expired':
+      return {
+        tone: 'danger',
+        title: '123 云盘（Library Drive）访问令牌已过期',
+        detail: '可点击「测试连接」尝试自动续期，或点击「重新授权」重新签发令牌。',
+      };
+  }
+}
+
+export interface ParsedDriveAuthError {
+  message: string;
+  driveAuth: Pan123AuthStatus | null;
+}
+
+export function parseDriveAuthApiError(err: unknown): ParsedDriveAuthError {
+  if (!(err instanceof ApiError)) {
+    return {
+      message: err instanceof Error ? err.message : String(err),
+      driveAuth: null,
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(err.body) as {
+      error?: unknown;
+      drive_auth?: unknown;
+    };
+    const driveAuth =
+      parsed.drive_auth &&
+      typeof parsed.drive_auth === 'object' &&
+      'status' in parsed.drive_auth &&
+      'credentials_configured' in parsed.drive_auth
+        ? (parsed.drive_auth as Pan123AuthStatus)
+        : null;
+    const message =
+      typeof parsed.error === 'string' && parsed.error.trim().length > 0
+        ? parsed.error
+        : err.body || `HTTP ${err.status}`;
+    return { message, driveAuth };
+  } catch {
+    return {
+      message: err.body || `HTTP ${err.status}`,
+      driveAuth: null,
+    };
+  }
+}
+
+export function formatDriveTimestamp(iso: string | null): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString('zh-CN', { hour12: false });
 }

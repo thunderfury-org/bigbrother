@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { ApiError, deleteMediaDirs, getConfig, getImport, getLibrarySync, importCommunityThreads, importShareUrl, listImports, listMediaDirs, searchCommunityThreads, searchFiles, searchMediaDirs, startLibrarySync, updateConfigSection } from './api';
+import { ApiError, clearPan123AuthCache, deleteMediaDirs, getConfig, getImport, getLibrarySync, getPan123AuthStatus, importCommunityThreads, importShareUrl, listImports, listMediaDirs, reauthorizePan123Auth, searchCommunityThreads, searchFiles, searchMediaDirs, startLibrarySync, testPan123Auth, updateConfigSection } from './api';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -377,6 +377,77 @@ describe('config settings API', () => {
     ).rejects.toMatchObject({
       status: 400,
       body: errorBody,
+    });
+  });
+});
+
+describe('pan123 drive auth API', () => {
+  const sampleStatus = {
+    credentials_configured: true,
+    status: 'authorized',
+    expires_at: '2030-01-01T00:00:00Z',
+    has_refresh_token: true,
+    last_check: {
+      action: 'test',
+      ok: true,
+      checked_at: '2026-12-14T07:00:00Z',
+      message: '连接测试成功，根目录共有 2 个条目',
+      error: null,
+      root_entry_count: 2,
+    },
+  };
+
+  test('getPan123AuthStatus calls GET /api/drive/pan123/auth', async () => {
+    const fetchMock = stubFetchOnce(sampleStatus);
+
+    await expect(getPan123AuthStatus()).resolves.toEqual(sampleStatus);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/drive/pan123/auth');
+  });
+
+  test('testPan123Auth posts to /api/drive/pan123/auth/test', async () => {
+    const fetchMock = stubFetchOnce(sampleStatus);
+
+    await expect(testPan123Auth()).resolves.toEqual(sampleStatus);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/drive/pan123/auth/test');
+    expect(init).toMatchObject({ method: 'POST' });
+  });
+
+  test('reauthorizePan123Auth posts to /api/drive/pan123/auth/reauthorize', async () => {
+    const fetchMock = stubFetchOnce(sampleStatus);
+
+    await expect(reauthorizePan123Auth()).resolves.toEqual(sampleStatus);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/drive/pan123/auth/reauthorize');
+    expect(init).toMatchObject({ method: 'POST' });
+  });
+
+  test('clearPan123AuthCache posts to /api/drive/pan123/auth/cache/clear', async () => {
+    const cleared = {
+      credentials_configured: true,
+      status: 'unauthorized',
+      expires_at: null,
+      has_refresh_token: false,
+      last_check: null,
+    };
+    const fetchMock = stubFetchOnce(cleared);
+
+    await expect(clearPan123AuthCache()).resolves.toEqual(cleared);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/drive/pan123/auth/cache/clear');
+    expect(init).toMatchObject({ method: 'POST' });
+  });
+
+  test('surfaces structured drive_auth error payload via ApiError', async () => {
+    const body = JSON.stringify({
+      error: 'unauthorized: invalid token',
+      drive_auth: { ...sampleStatus, status: 'unauthorized' },
+    });
+    stubFetchPlainOnce(body, { status: 401 });
+
+    await expect(testPan123Auth()).rejects.toMatchObject({
+      status: 401,
+      body,
     });
   });
 });

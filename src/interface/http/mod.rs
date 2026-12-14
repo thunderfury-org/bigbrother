@@ -8,6 +8,7 @@ pub(crate) mod community;
 pub(crate) mod config;
 pub(crate) mod console;
 pub(crate) mod console_assets;
+pub(crate) mod drive_auth;
 pub(crate) mod emby_proxy;
 pub(crate) mod library;
 pub(crate) mod log;

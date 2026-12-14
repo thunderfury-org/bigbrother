@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     application::{
         delete_media::DeleteMediaService,
+        drive_auth::DriveAuthorizationService,
         file_index::FileIndexService,
         file_index_import::{FileIndexImportService, ImportFileResult},
         import::MediaImporterHandle,
@@ -69,6 +70,7 @@ pub(crate) struct ConsoleContext {
     pub(super) share_resolver: Option<ShareResolverHandle>,
     pub(super) library_sync: Option<Arc<LibrarySyncController>>,
     pub(super) config_coordinator: Option<Arc<ConfigCoordinator>>,
+    pub(super) drive_auth: Option<DriveAuthorizationService>,
 }
 
 impl ConsoleContext {
@@ -86,6 +88,7 @@ impl ConsoleContext {
         share_resolver: ShareResolverHandle,
         library_sync: LibrarySyncController,
         config_coordinator: ConfigCoordinator,
+        drive_auth: DriveAuthorizationService,
     ) -> Self {
         let repo = Arc::new(repo);
         let recorded_import = Arc::new(RecordedImportService::new(repo.as_ref().clone()));
@@ -101,6 +104,7 @@ impl ConsoleContext {
             share_resolver: Some(share_resolver),
             library_sync: Some(Arc::new(library_sync)),
             config_coordinator: Some(Arc::new(config_coordinator)),
+            drive_auth: Some(drive_auth),
         }
     }
 
@@ -141,6 +145,7 @@ impl ConsoleContext {
             share_resolver: None,
             library_sync: None,
             config_coordinator: None,
+            drive_auth: None,
         }
     }
 
@@ -163,6 +168,7 @@ impl ConsoleContext {
             share_resolver: None,
             library_sync: None,
             config_coordinator: None,
+            drive_auth: None,
         }
     }
 
@@ -184,6 +190,7 @@ impl ConsoleContext {
             share_resolver: None,
             library_sync: None,
             config_coordinator: None,
+            drive_auth: None,
         }
     }
 
@@ -217,6 +224,17 @@ impl ConsoleContext {
     ) -> Self {
         let mut ctx = Self::new_without_import(repo, file_index_service);
         ctx.config_coordinator = Some(Arc::new(config_coordinator));
+        ctx
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_with_drive_auth(
+        repo: SeaOrmImportRecordRepository,
+        file_index_service: FileIndexService,
+        drive_auth: DriveAuthorizationService,
+    ) -> Self {
+        let mut ctx = Self::new_without_import(repo, file_index_service);
+        ctx.drive_auth = Some(drive_auth);
         ctx
     }
 
@@ -281,6 +299,22 @@ pub(crate) fn new_router(ctx: ConsoleContext) -> Router {
         .route(
             "/api/config/{section}",
             put(super::config::update_config_section),
+        )
+        .route(
+            "/api/drive/pan123/auth",
+            get(super::drive_auth::get_pan123_auth_status),
+        )
+        .route(
+            "/api/drive/pan123/auth/test",
+            post(super::drive_auth::test_pan123_auth),
+        )
+        .route(
+            "/api/drive/pan123/auth/reauthorize",
+            post(super::drive_auth::reauthorize_pan123_auth),
+        )
+        .route(
+            "/api/drive/pan123/auth/cache/clear",
+            post(super::drive_auth::clear_pan123_auth_cache),
         )
         .fallback(get(static_handler))
         .with_state(ctx)
