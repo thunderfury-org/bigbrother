@@ -3,7 +3,10 @@ use std::sync::{Arc, RwLock};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{RequestError, RequestResult, http};
+use super::{
+    RequestError, RequestResult, http, map_probe_reqwest_error, map_probe_status_error,
+    probe_http_client, sanitize_error_message,
+};
 
 const DEFAULT_REPLY_MESSAGE: &str = "感谢分享,太棒了！";
 
@@ -79,9 +82,51 @@ impl Client {
         self.settings_snapshot().base_url
     }
 
-    #[cfg(test)]
     pub fn has_cookie(&self) -> bool {
         !self.settings_snapshot().cookie.is_empty()
+    }
+
+    pub fn redact_sensitive(&self, text: &str) -> String {
+        let settings = self.settings_snapshot();
+        sanitize_error_message(text, &[settings.cookie.as_str()])
+    }
+
+    pub async fn probe_homepage_html(&self) -> RequestResult<String> {
+        let settings = self.settings_snapshot();
+        if settings.base_url.is_empty() {
+            return Err(RequestError::BadRequest(
+                "pan1 base_url is not configured".to_owned(),
+            ));
+        }
+        if settings.cookie.is_empty() {
+            return Err(RequestError::BadRequest(
+                "pan1 cookie is not configured".to_owned(),
+            ));
+        }
+
+        let url = format!("{}/", settings.base_url);
+        let secrets = [settings.cookie.as_str()];
+        let response = probe_http_client()
+            .get(&url)
+            .header("user-agent", http::UA_VALUE)
+            .header("accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+            .header("cookie", settings.cookie.as_str())
+            .send()
+            .await
+            .map_err(|err| map_probe_reqwest_error(err, &secrets))?;
+
+        let status = response.status();
+        let final_url = response.url().to_string();
+        let body = response
+            .text()
+            .await
+            .map_err(|err| map_probe_reqwest_error(err, &secrets))?;
+
+        if status.is_success() {
+            Ok(body)
+        } else {
+            Err(map_probe_status_error(status, &final_url, &body, &secrets))
+        }
     }
 
     pub async fn get_html(&self, url: &str) -> RequestResult<String> {

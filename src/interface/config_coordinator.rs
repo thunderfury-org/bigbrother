@@ -331,7 +331,6 @@ impl ConfigCoordinator {
         self
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn current_config(&self) -> AppConfig {
         self.current
             .read()

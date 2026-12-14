@@ -10,6 +10,7 @@ pub(crate) mod console;
 pub(crate) mod console_assets;
 pub(crate) mod drive_auth;
 pub(crate) mod emby_proxy;
+pub(crate) mod integration_check;
 pub(crate) mod library;
 pub(crate) mod log;
 pub(crate) mod media;

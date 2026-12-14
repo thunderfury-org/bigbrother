@@ -3,9 +3,145 @@ pub mod openai;
 pub mod pan1;
 pub mod pan115;
 pub mod pan123;
+pub mod telegram;
 pub mod tmdb;
 
 mod http;
+
+use std::{sync::LazyLock, time::Duration};
+
+use reqwest::StatusCode;
+
+pub(crate) const MAX_PROBE_ERROR_PAYLOAD_CHARS: usize = 240;
+
+static PROBE_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("failed to create probe http client")
+});
+
+pub(crate) fn probe_http_client() -> &'static reqwest::Client {
+    &PROBE_HTTP_CLIENT
+}
+
+pub(crate) fn sanitize_error_message(message: &str, secrets: &[&str]) -> String {
+    let mut sanitized = message.to_owned();
+    for secret in secrets {
+        let trimmed = secret.trim();
+        if !trimmed.is_empty() {
+            sanitized = sanitized.replace(trimmed, "[REDACTED]");
+        }
+    }
+    redact_query_param_value(&mut sanitized, "api_key");
+    redact_query_param_value(&mut sanitized, "refresh_ui");
+    redact_query_param_value(&mut sanitized, "accesstoken");
+    redact_query_param_value(&mut sanitized, "password");
+    redact_telegram_bot_token(&mut sanitized);
+    sanitized
+}
+
+pub(crate) fn redact_telegram_bot_token(text: &mut String) {
+    let needle = "/bot";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+
+    while let Some(idx) = rest.find(needle) {
+        let prefix_end = idx + needle.len();
+        out.push_str(&rest[..prefix_end]);
+        let after_bot = &rest[prefix_end..];
+        let val_end = after_bot
+            .find(|c: char| {
+                matches!(
+                    c,
+                    '/' | '?' | '#' | '&' | ' ' | '\t' | '\r' | '\n' | '"' | '\'' | ']' | ')' | ','
+                )
+            })
+            .unwrap_or(after_bot.len());
+        if val_end > 0 {
+            out.push_str("[REDACTED]");
+        }
+        rest = &after_bot[val_end..];
+    }
+    out.push_str(rest);
+    *text = out;
+}
+
+pub(crate) fn truncate_error_payload(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    match trimmed.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => format!("{}...", &trimmed[..byte_idx]),
+        None => trimmed.to_owned(),
+    }
+}
+
+pub(crate) fn redact_query_param_value(text: &mut String, param: &str) {
+    let needle = format!("{param}=");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+
+    while let Some(idx) = rest.find(&needle) {
+        let prefix_end = idx + needle.len();
+        out.push_str(&rest[..prefix_end]);
+        out.push_str("[REDACTED]");
+        let after_eq = &rest[prefix_end..];
+        let val_end = after_eq
+            .find(|c: char| {
+                matches!(
+                    c,
+                    '&' | ' ' | '\t' | '\r' | '\n' | '"' | '\'' | ']' | ')' | ','
+                )
+            })
+            .unwrap_or(after_eq.len());
+        rest = &after_eq[val_end..];
+    }
+    out.push_str(rest);
+    *text = out;
+}
+
+pub(crate) fn map_probe_reqwest_error(err: reqwest::Error, secrets: &[&str]) -> RequestError {
+    let is_timeout = err.is_timeout();
+    let is_connect = err.is_connect();
+    let sanitized = sanitize_error_message(&err.without_url().to_string(), secrets);
+    if is_timeout {
+        RequestError::Timeout(sanitized)
+    } else if is_connect {
+        RequestError::ConnectError(sanitized)
+    } else {
+        RequestError::Other(sanitized)
+    }
+}
+
+pub(crate) fn map_probe_status_error(
+    status: StatusCode,
+    url: &str,
+    payload: &str,
+    secrets: &[&str],
+) -> RequestError {
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        return RequestError::Unauthorized;
+    }
+
+    let sanitized_url = sanitize_error_message(url, secrets);
+    if status == StatusCode::NOT_FOUND {
+        return RequestError::NotFound(format!("resource not found, url: {sanitized_url}"));
+    }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return RequestError::TooManyRequests;
+    }
+
+    let sanitized_payload = sanitize_error_message(payload, secrets);
+    let truncated_payload =
+        truncate_error_payload(&sanitized_payload, MAX_PROBE_ERROR_PAYLOAD_CHARS);
+    let message = format!(
+        "http request to {sanitized_url} failed, status: {status}, payload: {truncated_payload}",
+    );
+    if status.is_client_error() {
+        RequestError::BadRequest(message)
+    } else {
+        RequestError::ServerError(message)
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum RequestError {

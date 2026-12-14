@@ -147,11 +147,14 @@ pub struct ThreadPage {
     pub share_urls: Vec<String>,
 }
 
-pub fn parse_thread_html(html: &str, tid: i64, _base_url: &str) -> ThreadPage {
-    let logged_in = UID_RE
+pub fn parse_logged_in_uid(html: &str) -> Option<i64> {
+    UID_RE
         .captures(html)
         .and_then(|cap| cap.get(1)?.as_str().parse::<i64>().ok())
-        .is_some_and(|uid| uid > 0);
+}
+
+pub fn parse_thread_html(html: &str, tid: i64, _base_url: &str) -> ThreadPage {
+    let logged_in = parse_logged_in_uid(html).is_some_and(|uid| uid > 0);
 
     let title = extract_thread_title(html, tid);
     let first_message = first_message_html(html);

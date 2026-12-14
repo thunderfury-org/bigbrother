@@ -3671,3 +3671,470 @@ pan123:
 
     shutdown_test_server(trigger_tx, server_task).await;
 }
+
+#[tokio::test]
+async fn integration_connectivity_tests_cover_unconfigured_auth_failure_redaction_and_success() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{header, method, path, query_param},
+    };
+
+    let data_dir = TempServerDataDir::new();
+    let media_port = free_port();
+    let console_port = free_port();
+
+    let pan1_mock = MockServer::start().await;
+    let tmdb_mock = MockServer::start().await;
+    let openai_mock = MockServer::start().await;
+    let emby_mock = MockServer::start().await;
+    let telegram_mock = MockServer::start().await;
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+"#
+    ));
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            tmdb_base_url: Some(tmdb_mock.uri()),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+
+    // 1. Unconfigured integrations all return 400 without issuing upstream requests
+    for target in ["pan1", "tmdb", "openai", "emby", "telegram"] {
+        let resp = client
+            .post(format!("{console_base}/api/integrations/{target}/test"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::BAD_REQUEST,
+            "unconfigured {target}"
+        );
+        let json: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(json["target"], target);
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["message"], "配置未完成");
+        assert!(json["details"].is_null());
+        assert!(json["error"].is_string());
+    }
+
+    let unknown_resp = client
+        .post(format!("{console_base}/api/integrations/pan123/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    let unknown_json: serde_json::Value = unknown_resp.json().await.unwrap();
+    assert!(
+        unknown_json["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown integration target")
+    );
+
+    assert!(pan1_mock.received_requests().await.unwrap().is_empty());
+    assert!(tmdb_mock.received_requests().await.unwrap().is_empty());
+    assert!(openai_mock.received_requests().await.unwrap().is_empty());
+    assert!(emby_mock.received_requests().await.unwrap().is_empty());
+    assert!(telegram_mock.received_requests().await.unwrap().is_empty());
+
+    // 2. Auth failures (401) and secret redaction on upstream 500
+    let pan1_secret_v1 = "bbs_sid=pan1-e2e-secret-111";
+    let pan1_secret_v2 = "bbs_sid=pan1-e2e-secret-v2-666";
+    let tmdb_secret = "tmdb-e2e-secret-222";
+    let openai_secret = "sk-openai-e2e-secret-333";
+    let emby_secret = "emby-e2e-secret-444";
+    let tg_secret_v1 = "111222:TG_E2E_SECRET_555";
+    let tg_secret_v2 = "333444:TG_E2E_SECRET_V2_777";
+    let all_secrets = [
+        pan1_secret_v1,
+        pan1_secret_v2,
+        tmdb_secret,
+        openai_secret,
+        emby_secret,
+        tg_secret_v1,
+        tg_secret_v2,
+    ];
+    let assert_no_secrets = |body: &str, context: &str| {
+        for secret in all_secrets {
+            assert!(
+                !body.contains(secret),
+                "{context}: secret leaked in HTTP body: {body}"
+            );
+        }
+    };
+
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&pan1_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .and(header("cookie", pan1_secret_v1))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>var uid = 0;</html>"))
+        .mount(&pan1_mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/configuration"))
+        .and(query_param("api_key", tmdb_secret))
+        .respond_with(ResponseTemplate::new(401).set_body_string(format!("bad {tmdb_secret}")))
+        .mount(&tmdb_mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("Authorization", format!("Bearer {openai_secret}")))
+        .respond_with(ResponseTemplate::new(401).set_body_string(format!("bad {openai_secret}")))
+        .mount(&openai_mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/emby/System/Info"))
+        .and(header("X-Emby-Token", emby_secret))
+        .respond_with(ResponseTemplate::new(401).set_body_string(format!("bad {emby_secret}")))
+        .mount(&emby_mock)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(format!("/bot{tg_secret_v1}/GetWebhookInfo")))
+        .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+            "ok": false,
+            "error_code": 401,
+            "description": "Unauthorized"
+        })))
+        .mount(&telegram_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/bot{tg_secret_v1}/getMe")))
+        .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+            "ok": false,
+            "error_code": 401,
+            "description": "Unauthorized"
+        })))
+        .mount(&telegram_mock)
+        .await;
+
+    for (section, payload) in [
+        (
+            "pan1",
+            serde_json::json!({
+                "base_url": pan1_mock.uri(),
+                "cookie": { "action": "set", "value": pan1_secret_v1 },
+                "reply_message": "ok"
+            }),
+        ),
+        (
+            "tmdb",
+            serde_json::json!({
+                "api_key": { "action": "set", "value": tmdb_secret }
+            }),
+        ),
+        (
+            "openai",
+            serde_json::json!({
+                "api_key": { "action": "set", "value": openai_secret },
+                "base_url": format!("{}/v1", openai_mock.uri()),
+                "model": "gpt-4o-mini"
+            }),
+        ),
+        (
+            "emby",
+            serde_json::json!({
+                "enable": false,
+                "server_url": emby_mock.uri(),
+                "api_key": { "action": "set", "value": emby_secret },
+                "path_mapping": { "local_prefix": "", "emby_prefix": "" }
+            }),
+        ),
+        (
+            "telegram",
+            serde_json::json!({
+                "bot_token": { "action": "set", "value": tg_secret_v1 },
+                "user_id": 1001,
+                "api_url": telegram_mock.uri()
+            }),
+        ),
+    ] {
+        let save_resp = client
+            .put(format!("{console_base}/api/config/{section}"))
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            save_resp.status(),
+            reqwest::StatusCode::OK,
+            "save {section}"
+        );
+    }
+
+    for target in ["pan1", "tmdb", "openai", "emby", "telegram"] {
+        let resp = client
+            .post(format!("{console_base}/api/integrations/{target}/test"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::UNAUTHORIZED,
+            "auth failure {target}"
+        );
+        let body = resp.text().await.unwrap();
+        assert_no_secrets(&body, &format!("auth failure {target}"));
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["target"], target);
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["message"], "鉴权失败");
+        assert!(json["details"].is_null());
+    }
+
+    // 500 echoing secret -> 502 with [REDACTED]
+    openai_mock.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(
+            ResponseTemplate::new(500).set_body_string(format!("upstream error {openai_secret}")),
+        )
+        .mount(&openai_mock)
+        .await;
+    let err_500_resp = client
+        .post(format!("{console_base}/api/integrations/openai/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(err_500_resp.status(), reqwest::StatusCode::BAD_GATEWAY);
+    let err_500_body = err_500_resp.text().await.unwrap();
+    assert_no_secrets(&err_500_body, "openai 500");
+    let err_500_json: serde_json::Value = serde_json::from_str(&err_500_body).unwrap();
+    assert_eq!(err_500_json["ok"], false);
+    assert_eq!(err_500_json["message"], "连接测试失败");
+    assert!(
+        err_500_json["error"]
+            .as_str()
+            .unwrap()
+            .contains("[REDACTED]")
+    );
+
+    // 3. Hot-reload updated credentials & verify all 5 read-only connectivity tests succeed
+    pan1_mock.reset().await;
+    tmdb_mock.reset().await;
+    openai_mock.reset().await;
+    emby_mock.reset().await;
+    telegram_mock.reset().await;
+
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&pan1_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .and(header("cookie", pan1_secret_v2))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("<html><script>var uid = 25729;</script></html>"),
+        )
+        .expect(1)
+        .mount(&pan1_mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/configuration"))
+        .and(query_param("api_key", tmdb_secret))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "images": { "base_url": "http://image.tmdb.org/t/p/" }
+        })))
+        .expect(1)
+        .mount(&tmdb_mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("Authorization", format!("Bearer {openai_secret}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "object": "list",
+            "data": [{ "id": "gpt-4o-mini" }, { "id": "gpt-4.1" }]
+        })))
+        .expect(1)
+        .mount(&openai_mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/emby/System/Info"))
+        .and(header("X-Emby-Token", emby_secret))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ServerName": "Living Room Emby",
+            "Version": "4.8.10.0",
+            "Id": "emby-srv-1"
+        })))
+        .expect(1)
+        .mount(&emby_mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(format!("/bot{tg_secret_v2}/getMe")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ok": true,
+            "result": {
+                "id": 333444,
+                "is_bot": true,
+                "first_name": "E2E Bot",
+                "username": "e2e_test_bot"
+            }
+        })))
+        .expect(1)
+        .mount(&telegram_mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/bot{tg_secret_v2}/GetWebhookInfo")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ok": true,
+            "result": { "url": "", "has_custom_certificate": false, "pending_update_count": 0 }
+        })))
+        .mount(&telegram_mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/bot{tg_secret_v2}/GetMe")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ok": true,
+            "result": {
+                "id": 333444,
+                "is_bot": true,
+                "first_name": "E2E Bot",
+                "username": "e2e_test_bot",
+                "can_join_groups": true,
+                "can_read_all_group_messages": false,
+                "supports_inline_queries": false,
+                "has_main_web_app": false
+            }
+        })))
+        .mount(&telegram_mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/bot{tg_secret_v2}/GetUpdates")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ok": true,
+            "result": []
+        })))
+        .mount(&telegram_mock)
+        .await;
+
+    let pan1_reload = client
+        .put(format!("{console_base}/api/config/pan1"))
+        .json(&serde_json::json!({
+            "base_url": pan1_mock.uri(),
+            "cookie": { "action": "set", "value": pan1_secret_v2 },
+            "reply_message": "ok"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pan1_reload.status(), reqwest::StatusCode::OK);
+
+    let tg_reload = client
+        .put(format!("{console_base}/api/config/telegram"))
+        .json(&serde_json::json!({
+            "bot_token": { "action": "set", "value": tg_secret_v2 },
+            "user_id": 1001,
+            "api_url": telegram_mock.uri()
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tg_reload.status(), reqwest::StatusCode::OK);
+
+    let pan1_ok_resp = client
+        .post(format!("{console_base}/api/integrations/pan1/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pan1_ok_resp.status(), reqwest::StatusCode::OK);
+    let pan1_ok_body = pan1_ok_resp.text().await.unwrap();
+    assert_no_secrets(&pan1_ok_body, "pan1 ok");
+    let pan1_ok: serde_json::Value = serde_json::from_str(&pan1_ok_body).unwrap();
+    assert_eq!(pan1_ok["ok"], true);
+    assert_eq!(pan1_ok["details"]["kind"], "pan1");
+    assert_eq!(pan1_ok["details"]["uid"], 25729);
+    assert!(pan1_ok["error"].is_null());
+
+    let tmdb_ok_resp = client
+        .post(format!("{console_base}/api/integrations/tmdb/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tmdb_ok_resp.status(), reqwest::StatusCode::OK);
+    let tmdb_ok_body = tmdb_ok_resp.text().await.unwrap();
+    assert_no_secrets(&tmdb_ok_body, "tmdb ok");
+    let tmdb_ok: serde_json::Value = serde_json::from_str(&tmdb_ok_body).unwrap();
+    assert_eq!(tmdb_ok["ok"], true);
+    assert!(tmdb_ok["details"].is_null());
+
+    let openai_ok_resp = client
+        .post(format!("{console_base}/api/integrations/openai/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(openai_ok_resp.status(), reqwest::StatusCode::OK);
+    let openai_ok_body = openai_ok_resp.text().await.unwrap();
+    assert_no_secrets(&openai_ok_body, "openai ok");
+    let openai_ok: serde_json::Value = serde_json::from_str(&openai_ok_body).unwrap();
+    assert_eq!(openai_ok["ok"], true);
+    assert_eq!(openai_ok["details"]["kind"], "openai");
+    assert_eq!(openai_ok["details"]["model"], "gpt-4o-mini");
+    assert_eq!(openai_ok["details"]["listed_models_count"], 2);
+    assert_eq!(openai_ok["details"]["model_listed"], true);
+
+    let emby_ok_resp = client
+        .post(format!("{console_base}/api/integrations/emby/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(emby_ok_resp.status(), reqwest::StatusCode::OK);
+    let emby_ok_body = emby_ok_resp.text().await.unwrap();
+    assert_no_secrets(&emby_ok_body, "emby ok");
+    let emby_ok: serde_json::Value = serde_json::from_str(&emby_ok_body).unwrap();
+    assert_eq!(emby_ok["ok"], true);
+    assert_eq!(emby_ok["details"]["kind"], "emby");
+    assert_eq!(emby_ok["details"]["server_name"], "Living Room Emby");
+    assert_eq!(emby_ok["details"]["version"], "4.8.10.0");
+    assert_eq!(emby_ok["details"]["server_id"], "emby-srv-1");
+    assert_eq!(emby_ok["details"]["notify_enabled"], false);
+
+    let tg_ok_resp = client
+        .post(format!("{console_base}/api/integrations/telegram/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tg_ok_resp.status(), reqwest::StatusCode::OK);
+    let tg_ok_body = tg_ok_resp.text().await.unwrap();
+    assert_no_secrets(&tg_ok_body, "telegram ok");
+    let tg_ok: serde_json::Value = serde_json::from_str(&tg_ok_body).unwrap();
+    assert_eq!(tg_ok["ok"], true);
+    assert_eq!(tg_ok["details"]["kind"], "telegram");
+    assert_eq!(tg_ok["details"]["bot_id"], 333444);
+    assert_eq!(tg_ok["details"]["username"], "e2e_test_bot");
+    assert_eq!(tg_ok["details"]["first_name"], "E2E Bot");
+
+    pan1_mock.verify().await;
+    tmdb_mock.verify().await;
+    openai_mock.verify().await;
+    emby_mock.verify().await;
+    telegram_mock.verify().await;
+
+    shutdown_test_server(trigger_tx, server_task).await;
+}

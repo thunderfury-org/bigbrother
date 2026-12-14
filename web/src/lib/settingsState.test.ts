@@ -8,10 +8,14 @@ import {
   driveAuthNeedsAttention,
   driveAuthStatusMeta,
   formatDriveTimestamp,
+  formatIntegrationCheckDetails,
+  integrationDisplayName,
   isHotReloadSection,
+  isIntegrationTestableSection,
   markSecretClear,
   parseConfigApiError,
   parseDriveAuthApiError,
+  parseIntegrationCheckError,
   pendingRestartLabel,
   saveSectionToast,
   secretPlaceholder,
@@ -271,5 +275,82 @@ describe('pan123 drive auth state helpers', () => {
       message: 'unavailable',
       driveAuth: null,
     });
+  });
+});
+
+describe('integration connectivity state helpers', () => {
+  test('isIntegrationTestableSection and integrationDisplayName identify the 5 targets', () => {
+    expect(isIntegrationTestableSection('pan1')).toBe(true);
+    expect(isIntegrationTestableSection('tmdb')).toBe(true);
+    expect(isIntegrationTestableSection('openai')).toBe(true);
+    expect(isIntegrationTestableSection('emby')).toBe(true);
+    expect(isIntegrationTestableSection('telegram')).toBe(true);
+    expect(isIntegrationTestableSection('pan123')).toBe(false);
+    expect(isIntegrationTestableSection('console')).toBe(false);
+
+    expect(integrationDisplayName('pan1')).toBe('123 分享社区');
+    expect(integrationDisplayName('tmdb')).toBe('TMDB');
+    expect(integrationDisplayName('openai')).toBe('OpenAI');
+    expect(integrationDisplayName('emby')).toBe('Emby 通知');
+    expect(integrationDisplayName('telegram')).toBe('Telegram 机器人');
+  });
+
+  test('parseIntegrationCheckError extracts structured check result and plain fallbacks', () => {
+    const structured = {
+      target: 'telegram' as const,
+      ok: false,
+      checked_at: '2026-12-14T08:00:00Z',
+      message: '鉴权失败',
+      details: null,
+      error: 'unauthorized: Telegram 认证失败',
+    };
+    const err = new ApiError(401, JSON.stringify(structured));
+    expect(parseIntegrationCheckError(err)).toEqual({
+      message: 'unauthorized: Telegram 认证失败',
+      result: structured,
+    });
+
+    const plain = new ApiError(503, 'integration check service not available');
+    expect(parseIntegrationCheckError(plain)).toEqual({
+      message: 'integration check service not available',
+      result: null,
+    });
+  });
+
+  test('formatIntegrationCheckDetails renders detail chips for pan1, openai, emby, and telegram', () => {
+    expect(formatIntegrationCheckDetails(null)).toEqual([]);
+    expect(formatIntegrationCheckDetails({ kind: 'pan1', uid: 25729 })).toEqual(['UID: 25729']);
+    expect(
+      formatIntegrationCheckDetails({
+        kind: 'openai',
+        model: 'gpt-4o-mini',
+        listed_models_count: 12,
+        model_listed: true,
+      }),
+    ).toEqual(['模型: gpt-4o-mini', '可用列表: 12 个', '模型在列']);
+    expect(
+      formatIntegrationCheckDetails({
+        kind: 'openai',
+        model: 'custom-llm',
+        listed_models_count: 2,
+        model_listed: false,
+      }),
+    ).toEqual(['模型: custom-llm', '可用列表: 2 个', '模型未在列表出现']);
+    expect(
+      formatIntegrationCheckDetails({
+        kind: 'emby',
+        server_name: 'Home Emby',
+        version: '4.8.10.0',
+        notify_enabled: false,
+      }),
+    ).toEqual(['服务: Home Emby', '版本: 4.8.10.0', '增量通知: 未启用']);
+    expect(
+      formatIntegrationCheckDetails({
+        kind: 'telegram',
+        bot_id: 42,
+        username: 'demo_bot',
+        first_name: 'Demo Bot',
+      }),
+    ).toEqual(['@demo_bot', 'Demo Bot', 'Bot ID: 42']);
   });
 });

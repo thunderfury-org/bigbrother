@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use super::RequestResult;
+use super::{
+    MAX_PROBE_ERROR_PAYLOAD_CHARS, RequestError, RequestResult, map_probe_reqwest_error,
+    map_probe_status_error, probe_http_client, sanitize_error_message, truncate_error_payload,
+};
 
 const CHAT_COMPLETIONS_PATH: &str = "/chat/completions";
 
@@ -31,6 +34,11 @@ struct ChatResponseMessage {
     content: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct ModelItem {
+    id: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Client {
     api_key: String,
@@ -42,9 +50,94 @@ impl Client {
     pub fn new(api_key: &str, base_url: &str, model: &str) -> Self {
         Self {
             api_key: api_key.to_owned(),
-            base_url: base_url.trim_end_matches('/').to_owned(),
+            base_url: base_url.trim().trim_end_matches('/').to_owned(),
             model: model.to_owned(),
         }
+    }
+
+    pub fn redact_sensitive(&self, text: &str) -> String {
+        sanitize_error_message(text, &[self.api_key.as_str()])
+    }
+
+    pub async fn probe_models(&self) -> RequestResult<Vec<String>> {
+        let api_key = self.api_key.trim();
+        let base_url = self.base_url.trim();
+        let model = self.model.trim();
+        if api_key.is_empty() || base_url.is_empty() || model.is_empty() {
+            return Err(RequestError::BadRequest(
+                "openai configuration is incomplete".to_owned(),
+            ));
+        }
+
+        let url = format!("{base_url}/models");
+        let secrets = [api_key];
+        let response = probe_http_client()
+            .get(&url)
+            .bearer_auth(api_key)
+            .header("accept", "application/json")
+            .send()
+            .await
+            .map_err(|err| map_probe_reqwest_error(err, &secrets))?;
+
+        let status = response.status();
+        let final_url = response.url().to_string();
+        let payload = response
+            .text()
+            .await
+            .map_err(|err| map_probe_reqwest_error(err, &secrets))?;
+
+        if status.is_success() {
+            let value: serde_json::Value = serde_json::from_str(&payload).map_err(|err| {
+                RequestError::Other(sanitize_error_message(
+                    &format!("decode openai models response failed: {err}"),
+                    &secrets,
+                ))
+            })?;
+            if let Some(error_val) = value.get("error").filter(|v| !v.is_null()) {
+                let err_text = error_val
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| error_val.to_string());
+                let code_text = error_val.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                let lower_err = err_text.to_ascii_lowercase();
+                let lower_code = code_text.to_ascii_lowercase();
+                if lower_code == "invalid_api_key"
+                    || lower_err.contains("invalid_api_key")
+                    || lower_err.contains("invalid api key")
+                    || lower_err.contains("incorrect api key")
+                    || lower_err.contains("unauthorized")
+                    || lower_err.contains("401")
+                {
+                    return Err(RequestError::Unauthorized);
+                }
+                let sanitized = sanitize_error_message(&err_text, &secrets);
+                return Err(RequestError::Other(truncate_error_payload(
+                    &sanitized,
+                    MAX_PROBE_ERROR_PAYLOAD_CHARS,
+                )));
+            }
+            let Some(data) = value.get("data").and_then(|v| v.as_array()) else {
+                return Err(RequestError::Other(
+                    "unexpected openai models response: missing data array".to_owned(),
+                ));
+            };
+            let models = data
+                .iter()
+                .map(|item| serde_json::from_value::<ModelItem>(item.clone()).map(|m| m.id))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| {
+                    RequestError::Other(sanitize_error_message(
+                        &format!("decode openai models item failed: {err}"),
+                        &secrets,
+                    ))
+                })?;
+            return Ok(models);
+        }
+
+        Err(map_probe_status_error(
+            status, &final_url, &payload, &secrets,
+        ))
     }
 
     #[cfg(test)]

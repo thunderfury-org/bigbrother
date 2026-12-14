@@ -18,6 +18,7 @@ use crate::{
         file_index::FileIndexService,
         file_index_import::{FileIndexImportService, ImportFileResult},
         import::MediaImporterHandle,
+        integration_check::IntegrationCheckService,
         ports::{
             CommunityCatalogHandle, FileLocationRecord, FileSearchRecord, ImportRecordFilter,
             ImportRecordPage, ImportRecordPaging, ImportRecordRepository, ImportRecordView,
@@ -71,6 +72,7 @@ pub(crate) struct ConsoleContext {
     pub(super) library_sync: Option<Arc<LibrarySyncController>>,
     pub(super) config_coordinator: Option<Arc<ConfigCoordinator>>,
     pub(super) drive_auth: Option<DriveAuthorizationService>,
+    pub(super) integration_check: Option<IntegrationCheckService>,
 }
 
 impl ConsoleContext {
@@ -89,6 +91,7 @@ impl ConsoleContext {
         library_sync: LibrarySyncController,
         config_coordinator: ConfigCoordinator,
         drive_auth: DriveAuthorizationService,
+        integration_check: IntegrationCheckService,
     ) -> Self {
         let repo = Arc::new(repo);
         let recorded_import = Arc::new(RecordedImportService::new(repo.as_ref().clone()));
@@ -105,6 +108,7 @@ impl ConsoleContext {
             library_sync: Some(Arc::new(library_sync)),
             config_coordinator: Some(Arc::new(config_coordinator)),
             drive_auth: Some(drive_auth),
+            integration_check: Some(integration_check),
         }
     }
 
@@ -146,6 +150,7 @@ impl ConsoleContext {
             library_sync: None,
             config_coordinator: None,
             drive_auth: None,
+            integration_check: None,
         }
     }
 
@@ -169,6 +174,7 @@ impl ConsoleContext {
             library_sync: None,
             config_coordinator: None,
             drive_auth: None,
+            integration_check: None,
         }
     }
 
@@ -191,6 +197,7 @@ impl ConsoleContext {
             library_sync: None,
             config_coordinator: None,
             drive_auth: None,
+            integration_check: None,
         }
     }
 
@@ -235,6 +242,17 @@ impl ConsoleContext {
     ) -> Self {
         let mut ctx = Self::new_without_import(repo, file_index_service);
         ctx.drive_auth = Some(drive_auth);
+        ctx
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_with_integration_check(
+        repo: SeaOrmImportRecordRepository,
+        file_index_service: FileIndexService,
+        integration_check: IntegrationCheckService,
+    ) -> Self {
+        let mut ctx = Self::new_without_import(repo, file_index_service);
+        ctx.integration_check = Some(integration_check);
         ctx
     }
 
@@ -315,6 +333,10 @@ pub(crate) fn new_router(ctx: ConsoleContext) -> Router {
         .route(
             "/api/drive/pan123/auth/cache/clear",
             post(super::drive_auth::clear_pan123_auth_cache),
+        )
+        .route(
+            "/api/integrations/{target}/test",
+            post(super::integration_check::test_integration),
         )
         .fallback(get(static_handler))
         .with_state(ctx)

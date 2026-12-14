@@ -5,11 +5,20 @@ use tracing::{error, info};
 use crate::{
     application::{
         drive_auth::DriveAuthorizationService, import::MediaImporterHandle,
+        integration_check::IntegrationCheckService,
         media_source_observation::ProcessObservationService, ports::CommunityCatalogHandle,
         recorded_import::RecordedImportService,
     },
     error::{AppError, AppResult},
-    infrastructure::{cache::Cache, event::publisher::EventBusPublisher, event_bus::EventBus},
+    infrastructure::{
+        cache::Cache,
+        event::publisher::EventBusPublisher,
+        event_bus::EventBus,
+        integration_check::{
+            EmbyProbeConfig, IntegrationProbeSnapshot, OpenaiProbeConfig, RuntimeIntegrationProbe,
+            TelegramProbeConfig,
+        },
+    },
     interface::{
         config_coordinator::{ConfigCoordinator, ConfigReloadHandler, EditableSection},
         http,
@@ -219,6 +228,36 @@ async fn run_with_shutdown_ctx(
             let runtime = business_runtime.clone();
             move || runtime.snapshot_sync_strm_service()
         });
+        let integration_probe = Arc::new(RuntimeIntegrationProbe::new({
+            let runtime = business_runtime.clone();
+            let coordinator = config_coordinator.clone();
+            Arc::new(move || {
+                let cfg = coordinator.current_config();
+                let emby_server_url = cfg.emby.get_server_url();
+                let emby_api_key = cfg.emby.get_api_key().map(str::to_owned);
+                let emby_enable = cfg.emby.is_enabled();
+                let telegram_api_url = cfg.telegram.get_api_url().map(str::to_owned);
+                IntegrationProbeSnapshot {
+                    pan1: runtime.pan1_snapshot(),
+                    tmdb: runtime.tmdb_snapshot(),
+                    openai: OpenaiProbeConfig {
+                        api_key: cfg.openai.api_key,
+                        base_url: cfg.openai.base_url,
+                        model: cfg.openai.model,
+                    },
+                    emby: EmbyProbeConfig {
+                        enable: emby_enable,
+                        server_url: emby_server_url,
+                        api_key: emby_api_key,
+                    },
+                    telegram: TelegramProbeConfig {
+                        bot_token: cfg.telegram.bot_token,
+                        api_url: telegram_api_url,
+                    },
+                }
+            })
+        }));
+        let integration_check = IntegrationCheckService::new(integration_probe);
         (
             Some(config.get_console_config().get_addr()),
             Some(console::new_router(ConsoleContext::new(
@@ -233,6 +272,7 @@ async fn run_with_shutdown_ctx(
                 library_sync_controller,
                 config_coordinator,
                 drive_auth,
+                integration_check,
             ))),
         )
     } else {

@@ -654,3 +654,50 @@ export async function clearPan123AuthCache(): Promise<Pan123AuthStatus> {
   return postJsonEmpty<Pan123AuthStatus>('/api/drive/pan123/auth/cache/clear');
 }
 
+// ── Integration Connectivity Tests ──
+
+export type IntegrationTestTarget = 'pan1' | 'tmdb' | 'openai' | 'emby' | 'telegram';
+
+export type IntegrationProbeDetails =
+  | {
+      kind: 'pan1';
+      uid: number;
+    }
+  | {
+      kind: 'openai';
+      model: string;
+      listed_models_count?: number;
+      model_listed?: boolean;
+    }
+  | {
+      kind: 'emby';
+      server_name?: string;
+      version?: string;
+      server_id?: string;
+      notify_enabled: boolean;
+    }
+  | {
+      kind: 'telegram';
+      bot_id: number;
+      username?: string;
+      first_name: string;
+    };
+
+export interface IntegrationCheckResult {
+  target: IntegrationTestTarget;
+  ok: boolean;
+  checked_at: string;
+  message: string;
+  details: IntegrationProbeDetails | null;
+  error: string | null;
+}
+
+export async function testIntegrationConnection(
+  target: IntegrationTestTarget,
+): Promise<IntegrationCheckResult> {
+  return postJsonEmpty<IntegrationCheckResult>(
+    `/api/integrations/${encodeURIComponent(target)}/test`,
+  );
+}
+
+

@@ -2,7 +2,10 @@ use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{RequestError, RequestResult};
+use super::{
+    MAX_PROBE_ERROR_PAYLOAD_CHARS, RequestError, RequestResult, map_probe_reqwest_error,
+    map_probe_status_error, probe_http_client, sanitize_error_message, truncate_error_payload,
+};
 
 const TMDB_HOST: &str = "https://api.themoviedb.org/3";
 
@@ -112,15 +115,83 @@ impl Client {
     }
 
     pub fn snapshot(&self) -> Self {
-        let api_key = self
-            .api_key
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let api_key = self.api_key_snapshot();
         Self {
             api_key: Arc::new(RwLock::new(api_key)),
             host: self.host.clone(),
         }
+    }
+
+    fn api_key_snapshot(&self) -> String {
+        self.api_key
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn has_api_key(&self) -> bool {
+        !self.api_key_snapshot().trim().is_empty()
+    }
+
+    pub fn redact_sensitive(&self, text: &str) -> String {
+        let api_key = self.api_key_snapshot();
+        sanitize_error_message(text, &[api_key.as_str()])
+    }
+
+    pub async fn probe_configuration(&self) -> RequestResult<()> {
+        let api_key = self.api_key_snapshot();
+        let trimmed = api_key.trim();
+        if trimmed.is_empty() {
+            return Err(RequestError::BadRequest(
+                "tmdb api_key is not configured".to_owned(),
+            ));
+        }
+
+        let url = format!("{}/configuration", self.host);
+        let secrets = [trimmed];
+        let response = probe_http_client()
+            .get(&url)
+            .query(&[("api_key", trimmed)])
+            .header("accept", "application/json;charset=UTF-8")
+            .send()
+            .await
+            .map_err(|err| map_probe_reqwest_error(err, &secrets))?;
+
+        let status = response.status();
+        let final_url = response.url().to_string();
+        let payload = response
+            .text()
+            .await
+            .map_err(|err| map_probe_reqwest_error(err, &secrets))?;
+
+        if status.is_success() {
+            let value: serde_json::Value = serde_json::from_str(&payload).map_err(|err| {
+                RequestError::Other(sanitize_error_message(
+                    &format!("decode tmdb configuration failed: {err}"),
+                    &secrets,
+                ))
+            })?;
+            if value.get("success").and_then(|v| v.as_bool()) == Some(false) {
+                let status_code = value.get("status_code").and_then(|v| v.as_i64());
+                if matches!(status_code, Some(7 | 3 | 30)) {
+                    return Err(RequestError::Unauthorized);
+                }
+                let status_message = value
+                    .get("status_message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("tmdb returned success=false");
+                let sanitized = sanitize_error_message(status_message, &secrets);
+                return Err(RequestError::Other(truncate_error_payload(
+                    &sanitized,
+                    MAX_PROBE_ERROR_PAYLOAD_CHARS,
+                )));
+            }
+            return Ok(());
+        }
+
+        Err(map_probe_status_error(
+            status, &final_url, &payload, &secrets,
+        ))
     }
 
     async fn get<T: DeserializeOwned>(
