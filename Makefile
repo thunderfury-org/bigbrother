@@ -26,6 +26,10 @@ test:
 	cargo test
 	cd $(WEB_DIR) && pnpm test
 
+setup-hooks:
+	mkdir -p .git/hooks
+	ln -sf ../../tools/git-hooks/pre-commit .git/hooks/pre-commit
+
 # Preview the changelog for the next release (requires git-cliff)
 changelog:
 	git cliff --bump --unreleased

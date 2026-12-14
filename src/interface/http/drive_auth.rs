@@ -14,7 +14,7 @@ use crate::{
     error::AppError,
 };
 
-use super::console::{ConsoleContext, json_response};
+use super::console::{ConsoleContext, app_error_status, json_response};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -113,13 +113,10 @@ pub(super) async fn reauthorize_pan123_auth(State(ctx): State<ConsoleContext>) -
     }
 }
 
-fn error_to_http_status(error: &AppError) -> StatusCode {
+fn drive_auth_error_status(error: &AppError) -> StatusCode {
     match error {
-        AppError::InvalidParameter(_) => StatusCode::BAD_REQUEST,
-        AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-        AppError::NotFound(_) => StatusCode::NOT_FOUND,
         AppError::ExternalService(_, _) | AppError::Network(_, _) => StatusCode::BAD_GATEWAY,
-        AppError::Database(_, _) | AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        other => app_error_status(other),
     }
 }
 
@@ -129,13 +126,13 @@ pub(super) async fn clear_pan123_auth_cache(State(ctx): State<ConsoleContext>) -
     };
     match service.clear_cache().await {
         Ok(status) => json_response(StatusCode::OK, &DriveAuthStatusView::from(&status)),
-        Err(err) => (error_to_http_status(&err), err.to_string()).into_response(),
+        Err(err) => (drive_auth_error_status(&err), err.to_string()).into_response(),
     }
 }
 
 fn failure_response(failure: &DriveAuthFailure) -> Response {
     json_response(
-        error_to_http_status(&failure.error),
+        drive_auth_error_status(&failure.error),
         &DriveAuthErrorResponse {
             error: failure.error.to_string(),
             drive_auth: DriveAuthStatusView::from(&failure.status),

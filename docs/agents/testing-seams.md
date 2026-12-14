@@ -4,7 +4,7 @@ Non-obvious test constraints and third-party wire behaviors to know before writi
 
 ## Cargo Target & Test Invocation
 
-- `bigbrother` is a binary-only crate (`src/main.rs`, no `lib.rs`): run filtered tests with `cargo test <filter>` or `cargo test -- <filter1> <filter2>`, never `cargo test --lib`.
+- `bigbrother` is a binary-only crate (`src/main.rs`, no `lib.rs`) with no top-level `tests/` directory; all unit and integration tests live under `src/` (`#[cfg(test)]` or `*_tests.rs`). Run filtered tests with `cargo test <filter>` or `cargo test -- <filter1> <filter2>`, never `cargo test --lib`.
 
 ## Parallel E2E Server Tests (`src/interface/cli/server_tests.rs`)
 

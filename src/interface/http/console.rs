@@ -680,14 +680,17 @@ fn bad_request(message: String) -> Response {
     (StatusCode::BAD_REQUEST, message).into_response()
 }
 
-pub(super) fn app_error_to_response(err: AppError) -> Response {
-    let status = match &err {
+pub(super) fn app_error_status(err: &AppError) -> StatusCode {
+    match err {
         AppError::InvalidParameter(_) => StatusCode::BAD_REQUEST,
         AppError::NotFound(_) => StatusCode::NOT_FOUND,
         AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    (status, err.to_string()).into_response()
+    }
+}
+
+pub(super) fn app_error_to_response(err: AppError) -> Response {
+    (app_error_status(&err), err.to_string()).into_response()
 }
 
 #[cfg(test)]
