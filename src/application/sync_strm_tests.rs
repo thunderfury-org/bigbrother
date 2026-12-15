@@ -634,3 +634,29 @@ async fn execute_succeeds_when_library_notify_fails() {
     );
     assert_eq!(notifier.flat_updates().len(), 1);
 }
+
+#[test]
+fn build_media_file_strm_url_preserves_logical_path_suffix() {
+    let service = SyncStrmService::new(
+        FakeRemote::default(),
+        FakeFileStore::default(),
+        SyncStrmConfig {
+            remote_path: "/remote".to_string(),
+            local_path: "/local".to_string(),
+            strm_download_url: "https://host/d".to_string(),
+        },
+        Arc::new(RecordingLibraryUpdateNotifier::default()),
+    );
+
+    let url = service.build_media_file_strm_url("电影/欧美/Inception.2010.mkv", 88);
+    assert_eq!(
+        url,
+        "https://host/d/电影/欧美/Inception.2010.mkv?media_file_id=88"
+    );
+    assert_eq!(
+        crate::domain::library::parse_strm_target(&url),
+        Some(crate::domain::library::StrmTarget::MediaFile {
+            library_file_id: 88
+        })
+    );
+}

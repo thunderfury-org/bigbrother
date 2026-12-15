@@ -19,8 +19,9 @@ pub struct RegisteredDrive {
 
 pub trait DriveRegistry: Send + Sync {
     fn list_enabled_drives(&self) -> Vec<RegisteredDrive>;
-    #[allow(dead_code)]
     fn get_drive(&self, drive_id: &str) -> Option<RegisteredDrive>;
+    // Interim ADR-0006 (#216): consumed by #218/#219 primary-drive workflows.
+    #[allow(dead_code)]
     fn get_primary_drive(&self) -> Option<RegisteredDrive> {
         self.list_enabled_drives().into_iter().next()
     }

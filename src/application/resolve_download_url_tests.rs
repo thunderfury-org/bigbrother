@@ -298,3 +298,448 @@ async fn resolve_cleans_inflight_after_failure_and_allows_retry() {
     assert!(matches!(retry, AppError::ExternalService(_, _)));
     assert_eq!(source.calls(), 2);
 }
+
+mod target_resolution_tests {
+    use std::collections::HashSet;
+
+    use chrono::Utc;
+
+    use super::*;
+    use crate::{
+        application::ports::{
+            CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
+            DriveFileSyncState, DriveFileUpsert, DriveRegistry, DriveRegistryHandle,
+            LibraryFileRecord, LibraryFileWithDriveRecord, LibraryGateway, MediaItemRecord,
+            MediaItemSummary, MediaItemTree, MediaLibraryRepo, MediaLibraryRepository,
+            ReconcileInventoryResult, RegisteredDrive,
+        },
+        domain::{
+            drive::DriveProviderKind, import::LibraryFile, library::LibraryFileRole,
+            media::MediaType, share::FileHash,
+        },
+    };
+
+    #[derive(Clone)]
+    struct NoopGateway;
+
+    #[async_trait::async_trait]
+    impl LibraryGateway for NoopGateway {
+        async fn list_library_files(&self, _dir_id: &str) -> AppResult<Vec<LibraryFile>> {
+            Ok(Vec::new())
+        }
+        async fn get_library_dir_id_by_path(&self, _path: &str) -> AppResult<Option<String>> {
+            Ok(None)
+        }
+        async fn ensure_dir(&self, _path: &str) -> AppResult<String> {
+            Ok("0".to_owned())
+        }
+        async fn list_library_dir_ids(&self, _dir_id: &str) -> AppResult<HashMap<String, String>> {
+            Ok(HashMap::new())
+        }
+        async fn mkdir_library_dir(
+            &self,
+            _parent_dir_id: &str,
+            _folder_name: &str,
+        ) -> AppResult<String> {
+            Ok("0".to_owned())
+        }
+        async fn trash_library_files(&self, _file_ids: &[String]) -> AppResult<()> {
+            Ok(())
+        }
+        async fn upload(
+            &self,
+            _parent_dir_id: &str,
+            _file_name: &str,
+            _hash: &FileHash,
+            _size: u64,
+        ) -> AppResult<Option<String>> {
+            Ok(None)
+        }
+        async fn download_library_file(&self, _file_id: &str, _local_path: &str) -> AppResult<()> {
+            Ok(())
+        }
+    }
+
+    struct FakeDriveRegistry {
+        enabled: Vec<RegisteredDrive>,
+        all: Vec<RegisteredDrive>,
+    }
+
+    impl FakeDriveRegistry {
+        fn new(drives: Vec<(RegisteredDrive, bool)>) -> Self {
+            let mut enabled = Vec::new();
+            let mut all = Vec::new();
+            for (drive, is_enabled) in drives {
+                if is_enabled {
+                    enabled.push(drive.clone());
+                }
+                all.push(drive);
+            }
+            Self { enabled, all }
+        }
+    }
+
+    impl DriveRegistry for FakeDriveRegistry {
+        fn list_enabled_drives(&self) -> Vec<RegisteredDrive> {
+            self.enabled.clone()
+        }
+
+        fn get_drive(&self, drive_id: &str) -> Option<RegisteredDrive> {
+            self.all.iter().find(|d| d.drive_id == drive_id).cloned()
+        }
+    }
+
+    fn drive(id: &str, provider: DriveProviderKind, priority: i32) -> RegisteredDrive {
+        RegisteredDrive {
+            drive_id: id.to_owned(),
+            name: id.to_owned(),
+            provider,
+            priority,
+            remote_path: "/lib".to_owned(),
+            capabilities: provider.capabilities(),
+            gateway: Arc::new(NoopGateway),
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeMediaLibraryRepo {
+        library_files: Mutex<HashMap<i64, LibraryFileWithDriveRecord>>,
+        drive_files: Mutex<Vec<DriveFileRecord>>,
+        populated_drives: Mutex<HashSet<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl MediaLibraryRepository for FakeMediaLibraryRepo {
+        async fn get_library_file_with_drive_file(
+            &self,
+            library_file_id: i64,
+        ) -> AppResult<Option<LibraryFileWithDriveRecord>> {
+            Ok(self
+                .library_files
+                .lock()
+                .unwrap()
+                .get(&library_file_id)
+                .cloned())
+        }
+
+        async fn find_drive_file_by_remote_id(
+            &self,
+            drive_id: &str,
+            remote_file_id: &str,
+        ) -> AppResult<Option<DriveFileRecord>> {
+            Ok(self
+                .drive_files
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|df| df.drive_id == drive_id && df.remote_file_id == remote_file_id)
+                .cloned())
+        }
+
+        async fn find_drive_files_by_remote_id(
+            &self,
+            remote_file_id: &str,
+        ) -> AppResult<Vec<DriveFileRecord>> {
+            Ok(self
+                .drive_files
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|df| df.remote_file_id == remote_file_id)
+                .cloned()
+                .collect())
+        }
+
+        async fn has_any_drive_files(&self, drive_id: &str) -> AppResult<bool> {
+            Ok(self.populated_drives.lock().unwrap().contains(drive_id))
+        }
+
+        async fn find_media_library_files(
+            &self,
+            _media_type: MediaType,
+            _tmdb_id: u32,
+            _season_number: Option<u32>,
+            _episode_number: Option<u32>,
+        ) -> AppResult<Vec<LibraryFileWithDriveRecord>> {
+            Ok(Vec::new())
+        }
+        async fn commit_library_file_binding(
+            &self,
+            _input: &CommitLibraryFileInput,
+        ) -> AppResult<CommitLibraryFileResult> {
+            unimplemented!()
+        }
+        async fn rebind_library_file(
+            &self,
+            _library_file_id: i64,
+            _new_drive_file_id: i64,
+        ) -> AppResult<Option<DriveFileRecord>> {
+            unimplemented!()
+        }
+        async fn mark_drive_file_orphaned(
+            &self,
+            _drive_file_id: i64,
+            _reason: &str,
+        ) -> AppResult<()> {
+            unimplemented!()
+        }
+        async fn list_orphaned_drive_files(
+            &self,
+            _drive_id: Option<&str>,
+        ) -> AppResult<Vec<DriveFileRecord>> {
+            unimplemented!()
+        }
+        async fn delete_drive_file_by_id(&self, _drive_file_id: i64) -> AppResult<()> {
+            unimplemented!()
+        }
+        async fn resolve_drive_dir_id(
+            &self,
+            _drive_id: &str,
+            _remote_path: &str,
+        ) -> AppResult<Option<String>> {
+            unimplemented!()
+        }
+        async fn upsert_drive_dirs(
+            &self,
+            _drive_id: &str,
+            _dirs: &[DriveDirInput],
+        ) -> AppResult<Vec<DriveFileRecord>> {
+            unimplemented!()
+        }
+        async fn invalidate_drive_dir_subtree(
+            &self,
+            _drive_id: &str,
+            _remote_path: &str,
+        ) -> AppResult<u64> {
+            unimplemented!()
+        }
+        async fn upsert_drive_files(
+            &self,
+            _files: &[DriveFileUpsert],
+        ) -> AppResult<Vec<DriveFileRecord>> {
+            unimplemented!()
+        }
+        async fn reconcile_drive_inventory(
+            &self,
+            _drive_id: &str,
+            _entries: &[DriveFileUpsert],
+            _sync_generation: i64,
+        ) -> AppResult<ReconcileInventoryResult> {
+            unimplemented!()
+        }
+        async fn list_drive_files_by_drive(
+            &self,
+            _drive_id: &str,
+        ) -> AppResult<Vec<DriveFileRecord>> {
+            unimplemented!()
+        }
+        async fn list_all_library_files(&self) -> AppResult<Vec<LibraryFileWithDriveRecord>> {
+            unimplemented!()
+        }
+        async fn delete_library_file(
+            &self,
+            _library_file_id: i64,
+        ) -> AppResult<Option<DriveFileRecord>> {
+            unimplemented!()
+        }
+        async fn prune_empty_media_nodes(&self) -> AppResult<u64> {
+            unimplemented!()
+        }
+        async fn list_media_items(&self) -> AppResult<Vec<MediaItemSummary>> {
+            unimplemented!()
+        }
+        async fn search_media_items(
+            &self,
+            _keyword: &str,
+            _limit: u64,
+        ) -> AppResult<Vec<MediaItemSummary>> {
+            unimplemented!()
+        }
+        async fn get_media_item_tree(
+            &self,
+            _media_type: MediaType,
+            _tmdb_id: u32,
+        ) -> AppResult<Option<MediaItemTree>> {
+            unimplemented!()
+        }
+        async fn get_media_item_tree_by_id(
+            &self,
+            _media_item_id: i64,
+        ) -> AppResult<Option<MediaItemTree>> {
+            unimplemented!()
+        }
+        async fn delete_media_item(&self, _media_item_id: i64) -> AppResult<Vec<DriveFileRecord>> {
+            unimplemented!()
+        }
+    }
+
+    fn sample_record(
+        id: i64,
+        drive_id: &str,
+        remote_file_id: &str,
+        sync_state: DriveFileSyncState,
+        is_dir: bool,
+    ) -> LibraryFileWithDriveRecord {
+        let now = Utc::now();
+        LibraryFileWithDriveRecord {
+            media_item: MediaItemRecord {
+                id: 1,
+                media_type: MediaType::Movie,
+                tmdb_id: 27205,
+                title: "Inception".to_owned(),
+                original_title: None,
+                year: Some("2010".to_owned()),
+                category: None,
+                subcategory: None,
+                library_dir_rel_path: "Inception".to_owned(),
+                created_at: now,
+                updated_at: now,
+            },
+            season_number: None,
+            episode_number: None,
+            library_file: LibraryFileRecord {
+                id,
+                media_item_id: 1,
+                media_episode_id: None,
+                file_role: LibraryFileRole::Video,
+                subtitle_lang: None,
+                logical_rel_path: "Inception/Inception.mkv".to_owned(),
+                file_name: "Inception.mkv".to_owned(),
+                extension: ".mkv".to_owned(),
+                size: 1000,
+                hash: None,
+                resolution: None,
+                quality: None,
+                video_codec: None,
+                audio_codec: None,
+                hdr: None,
+                release_group: None,
+                active_drive_file_id: id,
+                created_at: now,
+                updated_at: now,
+            },
+            drive_file: DriveFileRecord {
+                id,
+                drive_id: drive_id.to_owned(),
+                remote_file_id: remote_file_id.to_owned(),
+                parent_remote_file_id: None,
+                file_name: "Inception.mkv".to_owned(),
+                remote_path: "/lib/Inception.mkv".to_owned(),
+                is_dir,
+                size: 1000,
+                hash: None,
+                provider_meta_json: None,
+                sync_state,
+                sync_generation: None,
+                is_orphaned: false,
+                orphaned_reason: None,
+                created_at: now,
+                updated_at: now,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_target_rejects_missing_missing_state_dir_and_disabled_drive() {
+        let repo = Arc::new(FakeMediaLibraryRepo::default());
+        repo.library_files.lock().unwrap().insert(
+            10,
+            sample_record(10, "pan123-main", "1", DriveFileSyncState::Missing, false),
+        );
+        repo.library_files.lock().unwrap().insert(
+            11,
+            sample_record(11, "pan123-main", "1", DriveFileSyncState::Active, true),
+        );
+        repo.library_files.lock().unwrap().insert(
+            12,
+            sample_record(
+                12,
+                "pan123-disabled",
+                "1",
+                DriveFileSyncState::Active,
+                false,
+            ),
+        );
+        repo.library_files.lock().unwrap().insert(
+            13,
+            sample_record(13, "pan123-removed", "1", DriveFileSyncState::Active, false),
+        );
+
+        let registry: DriveRegistryHandle = Arc::new(FakeDriveRegistry::new(vec![
+            (drive("pan123-main", DriveProviderKind::Pan123, 10), true),
+            (
+                drive("pan123-disabled", DriveProviderKind::Pan123, 20),
+                false,
+            ),
+        ]));
+        let source = FakeSource::new(Ok("https://cdn.example/1".to_owned()));
+        let service = ResolveDownloadUrlService::new_with_library(
+            FakeCache::default(),
+            source.clone(),
+            repo as MediaLibraryRepo,
+            registry,
+        );
+
+        assert!(matches!(
+            service
+                .resolve_target(
+                    &StrmTarget::MediaFile {
+                        library_file_id: 999
+                    },
+                    None
+                )
+                .await
+                .unwrap_err(),
+            AppError::NotFound(_)
+        ));
+        assert!(matches!(
+            service
+                .resolve_target(
+                    &StrmTarget::MediaFile {
+                        library_file_id: 10
+                    },
+                    None
+                )
+                .await
+                .unwrap_err(),
+            AppError::NotFound(_)
+        ));
+        assert!(matches!(
+            service
+                .resolve_target(
+                    &StrmTarget::MediaFile {
+                        library_file_id: 11
+                    },
+                    None
+                )
+                .await
+                .unwrap_err(),
+            AppError::NotFound(_)
+        ));
+        assert!(matches!(
+            service
+                .resolve_target(
+                    &StrmTarget::MediaFile {
+                        library_file_id: 12
+                    },
+                    None
+                )
+                .await
+                .unwrap_err(),
+            AppError::InvalidParameter(_)
+        ));
+        assert!(matches!(
+            service
+                .resolve_target(
+                    &StrmTarget::MediaFile {
+                        library_file_id: 13
+                    },
+                    None
+                )
+                .await
+                .unwrap_err(),
+            AppError::NotFound(_)
+        ));
+        assert_eq!(source.calls(), 0);
+    }
+}

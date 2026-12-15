@@ -281,6 +281,20 @@ impl DriveRegistry for DynamicLibraryGateway {
 
 #[async_trait::async_trait]
 impl DownloadUrlSource for DynamicLibraryGateway {
+    fn scopes_download_url_by_user_agent(&self, drive_id: &str) -> bool {
+        let snap = self.read_snapshot();
+        snap.drives_by_id
+            .get(drive_id)
+            .map(|entry| {
+                entry
+                    .config
+                    .provider
+                    .capabilities()
+                    .download_url_requires_user_agent
+            })
+            .unwrap_or(true)
+    }
+
     async fn get_download_url(&self, request: &DownloadUrlRequest) -> AppResult<String> {
         let gateway = {
             let snap = self.read_snapshot();

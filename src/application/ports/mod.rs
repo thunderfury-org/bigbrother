@@ -29,14 +29,17 @@ pub use library_update::{
     LibraryMediaUpdate, LibraryMediaUpdateKind, LibraryUpdateNotifier, LibraryUpdateNotifierHandle,
     NoopLibraryUpdateNotifier, notify_library_updates,
 };
-// Interim ADR-0006 (#215): runtime services consume these MediaLibrary port types in #217-#220.
+pub use media_library::{
+    DriveFileRecord, DriveFileSyncState, LibraryFileWithDriveRecord, MediaLibraryRepo,
+    MediaLibraryRepository,
+};
+// Interim ADR-0006 (#215): runtime services consume these MediaLibrary port types in #218-#220.
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use media_library::{
-    CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
-    DriveFileSyncState, DriveFileUpsert, EpisodeSlotInput, LibraryFileMetadataInput,
-    LibraryFileRecord, LibraryFileWithDriveRecord, MediaEpisodeRecord, MediaEpisodeTree,
-    MediaItemRecord, MediaItemSummary, MediaItemTree, MediaItemUpsert, MediaLibraryRepo,
-    MediaLibraryRepository, MediaSeasonRecord, MediaSeasonTree, ReconcileInventoryResult,
+    CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileUpsert,
+    EpisodeSlotInput, LibraryFileMetadataInput, LibraryFileRecord, MediaEpisodeRecord,
+    MediaEpisodeTree, MediaItemRecord, MediaItemSummary, MediaItemTree, MediaItemUpsert,
+    MediaSeasonRecord, MediaSeasonTree, ReconcileInventoryResult,
 };
 pub use notify::{Message, MessageSender};
 pub use share::{ShareResolver, ShareResolverHandle};
@@ -65,11 +68,16 @@ pub type DownloadUrlCacheHandle = Arc<dyn DownloadUrlCache>;
 pub struct DownloadUrlRequest {
     pub drive_id: String,
     pub remote_file_id: String,
+    pub provider_meta_json: Option<String>,
     pub user_agent: Option<String>,
 }
 
 #[async_trait::async_trait]
 pub trait DownloadUrlSource: Send + Sync {
+    fn scopes_download_url_by_user_agent(&self, _drive_id: &str) -> bool {
+        true
+    }
+
     async fn get_download_url(&self, request: &DownloadUrlRequest) -> AppResult<String>;
 }
 

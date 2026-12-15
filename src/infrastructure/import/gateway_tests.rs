@@ -198,6 +198,7 @@ async fn get_download_url_maps_empty_url_error() {
         &DownloadUrlRequest {
             drive_id: "pan123-main".to_owned(),
             remote_file_id: "99".to_owned(),
+            provider_meta_json: None,
             user_agent: None,
         },
     )
@@ -219,6 +220,7 @@ async fn get_download_url_rejects_non_numeric_pan123_file_id() {
         &DownloadUrlRequest {
             drive_id: "pan123-main".to_owned(),
             remote_file_id: "not-a-number".to_owned(),
+            provider_meta_json: None,
             user_agent: None,
         },
     )

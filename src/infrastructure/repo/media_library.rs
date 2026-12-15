@@ -1,6 +1,3 @@
-// Interim ADR-0006 (#215): wired into CliContext and runtime services in #217-#220.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use sea_orm::DatabaseConnection;
 
 use crate::{

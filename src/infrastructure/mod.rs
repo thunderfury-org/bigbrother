@@ -15,3 +15,6 @@ pub mod repo;
 pub mod share;
 pub mod telegram;
 pub mod title_extractor;
+
+#[cfg(test)]
+mod playback_tests;

@@ -7,11 +7,14 @@ use std::{
 use tokio::sync::{Mutex, Notify};
 use tracing::{debug, error, warn};
 
-use crate::error::{AppError, AppResult};
+use crate::{
+    domain::{drive::DriveProviderKind, library::StrmTarget},
+    error::{AppError, AppResult},
+};
 
 use super::ports::{
     DownloadUrlCache, DownloadUrlCacheHandle, DownloadUrlRequest, DownloadUrlSource,
-    DownloadUrlSourceHandle,
+    DownloadUrlSourceHandle, DriveFileSyncState, DriveRegistryHandle, MediaLibraryRepo,
 };
 
 type SharedResolveResult = AppResult<String>;
@@ -54,10 +57,13 @@ impl InflightResolve {
 pub struct ResolveDownloadUrlService {
     cache: DownloadUrlCacheHandle,
     source: DownloadUrlSourceHandle,
+    media_library: Option<MediaLibraryRepo>,
+    drive_registry: Option<DriveRegistryHandle>,
     inflight: Arc<Mutex<HashMap<String, Arc<InflightResolve>>>>,
 }
 
 impl ResolveDownloadUrlService {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(
         cache: impl DownloadUrlCache + 'static,
         source: impl DownloadUrlSource + 'static,
@@ -65,26 +71,192 @@ impl ResolveDownloadUrlService {
         Self {
             cache: Arc::new(cache),
             source: Arc::new(source),
+            media_library: None,
+            drive_registry: None,
+            inflight: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn new_with_library(
+        cache: impl DownloadUrlCache + 'static,
+        source: impl DownloadUrlSource + 'static,
+        media_library: MediaLibraryRepo,
+        drive_registry: DriveRegistryHandle,
+    ) -> Self {
+        Self {
+            cache: Arc::new(cache),
+            source: Arc::new(source),
+            media_library: Some(media_library),
+            drive_registry: Some(drive_registry),
             inflight: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
 
 impl ResolveDownloadUrlService {
+    /// Resolve a playback target (`?media_file_id=<id>` or legacy `?file_id=<id>`) using
+    /// DB-first lock-free lookup against `MediaLibraryRepository`, then per-drive URL cache
+    /// and singleflight resolution.
+    pub async fn resolve_target(
+        &self,
+        target: &StrmTarget,
+        user_agent: Option<&str>,
+    ) -> AppResult<String> {
+        let (Some(media_library), Some(drive_registry)) =
+            (&self.media_library, &self.drive_registry)
+        else {
+            return Err(AppError::Internal(
+                "media library playback resolver is not configured".to_owned(),
+            ));
+        };
+
+        match target {
+            StrmTarget::MediaFile { library_file_id } => {
+                let record = media_library
+                    .get_library_file_with_drive_file(*library_file_id)
+                    .await?
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!("library file {library_file_id} not found"))
+                    })?;
+
+                if record.drive_file.is_dir
+                    || record.drive_file.sync_state == DriveFileSyncState::Missing
+                {
+                    return Err(AppError::NotFound(format!(
+                        "library file {library_file_id} has no active drive file"
+                    )));
+                }
+
+                let drive_id = record.drive_file.drive_id.as_str();
+                if drive_registry.get_drive(drive_id).is_none() {
+                    return Err(AppError::NotFound(format!("drive '{drive_id}' not found")));
+                }
+                if !drive_registry
+                    .list_enabled_drives()
+                    .iter()
+                    .any(|drive| drive.drive_id == drive_id)
+                {
+                    return Err(AppError::InvalidParameter(format!(
+                        "drive '{drive_id}' is disabled"
+                    )));
+                }
+
+                self.resolve_with_meta(
+                    drive_id,
+                    &record.drive_file.remote_file_id,
+                    record.drive_file.provider_meta_json.as_deref(),
+                    user_agent,
+                )
+                .await
+            }
+            StrmTarget::LegacyFile { file_id } => {
+                let file_id = file_id.trim();
+                if file_id.is_empty() {
+                    return Err(AppError::InvalidParameter("file_id is required".to_owned()));
+                }
+
+                let enabled_drives = drive_registry.list_enabled_drives();
+                if enabled_drives.is_empty() {
+                    return Err(AppError::InvalidParameter(
+                        "no enabled drive configured".to_owned(),
+                    ));
+                }
+
+                let enabled_pan123_drives: Vec<_> = enabled_drives
+                    .into_iter()
+                    .filter(|drive| drive.provider == DriveProviderKind::Pan123)
+                    .collect();
+
+                let candidates = media_library.find_drive_files_by_remote_id(file_id).await?;
+                let mut disabled_pan123_match: Option<String> = None;
+
+                for enabled_drive in &enabled_pan123_drives {
+                    if let Some(matched) = candidates.iter().find(|candidate| {
+                        !candidate.is_dir
+                            && candidate.sync_state == DriveFileSyncState::Active
+                            && candidate.drive_id == enabled_drive.drive_id
+                    }) {
+                        return self
+                            .resolve_with_meta(
+                                &matched.drive_id,
+                                &matched.remote_file_id,
+                                matched.provider_meta_json.as_deref(),
+                                user_agent,
+                            )
+                            .await;
+                    }
+                }
+
+                for candidate in &candidates {
+                    if !candidate.is_dir
+                        && candidate.sync_state == DriveFileSyncState::Active
+                        && drive_registry
+                            .get_drive(&candidate.drive_id)
+                            .is_some_and(|drive| drive.provider == DriveProviderKind::Pan123)
+                    {
+                        disabled_pan123_match = Some(candidate.drive_id.clone());
+                        break;
+                    }
+                }
+                if let Some(disabled_drive_id) = disabled_pan123_match {
+                    return Err(AppError::InvalidParameter(format!(
+                        "drive '{disabled_drive_id}' is disabled"
+                    )));
+                }
+
+                let Some(default_pan123) = enabled_pan123_drives.first() else {
+                    return Err(AppError::NotFound(format!(
+                        "no enabled pan123 drive configured for legacy file_id {file_id}"
+                    )));
+                };
+
+                if !media_library
+                    .has_any_drive_files(&default_pan123.drive_id)
+                    .await?
+                {
+                    return self
+                        .resolve_with_meta(&default_pan123.drive_id, file_id, None, user_agent)
+                        .await;
+                }
+
+                Err(AppError::NotFound(format!(
+                    "legacy file_id {file_id} not found in media library"
+                )))
+            }
+        }
+    }
+
     /// Resolve a download URL for the given `(drive_id, file_id)` and optional `user_agent`.
     ///
     /// Returns `Ok(url)` on success, or an `AppError`:
     /// - `AppError::Unauthorized` when the source reports unauthorized
     /// - `AppError::NotFound` when the file is not found
     /// - `AppError::ExternalService` when the source encounters an error
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn resolve(
         &self,
         drive_id: &str,
         file_id: &str,
         user_agent: Option<&str>,
     ) -> AppResult<String> {
+        self.resolve_with_meta(drive_id, file_id, None, user_agent)
+            .await
+    }
+
+    pub async fn resolve_with_meta(
+        &self,
+        drive_id: &str,
+        file_id: &str,
+        provider_meta_json: Option<&str>,
+        user_agent: Option<&str>,
+    ) -> AppResult<String> {
         let normalized_ua = user_agent.map(str::trim).filter(|ua| !ua.is_empty());
-        let cache_key = build_download_url_cache_key(drive_id, file_id, normalized_ua);
+        let scoped_ua = if self.scopes_by_user_agent(drive_id) {
+            normalized_ua
+        } else {
+            None
+        };
+        let cache_key = build_download_url_cache_key(drive_id, file_id, scoped_ua);
         if let Some(cached_url) = self.cache.get_download_url(&cache_key).await? {
             return Ok(cached_url);
         }
@@ -111,7 +283,8 @@ impl ResolveDownloadUrlService {
         let request = DownloadUrlRequest {
             drive_id: drive_id.to_owned(),
             remote_file_id: file_id.to_owned(),
-            user_agent: normalized_ua.map(str::to_owned),
+            provider_meta_json: provider_meta_json.map(str::to_owned),
+            user_agent: scoped_ua.map(str::to_owned),
         };
         let started_at = Instant::now();
         let result = self.resolve_uncached(&request, &cache_key).await;
@@ -136,6 +309,15 @@ impl ResolveDownloadUrlService {
         entry.complete(result.clone()).await;
         self.inflight.lock().await.remove(&cache_key);
         result
+    }
+
+    fn scopes_by_user_agent(&self, drive_id: &str) -> bool {
+        if let Some(registry) = &self.drive_registry
+            && let Some(drive) = registry.get_drive(drive_id)
+        {
+            return drive.capabilities.download_url_requires_user_agent;
+        }
+        self.source.scopes_download_url_by_user_agent(drive_id)
     }
 
     async fn resolve_uncached(

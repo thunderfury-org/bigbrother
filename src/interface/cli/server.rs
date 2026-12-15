@@ -4,9 +4,11 @@ use tracing::{error, info};
 
 use crate::{
     application::{
-        drive_auth::DriveAuthorizationService, import::MediaImporterHandle,
+        drive_auth::DriveAuthorizationService,
+        import::MediaImporterHandle,
         integration_check::IntegrationCheckService,
-        media_source_observation::ProcessObservationService, ports::CommunityCatalogHandle,
+        media_source_observation::ProcessObservationService,
+        ports::{CommunityCatalogHandle, MediaLibraryRepo},
         recorded_import::RecordedImportService,
     },
     error::{AppError, AppResult},
@@ -18,6 +20,7 @@ use crate::{
             EmbyProbeConfig, IntegrationProbeSnapshot, OpenaiProbeConfig, RuntimeIntegrationProbe,
             TelegramProbeConfig,
         },
+        repo::media_library::SeaOrmMediaLibraryRepository,
     },
     interface::{
         config_coordinator::{ConfigCoordinator, ConfigReloadHandler, EditableSection},
@@ -105,6 +108,14 @@ async fn run_with_shutdown_ctx(
     let business_runtime = ctx.business_runtime();
     let dynamic_gateway = business_runtime.dynamic_library_gateway();
     let drive_registry = business_runtime.drive_registry();
+    let media_library_repo: MediaLibraryRepo =
+        Arc::new(SeaOrmMediaLibraryRepository::new(db.clone()));
+    let download_url_service = MediaDownloadUrlService::new_with_library(
+        cache.clone(),
+        dynamic_gateway,
+        media_library_repo,
+        drive_registry,
+    );
 
     // Telegram
     let telegram_runtime =
@@ -148,8 +159,7 @@ async fn run_with_shutdown_ctx(
 
     let media_server = media::new_router(MediaServerContext::new(
         media_server_strm_path_prefix,
-        MediaDownloadUrlService::new(cache.clone(), dynamic_gateway.clone()),
-        drive_registry.clone(),
+        download_url_service.clone(),
     ));
 
     let delete_media_factory: telegram::DeleteMediaServiceFactory = {
@@ -206,9 +216,8 @@ async fn run_with_shutdown_ctx(
                 config.api_key.clone(),
                 config.advertise_base_url.clone(),
                 config.strm_path_prefix.clone(),
-                http::emby_proxy::PrimaryDriveDownloadUrlResolver {
-                    resolver: MediaDownloadUrlService::new(cache.clone(), dynamic_gateway.clone()),
-                    registry: drive_registry.clone(),
+                http::emby_proxy::DbFirstDownloadUrlResolver {
+                    resolver: download_url_service.clone(),
                 },
             )
             .expect("validated emby proxy config"),

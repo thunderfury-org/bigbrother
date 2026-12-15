@@ -38,6 +38,25 @@ impl SyncPathMapper {
             .to_owned()
             + ".strm"
     }
+
+    pub fn logical_rel_to_local_strm_path(
+        &self,
+        logical_rel_path: &str,
+        extension: &str,
+    ) -> String {
+        let local_root = self.local_root.trim_end_matches('/');
+        let rel = logical_rel_path.trim_start_matches('/');
+        let joined = if rel.is_empty() {
+            local_root.to_owned()
+        } else {
+            format!("{local_root}/{rel}")
+        };
+        joined
+            .strip_suffix(extension)
+            .unwrap_or(joined.as_str())
+            .to_owned()
+            + ".strm"
+    }
 }
 
 #[cfg(test)]

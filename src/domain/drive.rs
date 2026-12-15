@@ -24,14 +24,17 @@ impl DriveProviderKind {
             Self::Pan123 => DriveCapabilities {
                 supports_same_provider_share_save: true,
                 supported_hash_algorithms: &[DriveHashAlgorithm::Md5, DriveHashAlgorithm::Sha1],
+                download_url_requires_user_agent: false,
             },
             Self::Pan115 => DriveCapabilities {
                 supports_same_provider_share_save: true,
                 supported_hash_algorithms: &[DriveHashAlgorithm::Sha1],
+                download_url_requires_user_agent: true,
             },
             Self::Quark => DriveCapabilities {
                 supports_same_provider_share_save: true,
                 supported_hash_algorithms: &[DriveHashAlgorithm::Md5],
+                download_url_requires_user_agent: false,
             },
         }
     }
@@ -54,6 +57,7 @@ pub enum DriveHashAlgorithm {
 pub struct DriveCapabilities {
     pub supports_same_provider_share_save: bool,
     pub supported_hash_algorithms: &'static [DriveHashAlgorithm],
+    pub download_url_requires_user_agent: bool,
 }
 
 impl DriveCapabilities {
@@ -81,15 +85,18 @@ mod tests {
         assert!(pan123.supports_same_provider_share_save);
         assert!(pan123.supports_hash(&md5));
         assert!(pan123.supports_hash(&sha1));
+        assert!(!pan123.download_url_requires_user_agent);
 
         let pan115 = DriveProviderKind::Pan115.capabilities();
         assert!(pan115.supports_same_provider_share_save);
         assert!(!pan115.supports_hash(&md5));
         assert!(pan115.supports_hash(&sha1));
+        assert!(pan115.download_url_requires_user_agent);
 
         let quark = DriveProviderKind::Quark.capabilities();
         assert!(quark.supports_same_provider_share_save);
         assert!(quark.supports_hash(&md5));
         assert!(!quark.supports_hash(&sha1));
+        assert!(!quark.download_url_requires_user_agent);
     }
 }
