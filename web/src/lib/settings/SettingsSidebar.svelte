@@ -1,0 +1,328 @@
+<script lang="ts">
+  import Check from '@lucide/svelte/icons/check';
+  import Copy from '@lucide/svelte/icons/copy';
+  import FolderCog from '@lucide/svelte/icons/folder-cog';
+  import HardDrive from '@lucide/svelte/icons/hard-drive';
+  import Send from '@lucide/svelte/icons/send';
+  import Server from '@lucide/svelte/icons/server';
+  import {
+    SETTINGS_GROUPS,
+    type GroupIndicator,
+    type SettingsGroupId,
+  } from '../settingsState';
+  import { toasts } from '../toast.svelte';
+
+  interface Props {
+    activeGroup: SettingsGroupId;
+    configPath: string;
+    indicators: Record<SettingsGroupId, GroupIndicator | null>;
+    onSelect: (group: SettingsGroupId) => void;
+  }
+
+  let { activeGroup, configPath, indicators, onSelect }: Props = $props();
+
+  let copied = $state(false);
+  let navEl = $state<HTMLDivElement | null>(null);
+
+  $effect(() => {
+    const targetGroup = activeGroup;
+    if (!navEl || navEl.scrollWidth <= navEl.clientWidth) return;
+    const activeTab = navEl.querySelector<HTMLElement>(`[data-group="${targetGroup}"]`);
+    if (!activeTab) return;
+    const left = activeTab.offsetLeft - Math.max(0, (navEl.clientWidth - activeTab.offsetWidth) / 2);
+    navEl.scrollLeft = Math.max(0, left);
+  });
+
+  async function copyPath() {
+    try {
+      await navigator.clipboard.writeText(configPath);
+      copied = true;
+      toasts.success('已复制配置文件路径');
+      setTimeout(() => {
+        copied = false;
+      }, 2000);
+    } catch {
+      toasts.error('复制失败，请手动复制路径');
+    }
+  }
+</script>
+
+<aside class="sidebar" aria-label="设置分组导航">
+  <div bind:this={navEl} class="nav-rail" role="tablist" aria-label="系统设置分组">
+    {#each SETTINGS_GROUPS as group (group.id)}
+      {@const active = activeGroup === group.id}
+      {@const indicator = indicators[group.id]}
+      <button
+        type="button"
+        role="tab"
+        data-group={group.id}
+        aria-selected={active}
+        class="rail-item"
+        class:is-active={active}
+        onclick={() => onSelect(group.id)}
+      >
+        <span class="rail-icon" aria-hidden="true">
+          {#if group.id === 'drives'}
+            <HardDrive size={16} />
+          {:else if group.id === 'library'}
+            <FolderCog size={16} />
+          {:else if group.id === 'messaging'}
+            <Send size={16} />
+          {:else}
+            <Server size={16} />
+          {/if}
+        </span>
+        <span class="rail-text">
+          <span class="rail-title">{group.label}</span>
+          <span class="rail-sub">{group.sublabel}</span>
+        </span>
+        {#if indicator}
+          <span
+            class={`rail-dot is-${indicator.tone}`}
+            title={indicator.title}
+            aria-label={indicator.title}
+          ></span>
+        {/if}
+      </button>
+    {/each}
+  </div>
+
+  <div class="sidebar-footer">
+    <div class="footer-head">
+      <span class="footer-caption">配置文件</span>
+      <button
+        type="button"
+        class="copy-btn"
+        onclick={() => void copyPath()}
+        title="复制配置文件路径"
+        aria-label="复制配置文件路径"
+      >
+        {#if copied}
+          <Check size={12} />
+          <span>已复制</span>
+        {:else}
+          <Copy size={12} />
+          <span>复制</span>
+        {/if}
+      </button>
+    </div>
+    <p class="footer-path mono" title={configPath}>{configPath}</p>
+  </div>
+</aside>
+
+<style>
+  .sidebar {
+    width: 236px;
+    position: sticky;
+    top: 84px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    flex-shrink: 0;
+  }
+
+  .nav-rail {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .rail-item {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    padding: 10px 12px 10px 14px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--color-bb-muted);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .rail-item:hover:not(.is-active) {
+    background: rgba(255, 255, 255, 0.035);
+    color: #f8fafc;
+  }
+
+  .rail-item.is-active {
+    background: var(--color-bb-surface);
+    border-color: var(--color-bb-line);
+    color: #ffffff;
+  }
+
+  .rail-item.is-active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--color-bb-mark);
+  }
+
+  .rail-icon {
+    margin-top: 2px;
+    flex-shrink: 0;
+    color: inherit;
+  }
+
+  .rail-item.is-active .rail-icon {
+    color: var(--color-bb-mark);
+  }
+
+  .rail-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .rail-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: inherit;
+  }
+
+  .rail-sub {
+    font-size: 11.5px;
+    line-height: 1.35;
+    color: var(--color-bb-subtle);
+  }
+
+  .rail-item.is-active .rail-sub {
+    color: var(--color-bb-muted);
+  }
+
+  .rail-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-top: 6px;
+    flex-shrink: 0;
+  }
+
+  .rail-dot.is-danger {
+    background: #fb7185;
+  }
+
+  .rail-dot.is-dirty,
+  .rail-dot.is-warn {
+    background: #fbbf24;
+  }
+
+  .sidebar-footer {
+    padding: 14px 12px 0;
+    border-top: 1px solid var(--color-bb-line);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .footer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .footer-caption {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--color-bb-muted);
+  }
+
+  .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border: 1px solid var(--color-bb-line);
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--color-bb-muted);
+    font-size: 11px;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .copy-btn:hover {
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+
+  .footer-path {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--color-bb-subtle);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 768px) {
+    .sidebar {
+      width: 100%;
+      position: static;
+    }
+
+    .nav-rail {
+      flex-direction: row;
+      overflow-x: auto;
+      gap: 6px;
+      padding: 4px;
+      background: rgba(0, 0, 0, 0.25);
+      border: 1px solid var(--color-bb-line);
+      border-radius: 9px;
+      scrollbar-width: none;
+    }
+
+    .nav-rail::-webkit-scrollbar {
+      display: none;
+    }
+
+    .nav-rail::after {
+      content: "";
+      flex: 0 0 2px;
+    }
+
+    .rail-item {
+      width: auto;
+      flex: 0 0 auto;
+      align-items: center;
+      padding: 7px 12px;
+      border-radius: 6px;
+    }
+
+    .rail-item.is-active {
+      background: var(--color-bb-panel);
+    }
+
+    .rail-item.is-active::before {
+      display: none;
+    }
+
+    .rail-icon {
+      margin-top: 0;
+    }
+
+    .rail-sub {
+      display: none;
+    }
+
+    .rail-dot {
+      margin-top: 0;
+    }
+
+    .sidebar-footer {
+      display: none;
+    }
+  }
+</style>

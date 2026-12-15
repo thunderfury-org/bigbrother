@@ -1,15 +1,18 @@
 <script lang="ts">
+  import Eye from '@lucide/svelte/icons/eye';
+  import EyeOff from '@lucide/svelte/icons/eye-off';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Undo2 from '@lucide/svelte/icons/undo-2';
   import {
     cancelSecretClear,
     markSecretClear,
     secretPlaceholder,
-    secretStatusSummary,
+    secretStatusBadgeParts,
     setSecretInput,
     type SecretFieldState,
     type SecretKind,
   } from './settingsState';
+  import './settings/settings.css';
 
   interface Props {
     id: string;
@@ -33,39 +36,71 @@
     onchange,
   }: Props = $props();
 
-  const summary = $derived(secretStatusSummary(field, kind));
+  let showDraft = $state(false);
+
+  $effect(() => {
+    if (field.input.length === 0 || field.pendingClear) {
+      showDraft = false;
+    }
+  });
+
+  const badge = $derived(secretStatusBadgeParts(field, kind));
   const placeholder = $derived(secretPlaceholder(field, kind));
   const canClear = $derived(
     !field.pendingClear && (field.status.configured || field.input.length > 0),
   );
-  const badgeClass = $derived(
-    field.pendingClear
-      ? 'secret-badge is-clear'
-      : field.input.length > 0
-        ? 'secret-badge is-pending'
-        : field.status.configured
-          ? 'secret-badge is-configured'
-          : 'secret-badge is-empty',
-  );
+  const canRevealDraft = $derived(field.input.length > 0 && !field.pendingClear);
 </script>
 
-<div class="field">
+<div class="s-field">
   <div class="secret-head">
-    <label class="field-label" for={id}>{label}</label>
-    <span class={badgeClass}>{summary}</span>
+    <label class="s-label" for={id}>{label}</label>
+    <span
+      class="secret-badge"
+      class:is-configured={badge.tone === 'configured'}
+      class:is-pending={badge.tone === 'pending'}
+      class:is-clear={badge.tone === 'clear'}
+      class:is-empty={badge.tone === 'empty'}
+    >
+      <span>{badge.label}</span>
+      {#if badge.preview}
+        <span class="mono tabular-nums secret-preview">{badge.preview}</span>
+      {/if}
+    </span>
   </div>
+
   <div class="secret-row">
-    <input
-      {id}
-      type="password"
-      autocomplete="new-password"
-      class="input secret-input"
-      class:is-invalid={Boolean(error)}
-      value={field.input}
-      {placeholder}
-      {disabled}
-      oninput={(e) => onchange(setSecretInput(field, e.currentTarget.value))}
-    />
+    <div class="secret-input-wrap">
+      <input
+        {id}
+        type={canRevealDraft && showDraft ? 'text' : 'password'}
+        autocomplete="new-password"
+        class="s-input secret-input"
+        class:has-eye={canRevealDraft}
+        class:is-invalid={Boolean(error)}
+        value={field.input}
+        {placeholder}
+        {disabled}
+        oninput={(e) => onchange(setSecretInput(field, e.currentTarget.value))}
+      />
+      {#if canRevealDraft}
+        <button
+          type="button"
+          class="secret-eye-btn"
+          {disabled}
+          aria-label={showDraft ? '隐藏输入内容' : '显示输入内容'}
+          title={showDraft ? '隐藏输入内容' : '显示输入内容'}
+          onclick={() => (showDraft = !showDraft)}
+        >
+          {#if showDraft}
+            <EyeOff size={15} />
+          {:else}
+            <Eye size={15} />
+          {/if}
+        </button>
+      {/if}
+    </div>
+
     {#if field.pendingClear}
       <button
         type="button"
@@ -88,10 +123,11 @@
       </button>
     {/if}
   </div>
+
   {#if error}
-    <p class="field-error">{error}</p>
+    <p class="s-error">{error}</p>
   {:else if hint}
-    <p class="field-hint">{hint}</p>
+    <p class="s-hint">{hint}</p>
   {/if}
 </div>
 
@@ -105,11 +141,13 @@
   }
 
   .secret-badge {
-    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
     font-weight: 600;
-    font-family: var(--font-mono);
-    padding: 1px 7px;
-    border-radius: 4px;
+    padding: 2px 8px;
+    border-radius: 5px;
     border: 1px solid var(--color-bb-line);
     color: var(--color-bb-muted);
     background: rgba(255, 255, 255, 0.04);
@@ -118,19 +156,24 @@
   .secret-badge.is-configured {
     color: #34d399;
     background: rgba(16, 185, 129, 0.1);
-    border-color: rgba(16, 185, 129, 0.25);
+    border-color: rgba(16, 185, 129, 0.24);
   }
 
   .secret-badge.is-pending {
     color: #fbbf24;
-    background: rgba(245, 158, 11, 0.12);
+    background: rgba(245, 158, 11, 0.11);
     border-color: rgba(245, 158, 11, 0.28);
   }
 
   .secret-badge.is-clear {
     color: #fb7185;
-    background: rgba(244, 63, 94, 0.12);
+    background: rgba(244, 63, 94, 0.11);
     border-color: rgba(244, 63, 94, 0.28);
+  }
+
+  .secret-preview {
+    font-size: 11px;
+    opacity: 0.9;
   }
 
   .secret-row {
@@ -139,24 +182,41 @@
     gap: 8px;
   }
 
-  .secret-input {
+  .secret-input-wrap {
+    position: relative;
     flex: 1;
     min-width: 0;
+    display: flex;
+    align-items: center;
   }
 
-  .secret-input.is-invalid {
-    border-color: rgba(244, 63, 94, 0.65);
+  .secret-input.has-eye {
+    padding-right: 36px;
   }
 
-  .field-hint {
-    margin: 2px 0 0;
-    font-size: 12px;
+  .secret-eye-btn {
+    position: absolute;
+    right: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
     color: var(--color-bb-muted);
+    cursor: pointer;
+    transition: color 0.15s ease, background-color 0.15s ease;
   }
 
-  .field-error {
-    margin: 2px 0 0;
-    font-size: 12px;
-    color: #fb7185;
+  .secret-eye-btn:hover:not(:disabled) {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .secret-eye-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
   }
 </style>

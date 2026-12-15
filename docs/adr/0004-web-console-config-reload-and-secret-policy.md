@@ -40,7 +40,7 @@ Supporting zero-configuration onboarding and managing drive authorization, exter
 
 ### Console navigation
 
-- Add a single top-level navigation item, `系统设置` (`/settings`), placing Drive & Community authorization on the first tab and showing top status banners when Pan123 is unauthorized or restart-required settings are pending.
+- Add a single top-level navigation item, `系统设置` (`/settings`), organized as a left navigation rail (collapsing to a horizontal strip on mobile) with `网盘与来源` (Drive & Sources, featuring unified Pan123 authorization and credentials) as the first group, paired with a unified top readiness strip that surfaces Pan123 authorization attention and pending-restart notices.
 
 ## Considered Options
 
