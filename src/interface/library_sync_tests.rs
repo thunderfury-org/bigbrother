@@ -10,8 +10,7 @@ use crate::{
         library_locks::LibraryLockCoordinator,
         ports::{
             DriveRegistry, DriveRegistryHandle, FileStore, LibraryGateway, LibraryMediaUpdate,
-            LibraryUpdateNotifier, LocalEntry, MediaDirectoryRecord, MediaLibraryRepo,
-            RegisteredDrive,
+            LibraryUpdateNotifier, LocalEntry, MediaLibraryRepo, RegisteredDrive,
         },
         sync_strm::{SyncStrmConfig, SyncTarget},
     },
@@ -67,9 +66,6 @@ impl LibraryGateway for StubRemote {
     }
     async fn download_library_file(&self, _file_id: &str, _local_path: &str) -> AppResult<()> {
         Ok(())
-    }
-    async fn search_media_dirs(&self, _keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>> {
-        unimplemented!()
     }
 }
 

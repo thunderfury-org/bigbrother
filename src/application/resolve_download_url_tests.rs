@@ -309,9 +309,9 @@ mod target_resolution_tests {
         application::ports::{
             CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
             DriveFileSyncState, DriveFileUpsert, DriveRegistry, DriveRegistryHandle,
-            LibraryFileRecord, LibraryFileWithDriveRecord, LibraryGateway, MediaDirectoryRecord,
-            MediaItemRecord, MediaItemSummary, MediaItemTree, MediaLibraryRepo,
-            MediaLibraryRepository, ReconcileInventoryResult, RegisteredDrive,
+            LibraryFileRecord, LibraryFileWithDriveRecord, LibraryGateway, MediaItemRecord,
+            MediaItemSummary, MediaItemTree, MediaLibraryRepo, MediaLibraryRepository,
+            ReconcileInventoryResult, RegisteredDrive,
         },
         domain::{
             drive::DriveProviderKind, import::LibraryFile, library::LibraryFileRole,
@@ -357,9 +357,6 @@ mod target_resolution_tests {
         }
         async fn download_library_file(&self, _file_id: &str, _local_path: &str) -> AppResult<()> {
             Ok(())
-        }
-        async fn search_media_dirs(&self, _keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>> {
-            Ok(Vec::new())
         }
     }
 
@@ -562,6 +559,12 @@ mod target_resolution_tests {
             &self,
             _media_type: MediaType,
             _tmdb_id: u32,
+        ) -> AppResult<Option<MediaItemTree>> {
+            unimplemented!()
+        }
+        async fn get_media_item_tree_by_id(
+            &self,
+            _media_item_id: i64,
         ) -> AppResult<Option<MediaItemTree>> {
             unimplemented!()
         }

@@ -4,7 +4,10 @@ use teloxide::prelude::*;
 use tracing::{error, info, warn};
 
 use crate::{
-    application::ports::{Message as OutboundMessage, MessageSender},
+    application::{
+        delete_media::DeleteMediaService,
+        ports::{Message as OutboundMessage, MessageSender},
+    },
     error::{AppError, AppResult},
     infrastructure::event_bus::EventBus,
     interface::{
@@ -13,6 +16,7 @@ use crate::{
         runtime::NotifyService,
     },
 };
+pub(crate) mod delete;
 pub(crate) mod delivery;
 pub(crate) mod document_stage;
 pub mod export;
@@ -273,12 +277,15 @@ impl ConfigReloadHandler for TelegramRuntimeHandle {
     }
 }
 
+pub(crate) type DeleteMediaServiceFactory = Arc<dyn Fn() -> DeleteMediaService + Send + Sync>;
+
 #[derive(Clone)]
 pub(crate) struct BotRuntime {
     pub telegram: TelegramRuntimeHandle,
     notify: NotifyService,
     event_bus: EventBus,
     document_stage: TelegramDocumentStage,
+    delete_media_factory: Option<DeleteMediaServiceFactory>,
 }
 
 pub(crate) struct BotRuntimeArgs {
@@ -286,6 +293,7 @@ pub(crate) struct BotRuntimeArgs {
     pub notify_service: NotifyService,
     pub event_bus: EventBus,
     pub document_stage: TelegramDocumentStage,
+    pub delete_media_factory: Option<DeleteMediaServiceFactory>,
 }
 
 impl BotRuntime {
@@ -295,6 +303,7 @@ impl BotRuntime {
             notify: args.notify_service,
             event_bus: args.event_bus,
             document_stage: args.document_stage,
+            delete_media_factory: args.delete_media_factory,
         }
     }
 
@@ -312,6 +321,10 @@ impl BotRuntime {
 
     fn document_stage(&self) -> &TelegramDocumentStage {
         &self.document_stage
+    }
+
+    pub(super) fn snapshot_delete_media_service(&self) -> Option<DeleteMediaService> {
+        self.delete_media_factory.as_ref().map(|factory| factory())
     }
 }
 
@@ -440,7 +453,8 @@ async fn run_session_with_retry(
 ) {
     let handler = dptree::entry()
         .branch(Update::filter_channel_post().endpoint(handle_channel_post))
-        .branch(Update::filter_message().endpoint(handle_message));
+        .branch(Update::filter_message().endpoint(handle_message))
+        .branch(Update::filter_callback_query().endpoint(delete::handle_delete_callback_query));
 
     let mut backoff = initial_retry_delay;
     let max_backoff = Duration::from_secs(60);
@@ -595,6 +609,12 @@ async fn handle_message(
     if msg.from.as_ref().is_none_or(|u| u.id != authorized_user_id) {
         info!("Ignoring message from unauthorized user: {:?}", msg.from);
         return Ok(());
+    }
+
+    if let Some(text) = msg.text()
+        && let Some(keyword) = delete::parse_delete_command(text)
+    {
+        return delete::handle_delete_command(&bot, &runtime, &msg, keyword).await;
     }
 
     let sources = file_index::extract_media_sources(&msg);

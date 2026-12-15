@@ -1,6 +1,3 @@
-// Interim ADR-0006 (#215): wired into import, sync, and delete services in #218-#220.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::{
     collections::{BTreeSet, HashMap},
     future::Future,
@@ -29,12 +26,15 @@ pub struct MediaLockKey {
     pub tmdb_id: u32,
 }
 
+// Interim ADR-0006 (#215): drive_dir locks consumed by #219 import dir creation.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DriveDirLockKey {
     pub drive_id: String,
     pub normalized_remote_path: String,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl DriveDirLockKey {
     pub fn new(drive_id: impl Into<String>, remote_path: &str) -> Self {
         Self {
@@ -236,6 +236,7 @@ struct CoordinatorInner {
 
 /// Explicit per-operation lock-ordering session that enforces `Drive -> Media -> DriveDir`
 /// across `.await` points without requiring task-local wrappers.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone)]
 pub struct LibraryLockSession {
     coordinator: LibraryLockCoordinator,
@@ -263,6 +264,7 @@ pub struct MediaLockGuard {
     order: Option<Arc<StdMutex<LockOrderState>>>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct DriveDirLockGuard {
     _guard: OwnedMutexGuard<()>,
     _reservation: OrderReservation,
@@ -273,6 +275,7 @@ impl LibraryLockCoordinator {
         Self::default()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn session(&self) -> LibraryLockSession {
         LibraryLockSession {
             coordinator: self.clone(),
@@ -282,6 +285,7 @@ impl LibraryLockCoordinator {
 
     /// Runs `fut` inside a task-local lock-order scope so direct `coordinator.acquire_*` calls
     /// also enforce `Drive -> Media -> DriveDir` ordering.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn with_lock_order_scope<F, T>(fut: F) -> T
     where
         F: Future<Output = T>,
@@ -291,12 +295,14 @@ impl LibraryLockCoordinator {
             .await
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn acquire_drive_shared(&self, drive_id: &str) -> AppResult<DriveSharedGuard> {
         let task_order = TASK_LOCK_ORDER.try_with(Arc::clone).ok();
         self.acquire_drive_shared_with_order(drive_id, task_order)
             .await
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn acquire_drives_shared(
         &self,
         drive_ids: &[&str],
@@ -322,6 +328,7 @@ impl LibraryLockCoordinator {
             .await
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn acquire_drive_dir(
         &self,
         drive_id: &str,
@@ -422,6 +429,7 @@ impl LibraryLockCoordinator {
         })
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn acquire_drive_dir_with_order(
         &self,
         drive_id: &str,
@@ -455,6 +463,7 @@ impl LibraryLockCoordinator {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl LibraryLockSession {
     pub async fn acquire_drive_shared(&self, drive_id: &str) -> AppResult<DriveSharedGuard> {
         self.coordinator
@@ -487,6 +496,7 @@ impl LibraryLockSession {
             .await
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn acquire_drive_dir(
         &self,
         drive_id: &str,
@@ -498,6 +508,7 @@ impl LibraryLockSession {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl DriveSharedGuard {
     pub async fn acquire_media(
         &self,
@@ -509,6 +520,7 @@ impl DriveSharedGuard {
             .await
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn acquire_drive_dir(
         &self,
         drive_id: &str,
@@ -520,6 +532,7 @@ impl DriveSharedGuard {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl DriveExclusiveGuard {
     pub async fn acquire_media(
         &self,
@@ -531,6 +544,7 @@ impl DriveExclusiveGuard {
             .await
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn acquire_drive_dir(
         &self,
         drive_id: &str,
@@ -542,7 +556,9 @@ impl DriveExclusiveGuard {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl MediaLockGuard {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn acquire_drive_dir(
         &self,
         drive_id: &str,

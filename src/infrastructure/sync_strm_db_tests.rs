@@ -10,10 +10,9 @@ use crate::{
         library_locks::LibraryLockCoordinator,
         ports::{
             CommitLibraryFileInput, DriveFileSyncState, DriveFileUpsert, DriveRegistry,
-            DriveRegistryHandle, EpisodeSlotInput, FileStore, LibraryFileMetadataInput,
-            LibraryGateway, LibraryMediaUpdateKind, LibraryUpdateNotifierHandle, LocalEntry,
-            MediaDirectoryRecord, MediaItemUpsert, MediaLibraryRepo, MediaLibraryRepository,
-            NoopLibraryUpdateNotifier, RegisteredDrive,
+            DriveRegistryHandle, FileStore, LibraryFileMetadataInput, LibraryGateway,
+            LibraryMediaUpdateKind, LibraryUpdateNotifierHandle, LocalEntry, MediaItemUpsert,
+            MediaLibraryRepo, NoopLibraryUpdateNotifier, RegisteredDrive,
             library_update::test_support::RecordingLibraryUpdateNotifier,
         },
         sync_strm::{DriveSyncStatus, SyncStrmConfig, SyncStrmService, SyncTarget},
@@ -94,9 +93,6 @@ impl LibraryGateway for MockRemote {
             .unwrap()
             .push((file_id.to_owned(), local_path.to_owned()));
         Ok(())
-    }
-    async fn search_media_dirs(&self, _k: &str) -> AppResult<Vec<MediaDirectoryRecord>> {
-        unimplemented!()
     }
 }
 

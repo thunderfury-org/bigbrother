@@ -10,11 +10,10 @@ use crate::{
         library_locks::LibraryLockCoordinator,
         ports::{
             CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
-            DriveFileSyncState, DriveFileUpsert, DriveRegistry, DriveRegistryHandle,
-            LibraryFileRecord, LibraryFileWithDriveRecord, LibraryGateway, LibraryMediaUpdate,
-            LibraryMediaUpdateKind, LibraryUpdateNotifierHandle, LocalEntry, MediaDirectoryRecord,
-            MediaEpisodeRecord, MediaItemRecord, MediaItemSummary, MediaItemTree, MediaLibraryRepo,
-            MediaLibraryRepository, MediaSeasonRecord, NoopLibraryUpdateNotifier,
+            DriveFileSyncState, DriveFileUpsert, DriveRegistry, DriveRegistryHandle, FileStore,
+            LibraryFileRecord, LibraryFileWithDriveRecord, LibraryGateway,
+            LibraryUpdateNotifierHandle, LocalEntry, MediaItemRecord, MediaItemSummary,
+            MediaItemTree, MediaLibraryRepo, MediaLibraryRepository, NoopLibraryUpdateNotifier,
             ReconcileInventoryResult, RegisteredDrive,
             library_update::test_support::RecordingLibraryUpdateNotifier,
         },
@@ -106,10 +105,6 @@ impl LibraryGateway for FakeRemote {
             .unwrap()
             .push((file_id.to_owned(), local_path.to_string()));
         Ok(())
-    }
-
-    async fn search_media_dirs(&self, _keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>> {
-        unimplemented!()
     }
 }
 
@@ -663,6 +658,12 @@ impl MediaLibraryRepository for InMemoryMediaLibraryRepo {
         &self,
         _media_type: MediaType,
         _tmdb_id: u32,
+    ) -> AppResult<Option<MediaItemTree>> {
+        unimplemented!()
+    }
+    async fn get_media_item_tree_by_id(
+        &self,
+        _media_item_id: i64,
     ) -> AppResult<Option<MediaItemTree>> {
         unimplemented!()
     }

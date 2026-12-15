@@ -1223,21 +1223,39 @@ library:
                     }),
                 ],
                 "10" => vec![serde_json::json!({
+                    "fileId": 100,
+                    "filename": "MovieA (2024) {tmdb-10001}",
+                    "type": 1,
+                    "size": 0,
+                    "etag": "e100",
+                    "parentFileId": 10,
+                    "trashed": 0
+                })],
+                "100" => vec![serde_json::json!({
                     "fileId": 101,
                     "filename": "MovieA.2024.mkv",
                     "type": 0,
                     "size": 100,
                     "etag": "e101",
-                    "parentFileId": 10,
+                    "parentFileId": 100,
                     "trashed": 0
                 })],
                 "20" => vec![serde_json::json!({
+                    "fileId": 200,
+                    "filename": "MovieB (2025) {tmdb-10002}",
+                    "type": 1,
+                    "size": 0,
+                    "etag": "e200",
+                    "parentFileId": 20,
+                    "trashed": 0
+                })],
+                "200" => vec![serde_json::json!({
                     "fileId": 201,
                     "filename": "MovieB.2025.mkv",
                     "type": 0,
                     "size": 200,
                     "etag": "e201",
-                    "parentFileId": 20,
+                    "parentFileId": 200,
                     "trashed": 0
                 })],
                 _ => Vec::new(),
@@ -1260,7 +1278,7 @@ library:
         .and(path("/emby/Library/Media/Updated"))
         .and(header("X-Emby-Token", "emby-tok-1"))
         .and(body_json(serde_json::json!({
-            "Updates": [{ "Path": "/emby_v1/MovieA.2024.strm", "UpdateType": "Created" }]
+            "Updates": [{ "Path": "/emby_v1/MovieA (2024) {tmdb-10001}/MovieA.2024.strm", "UpdateType": "Created" }]
         })))
         .respond_with(ResponseTemplate::new(204))
         .expect(1)
@@ -1271,7 +1289,7 @@ library:
         .and(path("/emby/Library/Media/Updated"))
         .and(header("X-Emby-Token", "emby-tok-2"))
         .and(body_json(serde_json::json!({
-            "Updates": [{ "Path": "/emby_v2/MovieB.2025.strm", "UpdateType": "Created" }]
+            "Updates": [{ "Path": "/emby_v2/MovieB (2025) {tmdb-10002}/MovieB.2025.strm", "UpdateType": "Created" }]
         })))
         .respond_with(ResponseTemplate::new(204))
         .expect(1)
@@ -1301,10 +1319,11 @@ library:
     // 1. Initial: emby disabled, writes local_v1
     let sync1 = run_sync().await;
     assert_eq!(sync1["status"], "succeeded");
-    assert!(local_v1.join("MovieA.2024.strm").exists());
+    let strm_v1 = local_v1.join("MovieA (2024) {tmdb-10001}/MovieA.2024.strm");
+    assert!(strm_v1.exists());
 
     // 2. Enable Emby v1 + remove local_v1 strm so next sync emits Created to emby_v1
-    fs::remove_file(local_v1.join("MovieA.2024.strm")).unwrap();
+    fs::remove_file(&strm_v1).unwrap();
     assert_eq!(
         client
             .put(format!("{console_base}/api/config/emby"))
@@ -1379,10 +1398,11 @@ library:
     );
     let sync3 = run_sync().await;
     assert_eq!(sync3["status"], "succeeded");
-    assert!(local_v2.join("MovieB.2025.strm").exists());
+    let strm_v2 = local_v2.join("MovieB (2025) {tmdb-10002}/MovieB.2025.strm");
+    assert!(strm_v2.exists());
 
     // 4. Disable Emby again -> remove strm and resync should not hit emby_v2 (expect(1) holds)
-    fs::remove_file(local_v2.join("MovieB.2025.strm")).unwrap();
+    fs::remove_file(&strm_v2).unwrap();
     assert_eq!(
         client
             .put(format!("{console_base}/api/config/emby"))
@@ -1403,7 +1423,7 @@ library:
     );
     let sync4 = run_sync().await;
     assert_eq!(sync4["status"], "succeeded");
-    assert!(local_v2.join("MovieB.2025.strm").exists());
+    assert!(strm_v2.exists());
 
     emby_v1.verify().await;
     emby_v2.verify().await;
@@ -1509,7 +1529,7 @@ library:
                         "data": {
                             "lastFileId": -1,
                             "fileList": [
-                                {"fileId": 101, "filename": "SyncOne.2024.mkv", "type": 0, "size": 100, "etag": "e101", "parentFileId": 10, "trashed": 0}
+                                {"fileId": 110, "filename": "SyncOne (2024) {tmdb-10003}", "type": 1, "size": 0, "etag": "e110", "parentFileId": 10, "trashed": 0}
                             ]
                         }
                     }));
@@ -1520,13 +1540,33 @@ library:
                         resp
                     }
                 }
+                "110" => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "code": 0,
+                    "message": "ok",
+                    "data": {
+                        "lastFileId": -1,
+                        "fileList": [
+                            {"fileId": 101, "filename": "SyncOne.2024.mkv", "type": 0, "size": 100, "etag": "e101", "parentFileId": 110, "trashed": 0}
+                        ]
+                    }
+                })),
                 "20" => ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "code": 0,
                     "message": "ok",
                     "data": {
                         "lastFileId": -1,
                         "fileList": [
-                            {"fileId": 201, "filename": "SyncTwo.2025.mkv", "type": 0, "size": 200, "etag": "e201", "parentFileId": 20, "trashed": 0}
+                            {"fileId": 120, "filename": "SyncTwo (2025) {tmdb-10004}", "type": 1, "size": 0, "etag": "e120", "parentFileId": 20, "trashed": 0}
+                        ]
+                    }
+                })),
+                "120" => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "code": 0,
+                    "message": "ok",
+                    "data": {
+                        "lastFileId": -1,
+                        "fileList": [
+                            {"fileId": 201, "filename": "SyncTwo.2025.mkv", "type": 0, "size": 200, "etag": "e201", "parentFileId": 120, "trashed": 0}
                         ]
                     }
                 })),
@@ -1671,7 +1711,7 @@ library:
     Mock::given(method("POST"))
         .and(path("/emby/Library/Media/Updated"))
         .and(body_json(serde_json::json!({
-            "Updates": [{ "Path": "/emby_v1/SyncOne.2024.strm", "UpdateType": "Created" }]
+            "Updates": [{ "Path": "/emby_v1/SyncOne (2024) {tmdb-10003}/SyncOne.2024.strm", "UpdateType": "Created" }]
         })))
         .respond_with(ResponseTemplate::new(204))
         .expect(1)
@@ -1681,7 +1721,7 @@ library:
     Mock::given(method("POST"))
         .and(path("/emby/Library/Media/Updated"))
         .and(body_json(serde_json::json!({
-            "Updates": [{ "Path": "/emby_v2/SyncTwo.2025.strm", "UpdateType": "Created" }]
+            "Updates": [{ "Path": "/emby_v2/SyncTwo (2025) {tmdb-10004}/SyncTwo.2025.strm", "UpdateType": "Created" }]
         })))
         .respond_with(ResponseTemplate::new(204))
         .expect(1)
@@ -1796,8 +1836,16 @@ library:
         wait_for_sync_idle(&client, &console_base).await["status"],
         "succeeded"
     );
-    assert!(local_v1.join("SyncOne.2024.strm").exists());
-    assert!(!local_v2.join("SyncOne.2024.strm").exists());
+    assert!(
+        local_v1
+            .join("SyncOne (2024) {tmdb-10003}/SyncOne.2024.strm")
+            .exists()
+    );
+    assert!(
+        !local_v2
+            .join("SyncOne (2024) {tmdb-10003}/SyncOne.2024.strm")
+            .exists()
+    );
 
     // Subsequent sync uses v2 snapshot
     assert_eq!(
@@ -1813,7 +1861,11 @@ library:
         wait_for_sync_idle(&client, &console_base).await["status"],
         "succeeded"
     );
-    assert!(local_v2.join("SyncTwo.2025.strm").exists());
+    assert!(
+        local_v2
+            .join("SyncTwo (2025) {tmdb-10004}/SyncTwo.2025.strm")
+            .exists()
+    );
 
     // B. Media import isolation: start import while tmdb_v1 + library_v2 + emby_v2 are active,
     // save tmdb_v2 + library_v3 + emby_v3 mid-identify without blocking; first import must finish
@@ -2102,19 +2154,8 @@ library:
     )
     .await;
 
-    // 1. Alice triggers OAuth and warms dir cache (/Media -> 100)
-    let alice_dirs: serde_json::Value = client
-        .get(format!("{console_base}/api/media-dirs"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(
-        alice_dirs["items"][0]["display_name"],
-        "Alice Movie (2024) {tmdb-1}"
-    );
+    // 1. Alice triggers OAuth and warms dir cache (/Media -> 100) via library sync
+    run_library_sync_to_completion(&client, &console_base).await;
     assert_eq!(root_queries_alice.load(Ordering::SeqCst), 1);
     assert!(
         fs::read_to_string(&token_file)
@@ -2128,7 +2169,7 @@ library:
 
     // Mount Bob's OAuth on auth_a & open_api BEFORE saving username=bob, with expect(1)
     // so we prove saving credentials does NOT trigger external login, and the subsequent
-    // /api/media-dirs triggers exactly 1 OAuth flow!
+    // library sync triggers exactly 1 OAuth flow!
     mount_pan123_oauth_flow(
         &auth_a,
         &open_api,
@@ -2168,18 +2209,7 @@ library:
         "saving username must NOT automatically trigger external OAuth login"
     );
 
-    let bob_dirs_a: serde_json::Value = client
-        .get(format!("{console_base}/api/media-dirs"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(
-        bob_dirs_a["items"][0]["display_name"],
-        "Bob Movie A (2024) {tmdb-2}"
-    );
+    run_library_sync_to_completion(&client, &console_base).await;
     assert_eq!(
         root_queries_bob_a.load(Ordering::SeqCst),
         1,
@@ -2230,18 +2260,7 @@ library:
         "saving auth_server_base_url must NOT trigger external OAuth login"
     );
 
-    let bob_dirs_b: serde_json::Value = client
-        .get(format!("{console_base}/api/media-dirs"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(
-        bob_dirs_b["items"][0]["display_name"],
-        "Bob Movie B (2024) {tmdb-3}"
-    );
+    run_library_sync_to_completion(&client, &console_base).await;
     assert_eq!(
         root_queries_bob_b.load(Ordering::SeqCst),
         1,
@@ -2277,18 +2296,7 @@ library:
         "password-only update should keep existing disk token cache"
     );
 
-    let bob_dirs_cached: serde_json::Value = client
-        .get(format!("{console_base}/api/media-dirs"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(
-        bob_dirs_cached["items"][0]["display_name"],
-        "Bob Movie B (2024) {tmdb-3}"
-    );
+    run_library_sync_to_completion(&client, &console_base).await;
     assert_eq!(
         root_queries_bob_b.load(Ordering::SeqCst),
         1,
@@ -2310,6 +2318,9 @@ struct MockTelegramServer {
     get_file_ids: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     downloaded_files: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     sent_messages: std::sync::Arc<std::sync::Mutex<Vec<(i64, String)>>>,
+    sent_message_payloads: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    edited_messages: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    callback_answers: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
     activity: std::sync::Arc<tokio::sync::Notify>,
 }
 
@@ -2436,6 +2447,7 @@ impl MockTelegramServer {
 
         struct SendMessageResponder {
             sent_messages: Arc<Mutex<Vec<(i64, String)>>>,
+            sent_message_payloads: Arc<Mutex<Vec<serde_json::Value>>>,
             activity: Arc<Notify>,
         }
         impl Respond for SendMessageResponder {
@@ -2455,6 +2467,7 @@ impl MockTelegramServer {
                     .lock()
                     .unwrap()
                     .push((chat_id, text.clone()));
+                self.sent_message_payloads.lock().unwrap().push(body);
                 self.activity.notify_waiters();
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "ok": true,
@@ -2471,6 +2484,57 @@ impl MockTelegramServer {
             }
         }
 
+        struct EditMessageResponder {
+            edited_messages: Arc<Mutex<Vec<serde_json::Value>>>,
+            activity: Arc<Notify>,
+        }
+        impl Respond for EditMessageResponder {
+            fn respond(&self, request: &Request) -> ResponseTemplate {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&request.body).unwrap_or_default();
+                let chat_id = body
+                    .get("chat_id")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or_default();
+                let text = body
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                self.edited_messages.lock().unwrap().push(body);
+                self.activity.notify_waiters();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "ok": true,
+                    "result": {
+                        "message_id": 900,
+                        "date": 1_700_000_000,
+                        "chat": {
+                            "id": chat_id,
+                            "type": "private"
+                        },
+                        "text": text
+                    }
+                }))
+            }
+        }
+
+        struct AnswerCallbackResponder {
+            callback_answers: Arc<Mutex<Vec<serde_json::Value>>>,
+            activity: Arc<Notify>,
+        }
+        impl Respond for AnswerCallbackResponder {
+            fn respond(&self, request: &Request) -> ResponseTemplate {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&request.body).unwrap_or_default();
+                self.callback_answers.lock().unwrap().push(body);
+                self.activity.notify_waiters();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "ok": true,
+                    "result": true
+                }))
+            }
+        }
+
         let server = MockServer::start().await;
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         let next_id = Arc::new(AtomicI64::new(1));
@@ -2480,6 +2544,9 @@ impl MockTelegramServer {
         let get_file_ids = Arc::new(Mutex::new(Vec::new()));
         let downloaded_files = Arc::new(Mutex::new(Vec::new()));
         let sent_messages = Arc::new(Mutex::new(Vec::new()));
+        let sent_message_payloads = Arc::new(Mutex::new(Vec::new()));
+        let edited_messages = Arc::new(Mutex::new(Vec::new()));
+        let callback_answers = Arc::new(Mutex::new(Vec::new()));
         let activity = Arc::new(Notify::new());
 
         Mock::given(method("POST"))
@@ -2540,6 +2607,25 @@ impl MockTelegramServer {
             .and(path(format!("/bot{token}/SendMessage")))
             .respond_with(SendMessageResponder {
                 sent_messages: sent_messages.clone(),
+                sent_message_payloads: sent_message_payloads.clone(),
+                activity: activity.clone(),
+            })
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path(format!("/bot{token}/EditMessageText")))
+            .respond_with(EditMessageResponder {
+                edited_messages: edited_messages.clone(),
+                activity: activity.clone(),
+            })
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path(format!("/bot{token}/AnswerCallbackQuery")))
+            .respond_with(AnswerCallbackResponder {
+                callback_answers: callback_answers.clone(),
                 activity: activity.clone(),
             })
             .mount(&server)
@@ -2555,6 +2641,9 @@ impl MockTelegramServer {
             get_file_ids,
             downloaded_files,
             sent_messages,
+            sent_message_payloads,
+            edited_messages,
+            callback_answers,
             activity,
         }
     }
@@ -2600,6 +2689,29 @@ impl MockTelegramServer {
                     "file_name": file_name,
                     "file_size": 31
                 }
+            }
+        }));
+    }
+
+    fn enqueue_callback_query(&self, user_id: i64, message_id: i64, data: &str) {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        self.queue.lock().unwrap().push_back(serde_json::json!({
+            "update_id": id,
+            "callback_query": {
+                "id": format!("cb-{id}"),
+                "from": {
+                    "id": user_id,
+                    "is_bot": false,
+                    "first_name": "Operator"
+                },
+                "chat_instance": "ci-e2e",
+                "message": {
+                    "message_id": message_id,
+                    "date": 1_700_000_000,
+                    "chat": { "id": user_id, "type": "private" },
+                    "text": "candidate list"
+                },
+                "data": data
             }
         }));
     }
@@ -3500,16 +3612,8 @@ library:
     assert_eq!(test2_resp.status(), reqwest::StatusCode::OK);
     assert_eq!(root_calls.load(Ordering::SeqCst), 2);
 
-    // Warm dir cache via /api/media-dirs -> queries /Media (parent=100), repeated /api/media-dirs reuses cache
-    let dirs1: serde_json::Value = client
-        .get(format!("{console_base}/api/media-dirs"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(dirs1["items"][0]["display_name"], "Movie (2025) {tmdb-1}");
+    // Warm dir cache via library sync -> queries /Media (parent=100)
+    run_library_sync_to_completion(&client, &console_base).await;
     assert_eq!(root_calls.load(Ordering::SeqCst), 3);
 
     auth_mock.verify().await;
@@ -3583,16 +3687,8 @@ library:
     );
     assert_eq!(root_calls_after_clear.load(Ordering::SeqCst), 1);
 
-    // Confirm PanLibraryGateway dir cache was cleared too: /api/media-dirs re-queries root (parent 0 -> count becomes 2)
-    let dirs2: serde_json::Value = client
-        .get(format!("{console_base}/api/media-dirs"))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(dirs2["items"][0]["display_name"], "Movie (2025) {tmdb-1}");
+    // Confirm PanLibraryGateway dir cache was cleared too: library sync re-queries root (parent 0 -> count becomes 2)
+    run_library_sync_to_completion(&client, &console_base).await;
     assert_eq!(
         root_calls_after_clear.load(Ordering::SeqCst),
         2,
@@ -4570,6 +4666,738 @@ library:
     shutdown_test_server(trigger_tx, server_task).await;
 }
 
+async fn run_library_sync_to_completion(client: &reqwest::Client, console_base: &str) {
+    let start_resp = client
+        .post(format!("{console_base}/api/library/sync"))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        start_resp.status() == reqwest::StatusCode::ACCEPTED
+            || start_resp.status() == reqwest::StatusCode::OK,
+        "unexpected POST /api/library/sync status: {}",
+        start_resp.status()
+    );
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let status_json: serde_json::Value = client
+            .get(format!("{console_base}/api/library/sync"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        match status_json["status"].as_str() {
+            Some("succeeded") => return,
+            Some("failed") => panic!("library sync failed unexpectedly: {status_json}"),
+            _ => {}
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for /api/library/sync completion: {status_json}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test]
+async fn full_server_http_delete_uses_media_db_trashes_multi_drive_and_notifies_emby() {
+    use std::sync::{Arc, Mutex};
+    use wiremock::{
+        Mock, MockServer, Request, Respond, ResponseTemplate,
+        matchers::{body_json, header, method, path, query_param_is_missing},
+    };
+
+    use crate::{
+        application::ports::{
+            CommitLibraryFileInput, DriveDirInput, DriveFileUpsert, LibraryFileMetadataInput,
+            MediaItemUpsert, MediaLibraryRepository,
+        },
+        domain::{library::LibraryFileRole, media::MediaType, share::FileHash},
+        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
+    };
+
+    let data_dir = TempServerDataDir::new();
+    let local_dir = data_dir.path().join("local");
+    fs::create_dir_all(&local_dir).unwrap();
+    let auth_a = MockServer::start().await;
+    let auth_b = MockServer::start().await;
+    let open_api = MockServer::start().await;
+    let emby_mock = MockServer::start().await;
+
+    let console_port = free_port();
+    let media_port = free_port();
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+telegram:
+  bot_token: ""
+  user_id: 0
+drives:
+  - id: "pan123-a"
+    name: "主盘 A"
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: "/MediaA"
+    username: "alice"
+    password: "pw"
+    auth_server_base_url: "{}"
+  - id: "pan123-b"
+    name: "副盘 B"
+    provider: pan123
+    enabled: true
+    priority: 90
+    remote_path: "/MediaB"
+    username: "bob"
+    password: "pw"
+    auth_server_base_url: "{}"
+library:
+  local_path: "{}"
+emby:
+  enable: true
+  server_url: "{}"
+  api_key: "emby-key"
+  path_mapping:
+    local_prefix: "{}"
+    emby_prefix: "/emby-media"
+"#,
+        auth_a.uri(),
+        auth_b.uri(),
+        local_dir.display(),
+        emby_mock.uri(),
+        local_dir.display()
+    ));
+
+    mount_pan123_oauth_flow(
+        &auth_a,
+        &open_api,
+        Pan123OauthMock {
+            client_id: "cid-a",
+            expected_username: "alice",
+            access_token: "token-a",
+            refresh_token: "rt-a",
+            expected_calls: 1,
+            sign_in_expected_calls: Some(1),
+        },
+    )
+    .await;
+    mount_pan123_oauth_flow(
+        &auth_b,
+        &open_api,
+        Pan123OauthMock {
+            client_id: "cid-b",
+            expected_username: "bob",
+            access_token: "token-b",
+            refresh_token: "rt-b",
+            expected_calls: 1,
+            sign_in_expected_calls: Some(1),
+        },
+    )
+    .await;
+
+    let trashed_a: Arc<Mutex<Vec<Vec<i64>>>> = Arc::new(Mutex::new(Vec::new()));
+    let trashed_b: Arc<Mutex<Vec<Vec<i64>>>> = Arc::new(Mutex::new(Vec::new()));
+    let list_calls_during_browse = Arc::new(AtomicUsize::new(0));
+
+    struct TrashRecorder {
+        log: Arc<Mutex<Vec<Vec<i64>>>>,
+    }
+    impl Respond for TrashRecorder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let ids = body["fileIDs"]
+                .as_array()
+                .map(|arr| arr.iter().filter_map(|v| v.as_i64()).collect())
+                .unwrap_or_default();
+            self.log.lock().unwrap().push(ids);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": null
+            }))
+        }
+    }
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/file/trash"))
+        .and(header("Authorization", "Bearer token-a"))
+        .respond_with(TrashRecorder {
+            log: trashed_a.clone(),
+        })
+        .mount(&open_api)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/file/trash"))
+        .and(header("Authorization", "Bearer token-b"))
+        .respond_with(TrashRecorder {
+            log: trashed_b.clone(),
+        })
+        .mount(&open_api)
+        .await;
+
+    struct ListCounter(Arc<AtomicUsize>);
+    impl Respond for ListCounter {
+        fn respond(&self, _request: &Request) -> ResponseTemplate {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "lastFileId": -1, "fileList": [] }
+            }))
+        }
+    }
+
+    // Never permit remote search (`searchData`), and record any non-search list calls.
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .respond_with(ListCounter(list_calls_during_browse.clone()))
+        .mount(&open_api)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/emby/Library/Media/Updated"))
+        .and(header("X-Emby-Token", "emby-key"))
+        .and(body_json(serde_json::json!({
+            "Updates": [{
+                "Path": "/emby-media/电影/欧美/Inception (2010) {tmdb-27205}",
+                "UpdateType": "Deleted"
+            }]
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&emby_mock)
+        .await;
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(open_api.uri()),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+
+    // Seed Media Library SQLite DB and local .strm/subtitle files after server migrations ran.
+    let db = super::super::connect_db(data_dir.path().join("db").to_str().unwrap())
+        .await
+        .unwrap();
+    let repo = SeaOrmMediaLibraryRepository::new(db.clone());
+    let movie_vid = repo
+        .commit_library_file_binding(&CommitLibraryFileInput {
+            media_item: MediaItemUpsert {
+                media_type: MediaType::Movie,
+                tmdb_id: 27205,
+                title: "Inception".to_owned(),
+                original_title: Some("Inception".to_owned()),
+                year: Some("2010".to_owned()),
+                category: Some("电影".to_owned()),
+                subcategory: Some("欧美".to_owned()),
+                library_dir_rel_path: "电影/欧美/Inception (2010) {tmdb-27205}".to_owned(),
+            },
+            episode: None,
+            drive_file: DriveFileUpsert {
+                drive_id: "pan123-a".to_owned(),
+                remote_file_id: "101".to_owned(),
+                parent_remote_file_id: Some("100".to_owned()),
+                file_name: "Inception (2010) {tmdb-27205}.mkv".to_owned(),
+                remote_path:
+                    "/MediaA/电影/欧美/Inception (2010) {tmdb-27205}/Inception (2010) {tmdb-27205}.mkv"
+                        .to_owned(),
+                is_dir: false,
+                size: 1024,
+                hash: Some(FileHash::from_type_and_value("md5", "aa").unwrap()),
+                provider_meta_json: None,
+            },
+            library_file: LibraryFileMetadataInput {
+                file_role: LibraryFileRole::Video,
+                subtitle_lang: None,
+                logical_rel_path:
+                    "电影/欧美/Inception (2010) {tmdb-27205}/Inception (2010) {tmdb-27205}.mkv"
+                        .to_owned(),
+                file_name: "Inception (2010) {tmdb-27205}.mkv".to_owned(),
+                extension: "mkv".to_owned(),
+                resolution: Some("1080p".to_owned()),
+                quality: None,
+                video_codec: None,
+                audio_codec: None,
+                hdr: None,
+                release_group: None,
+            },
+        })
+        .await
+        .unwrap();
+    repo.commit_library_file_binding(&CommitLibraryFileInput {
+        media_item: MediaItemUpsert {
+            media_type: MediaType::Movie,
+            tmdb_id: 27205,
+            title: "Inception".to_owned(),
+            original_title: Some("Inception".to_owned()),
+            year: Some("2010".to_owned()),
+            category: Some("电影".to_owned()),
+            subcategory: Some("欧美".to_owned()),
+            library_dir_rel_path: "电影/欧美/Inception (2010) {tmdb-27205}".to_owned(),
+        },
+        episode: None,
+        drive_file: DriveFileUpsert {
+            drive_id: "pan123-b".to_owned(),
+            remote_file_id: "202".to_owned(),
+            parent_remote_file_id: Some("200".to_owned()),
+            file_name: "Inception (2010) {tmdb-27205}.zh.ass".to_owned(),
+            remote_path:
+                "/MediaB/电影/欧美/Inception (2010) {tmdb-27205}/Inception (2010) {tmdb-27205}.zh.ass"
+                    .to_owned(),
+            is_dir: false,
+            size: 128,
+            hash: Some(FileHash::from_type_and_value("md5", "bb").unwrap()),
+            provider_meta_json: None,
+        },
+        library_file: LibraryFileMetadataInput {
+            file_role: LibraryFileRole::Subtitle,
+            subtitle_lang: Some("zh".to_owned()),
+            logical_rel_path:
+                "电影/欧美/Inception (2010) {tmdb-27205}/Inception (2010) {tmdb-27205}.zh.ass"
+                    .to_owned(),
+            file_name: "Inception (2010) {tmdb-27205}.zh.ass".to_owned(),
+            extension: "ass".to_owned(),
+            resolution: None,
+            quality: None,
+            video_codec: None,
+            audio_codec: None,
+            hdr: None,
+            release_group: None,
+        },
+    })
+    .await
+    .unwrap();
+    repo.upsert_drive_dirs(
+        "pan123-a",
+        &[DriveDirInput {
+            remote_file_id: "100".to_owned(),
+            parent_remote_file_id: Some("10".to_owned()),
+            file_name: "Inception (2010) {tmdb-27205}".to_owned(),
+            remote_path: "/MediaA/电影/欧美/Inception (2010) {tmdb-27205}".to_owned(),
+        }],
+    )
+    .await
+    .unwrap();
+
+    let media_local_dir = local_dir.join("电影/欧美/Inception (2010) {tmdb-27205}");
+    fs::create_dir_all(&media_local_dir).unwrap();
+    let local_strm = media_local_dir.join("Inception (2010) {tmdb-27205}.strm");
+    let local_sub = media_local_dir.join("Inception (2010) {tmdb-27205}.zh.ass");
+    fs::write(&local_strm, "http://127.0.0.1/strm/101").unwrap();
+    fs::write(&local_sub, "[Script Info]").unwrap();
+
+    // 1. Browse & Search read purely from SQLite DB with drive badges (zero Pan123 requests)
+    let browse_root: serde_json::Value = client
+        .get(format!("{console_base}/api/media-dirs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(browse_root["items"][0]["dir_id"], "电影");
+    assert_eq!(browse_root["items"][0]["deletable"], false);
+    assert_eq!(
+        browse_root["items"][0]["drive_ids"],
+        serde_json::json!(["pan123-a", "pan123-b"])
+    );
+
+    let search_resp: serde_json::Value = client
+        .get(format!("{console_base}/api/media-dirs?q=Inception"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let item = &search_resp["items"][0];
+    let media_item_id = movie_vid.record.media_item.id;
+    assert_eq!(item["dir_id"], media_item_id.to_string());
+    assert_eq!(item["media_item_id"], media_item_id);
+    assert_eq!(item["media_type"], "movie");
+    assert_eq!(item["tmdb_id"], 27205);
+    assert_eq!(item["library_file_count"], 2);
+    assert_eq!(
+        item["drive_ids"],
+        serde_json::json!(["pan123-a", "pan123-b"])
+    );
+    assert_eq!(item["drives"][0]["drive_name"], "主盘 A");
+    assert_eq!(item["drives"][1]["drive_name"], "副盘 B");
+    assert_eq!(list_calls_during_browse.load(Ordering::SeqCst), 0);
+
+    // 2. Delete executes multi-drive remote trash, DB deletion, local cleanup, and Emby notification
+    let del_resp = client
+        .post(format!("{console_base}/api/media-dirs/delete"))
+        .json(&serde_json::json!({
+            "items": [{
+                "dir_id": media_item_id.to_string(),
+                "relative_path": "电影/欧美/Inception (2010) {tmdb-27205}"
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), reqwest::StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        trashed_a.lock().unwrap().as_slice(),
+        &[vec![101], vec![100]]
+    );
+    assert_eq!(trashed_b.lock().unwrap().as_slice(), &[vec![202]]);
+    assert!(!local_strm.exists());
+    assert!(!local_sub.exists());
+    assert!(!media_local_dir.exists());
+    assert!(repo.list_media_items().await.unwrap().is_empty());
+
+    let after_del: serde_json::Value = client
+        .get(format!("{console_base}/api/media-dirs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after_del["items"].as_array().unwrap().len(), 0);
+
+    auth_a.verify().await;
+    auth_b.verify().await;
+    emby_mock.verify().await;
+    shutdown_test_server(trigger_tx, server_task).await;
+}
+
+#[tokio::test]
+async fn full_server_telegram_delete_command_and_callback_flow() {
+    use std::sync::{Arc, Mutex};
+    use wiremock::{
+        Mock, MockServer, Request, Respond, ResponseTemplate,
+        matchers::{header, method, path},
+    };
+
+    use crate::{
+        application::ports::{
+            CommitLibraryFileInput, DriveFileUpsert, EpisodeSlotInput, LibraryFileMetadataInput,
+            MediaItemUpsert, MediaLibraryRepository,
+        },
+        domain::{library::LibraryFileRole, media::MediaType, share::FileHash},
+        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
+    };
+
+    let data_dir = TempServerDataDir::new();
+    let local_dir = data_dir.path().join("local");
+    fs::create_dir_all(&local_dir).unwrap();
+
+    let token = "123456:tg_delete_e2e";
+    let tg = MockTelegramServer::start(token, "unused.json", "unused-id").await;
+    let auth_a = MockServer::start().await;
+    let auth_b = MockServer::start().await;
+    let open_api = MockServer::start().await;
+
+    let console_port = free_port();
+    let media_port = free_port();
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+telegram:
+  bot_token: "{token}"
+  user_id: 42
+  api_url: "{}"
+drives:
+  - id: "pan123-a"
+    name: "主盘 A"
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: "/MediaA"
+    username: "alice"
+    password: "pw"
+    auth_server_base_url: "{}"
+  - id: "pan123-b"
+    name: "副盘 B"
+    provider: pan123
+    enabled: true
+    priority: 90
+    remote_path: "/MediaB"
+    username: "bob"
+    password: "pw"
+    auth_server_base_url: "{}"
+library:
+  local_path: "{}"
+"#,
+        tg.uri(),
+        auth_a.uri(),
+        auth_b.uri(),
+        local_dir.display()
+    ));
+
+    mount_pan123_oauth_flow(
+        &auth_a,
+        &open_api,
+        Pan123OauthMock {
+            client_id: "cid-a",
+            expected_username: "alice",
+            access_token: "token-a",
+            refresh_token: "rt-a",
+            expected_calls: 1,
+            sign_in_expected_calls: Some(1),
+        },
+    )
+    .await;
+    mount_pan123_oauth_flow(
+        &auth_b,
+        &open_api,
+        Pan123OauthMock {
+            client_id: "cid-b",
+            expected_username: "bob",
+            access_token: "token-b",
+            refresh_token: "rt-b",
+            expected_calls: 1,
+            sign_in_expected_calls: Some(1),
+        },
+    )
+    .await;
+
+    let trashed_a: Arc<Mutex<Vec<Vec<i64>>>> = Arc::new(Mutex::new(Vec::new()));
+    let trashed_b: Arc<Mutex<Vec<Vec<i64>>>> = Arc::new(Mutex::new(Vec::new()));
+    struct TrashRecorder(Arc<Mutex<Vec<Vec<i64>>>>);
+    impl Respond for TrashRecorder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let ids = body["fileIDs"]
+                .as_array()
+                .map(|arr| arr.iter().filter_map(|v| v.as_i64()).collect())
+                .unwrap_or_default();
+            self.0.lock().unwrap().push(ids);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": null
+            }))
+        }
+    }
+    Mock::given(method("POST"))
+        .and(path("/api/v1/file/trash"))
+        .and(header("Authorization", "Bearer token-a"))
+        .respond_with(TrashRecorder(trashed_a.clone()))
+        .mount(&open_api)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/file/trash"))
+        .and(header("Authorization", "Bearer token-b"))
+        .respond_with(TrashRecorder(trashed_b.clone()))
+        .mount(&open_api)
+        .await;
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(open_api.uri()),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+    let _ = (client, console_base);
+
+    tg.wait_until("Telegram bot startup polling", || {
+        tg.poll_count.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+
+    // Seed cross-drive TV show in SQLite + local .strm files
+    let db = super::super::connect_db(data_dir.path().join("db").to_str().unwrap())
+        .await
+        .unwrap();
+    let repo = SeaOrmMediaLibraryRepository::new(db.clone());
+    let ep1 = repo
+        .commit_library_file_binding(&CommitLibraryFileInput {
+            media_item: MediaItemUpsert {
+                media_type: MediaType::Tv,
+                tmdb_id: 1396,
+                title: "Breaking Bad".to_owned(),
+                original_title: Some("Breaking Bad".to_owned()),
+                year: Some("2008".to_owned()),
+                category: Some("电视剧".to_owned()),
+                subcategory: Some("欧美".to_owned()),
+                library_dir_rel_path: "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}".to_owned(),
+            },
+            episode: Some(EpisodeSlotInput {
+                season_number: 1,
+                season_rel_path: "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01".to_owned(),
+                episode_number: 1,
+                second_episode_number: None,
+            }),
+            drive_file: DriveFileUpsert {
+                drive_id: "pan123-a".to_owned(),
+                remote_file_id: "301".to_owned(),
+                parent_remote_file_id: None,
+                file_name: "S01E01.mkv".to_owned(),
+                remote_path:
+                    "/MediaA/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01/S01E01.mkv"
+                        .to_owned(),
+                is_dir: false,
+                size: 100,
+                hash: Some(FileHash::from_type_and_value("md5", "e1").unwrap()),
+                provider_meta_json: None,
+            },
+            library_file: LibraryFileMetadataInput {
+                file_role: LibraryFileRole::Video,
+                subtitle_lang: None,
+                logical_rel_path:
+                    "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01/S01E01.mkv".to_owned(),
+                file_name: "S01E01.mkv".to_owned(),
+                extension: "mkv".to_owned(),
+                resolution: None,
+                quality: None,
+                video_codec: None,
+                audio_codec: None,
+                hdr: None,
+                release_group: None,
+            },
+        })
+        .await
+        .unwrap();
+    repo.commit_library_file_binding(&CommitLibraryFileInput {
+        media_item: MediaItemUpsert {
+            media_type: MediaType::Tv,
+            tmdb_id: 1396,
+            title: "Breaking Bad".to_owned(),
+            original_title: Some("Breaking Bad".to_owned()),
+            year: Some("2008".to_owned()),
+            category: Some("电视剧".to_owned()),
+            subcategory: Some("欧美".to_owned()),
+            library_dir_rel_path: "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}".to_owned(),
+        },
+        episode: Some(EpisodeSlotInput {
+            season_number: 1,
+            season_rel_path: "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01".to_owned(),
+            episode_number: 2,
+            second_episode_number: None,
+        }),
+        drive_file: DriveFileUpsert {
+            drive_id: "pan123-b".to_owned(),
+            remote_file_id: "302".to_owned(),
+            parent_remote_file_id: None,
+            file_name: "S01E02.mkv".to_owned(),
+            remote_path: "/MediaB/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01/S01E02.mkv"
+                .to_owned(),
+            is_dir: false,
+            size: 100,
+            hash: Some(FileHash::from_type_and_value("md5", "e2").unwrap()),
+            provider_meta_json: None,
+        },
+        library_file: LibraryFileMetadataInput {
+            file_role: LibraryFileRole::Video,
+            subtitle_lang: None,
+            logical_rel_path: "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01/S01E02.mkv"
+                .to_owned(),
+            file_name: "S01E02.mkv".to_owned(),
+            extension: "mkv".to_owned(),
+            resolution: None,
+            quality: None,
+            video_codec: None,
+            audio_codec: None,
+            hdr: None,
+            release_group: None,
+        },
+    })
+    .await
+    .unwrap();
+
+    let tv_dir = local_dir.join("电视剧/欧美/Breaking Bad (2008) {tmdb-1396}");
+    fs::create_dir_all(tv_dir.join("Season 01")).unwrap();
+    fs::write(
+        tv_dir.join("Season 01/S01E01.strm"),
+        "http://127.0.0.1/strm/301",
+    )
+    .unwrap();
+    fs::write(
+        tv_dir.join("Season 01/S01E02.strm"),
+        "http://127.0.0.1/strm/302",
+    )
+    .unwrap();
+
+    let media_item_id = ep1.record.media_item.id;
+
+    // 1. User sends `/delete Breaking`
+    tg.enqueue_private_text(42, "/delete Breaking");
+    tg.wait_until("Telegram /delete candidate reply", || {
+        !tg.sent_message_payloads.lock().unwrap().is_empty()
+    })
+    .await;
+
+    let sel_data = format!("del:sel:{media_item_id}");
+    {
+        let payloads = tg.sent_message_payloads.lock().unwrap();
+        let kb = &payloads[0]["reply_markup"]["inline_keyboard"];
+        assert_eq!(kb[0][0]["callback_data"], sel_data);
+        let btn_text = kb[0][0]["text"].as_str().unwrap();
+        assert!(btn_text.contains("Breaking Bad"));
+        assert!(btn_text.contains("主盘 A"));
+        assert!(btn_text.contains("副盘 B"));
+    }
+
+    // 2. User selects candidate -> bot edits message with confirmation keyboard
+    tg.enqueue_callback_query(42, 900, &sel_data);
+    tg.wait_until("Telegram confirmation edit", || {
+        !tg.edited_messages.lock().unwrap().is_empty()
+    })
+    .await;
+
+    let confirm_data = format!("del:yes:{media_item_id}");
+    {
+        let edited = tg.edited_messages.lock().unwrap();
+        assert_eq!(
+            edited[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+            confirm_data
+        );
+    }
+
+    // 3. User confirms deletion -> cross-drive trash + DB cleanup + local cleanup
+    tg.enqueue_callback_query(42, 900, &confirm_data);
+    tg.wait_until("Telegram deletion completion edit", || {
+        tg.edited_messages.lock().unwrap().len() >= 2
+    })
+    .await;
+
+    assert!(
+        tg.edited_messages.lock().unwrap()[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("已删除媒体")
+    );
+    assert_eq!(tg.callback_answers.lock().unwrap().len(), 2);
+    assert_eq!(trashed_a.lock().unwrap().as_slice(), &[vec![301]]);
+    assert_eq!(trashed_b.lock().unwrap().as_slice(), &[vec![302]]);
+    assert!(!tv_dir.exists());
+    assert!(repo.list_media_items().await.unwrap().is_empty());
+
+    auth_a.verify().await;
+    auth_b.verify().await;
+    shutdown_test_server(trigger_tx, server_task).await;
+}
+
 async fn wait_for_tcp_ready(addr: &str) {
     for _ in 0..80 {
         if tokio::net::TcpStream::connect(addr).await.is_ok() {
@@ -5128,6 +5956,396 @@ library:
     );
 
     emby_upstream.verify().await;
+    open_api.verify().await;
+    shutdown_test_server(trigger_tx, server_task).await;
+}
+
+#[tokio::test]
+async fn e2e_multi_drive_library_sync_reconciles_conflicts_legacy_strm_and_remote_deletes() {
+    use std::sync::atomic::AtomicBool;
+    use wiremock::{
+        Mock, MockServer, Request, Respond, ResponseTemplate,
+        matchers::{header, method, path, query_param, query_param_is_missing},
+    };
+
+    use crate::{
+        application::ports::MediaLibraryRepository,
+        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
+    };
+
+    let data_dir = TempServerDataDir::new();
+    seed_valid_pan123_token(&data_dir, "pan123-a", "token-a");
+    seed_valid_pan123_token(&data_dir, "pan123-b", "token-b");
+
+    let open_api = MockServer::start().await;
+    let subtitle_cdn = MockServer::start().await;
+    let emby_mock = MockServer::start().await;
+    let console_port = free_port();
+    let media_port = free_port();
+    let local_dir = data_dir.path().join("local");
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+  strm_path_prefix: "/strm"
+telegram:
+  bot_token: ""
+  user_id: 0
+drives:
+  - id: "pan123-a"
+    name: "主盘 A"
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: "/lib-a"
+    username: "alice"
+    password: "pw"
+  - id: "pan123-b"
+    name: "备份盘 B"
+    provider: pan123
+    enabled: true
+    priority: 50
+    remote_path: "/lib-b"
+    username: "bob"
+    password: "pw"
+emby:
+  enable: true
+  server_url: "{}"
+  api_key: "emby-k"
+  path_mapping:
+    local_prefix: "{}"
+    emby_prefix: "/emby"
+library:
+  local_path: "{}"
+"#,
+        emby_mock.uri(),
+        local_dir.display(),
+        local_dir.display()
+    ));
+
+    // Seed legacy ?file_id= .strm before initial multi-drive sync
+    let inception_dir = local_dir.join("电影/Inception (2010) {tmdb-27205}");
+    fs::create_dir_all(&inception_dir).unwrap();
+    let inception_strm = inception_dir.join("Inception.2010.strm");
+    fs::write(
+        &inception_strm,
+        format!(
+            "http://127.0.0.1:{media_port}/strm/lib-a/电影/Inception (2010) {{tmdb-27205}}/Inception.2010.mkv?file_id=1001"
+        ),
+    )
+    .unwrap();
+
+    // Never call remote trash during library sync
+    Mock::given(method("POST"))
+        .and(path("/api/v1/file/trash"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&open_api)
+        .await;
+
+    let include_interstellar = Arc::new(AtomicBool::new(true));
+
+    struct DriveAResponder;
+    impl Respond for DriveAResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let parent = request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "parentFileId")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let list = match parent.as_str() {
+                "0" => vec![serde_json::json!({
+                    "fileId": 10, "filename": "lib-a", "type": 1, "size": 0, "etag": "ea0", "parentFileId": 0, "trashed": 0
+                })],
+                "10" => vec![serde_json::json!({
+                    "fileId": 11, "filename": "电影", "type": 1, "size": 0, "etag": "ea1", "parentFileId": 10, "trashed": 0
+                })],
+                "11" => vec![serde_json::json!({
+                    "fileId": 12, "filename": "Inception (2010) {tmdb-27205}", "type": 1, "size": 0, "etag": "ea2", "parentFileId": 11, "trashed": 0
+                })],
+                "12" => vec![
+                    serde_json::json!({
+                        "fileId": 1001, "filename": "Inception.2010.mkv", "type": 0, "size": 1000, "etag": "ea1001", "parentFileId": 12, "trashed": 0
+                    }),
+                    serde_json::json!({
+                        "fileId": 1002, "filename": "Inception.2010.zh.srt", "type": 0, "size": 11, "etag": "ea1002", "parentFileId": 12, "trashed": 0
+                    }),
+                ],
+                _ => Vec::new(),
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "lastFileId": -1, "fileList": list }
+            }))
+        }
+    }
+
+    struct DriveBResponder {
+        include_interstellar: Arc<AtomicBool>,
+    }
+    impl Respond for DriveBResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let parent = request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "parentFileId")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let list = match parent.as_str() {
+                "0" => vec![serde_json::json!({
+                    "fileId": 20, "filename": "lib-b", "type": 1, "size": 0, "etag": "eb0", "parentFileId": 0, "trashed": 0
+                })],
+                "20" => vec![serde_json::json!({
+                    "fileId": 21, "filename": "电影", "type": 1, "size": 0, "etag": "eb1", "parentFileId": 20, "trashed": 0
+                })],
+                "21" => {
+                    let mut dirs = vec![serde_json::json!({
+                        "fileId": 22, "filename": "Inception (2010) {tmdb-27205}", "type": 1, "size": 0, "etag": "eb2", "parentFileId": 21, "trashed": 0
+                    })];
+                    if self.include_interstellar.load(Ordering::SeqCst) {
+                        dirs.push(serde_json::json!({
+                            "fileId": 23, "filename": "Interstellar (2014) {tmdb-157336}", "type": 1, "size": 0, "etag": "eb3", "parentFileId": 21, "trashed": 0
+                        }));
+                    }
+                    dirs
+                }
+                "22" => vec![serde_json::json!({
+                    "fileId": 2001, "filename": "Inception.2010.mkv", "type": 0, "size": 5000, "etag": "eb2001", "parentFileId": 22, "trashed": 0
+                })],
+                "23" if self.include_interstellar.load(Ordering::SeqCst) => {
+                    vec![serde_json::json!({
+                        "fileId": 2002, "filename": "Interstellar.2014.mkv", "type": 0, "size": 2000, "etag": "eb2002", "parentFileId": 23, "trashed": 0
+                    })]
+                }
+                _ => Vec::new(),
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "lastFileId": -1, "fileList": list }
+            }))
+        }
+    }
+
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .and(header("Authorization", "Bearer token-a"))
+        .respond_with(DriveAResponder)
+        .mount(&open_api)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .and(header("Authorization", "Bearer token-b"))
+        .respond_with(DriveBResponder {
+            include_interstellar: include_interstellar.clone(),
+        })
+        .mount(&open_api)
+        .await;
+
+    // Subtitle download flow from pan123-a (fileId 1002)
+    Mock::given(method("GET"))
+        .and(path("/api/v1/file/download_info"))
+        .and(query_param("fileId", "1002"))
+        .and(header("Authorization", "Bearer token-a"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "downloadUrl": format!("{}/subtitles/1002.srt", subtitle_cdn.uri()) }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/subtitles/1002.srt"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("1\n00:00:01\n"))
+        .expect(1)
+        .mount(&subtitle_cdn)
+        .await;
+
+    // Playback download_info routes to pan123-b (fileId 2001, larger file winner)
+    Mock::given(method("GET"))
+        .and(path("/api/v1/file/download_info"))
+        .and(query_param("fileId", "2001"))
+        .and(header("Authorization", "Bearer token-b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "downloadUrl": "https://cdn.b.example/2001.mkv" }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+
+    let emby_batches: Arc<std::sync::Mutex<Vec<Vec<serde_json::Value>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    Mock::given(method("POST"))
+        .and(path("/emby/Library/Media/Updated"))
+        .and(header("X-Emby-Token", "emby-k"))
+        .respond_with({
+            let emby_batches = emby_batches.clone();
+            move |req: &Request| {
+                let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                let updates = body["Updates"].as_array().cloned().unwrap_or_default();
+                emby_batches.lock().unwrap().push(updates);
+                ResponseTemplate::new(204)
+            }
+        })
+        .mount(&emby_mock)
+        .await;
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(open_api.uri()),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+    wait_for_tcp_ready(&format!("127.0.0.1:{media_port}")).await;
+
+    // 1. Full multi-drive sync reconciles all enabled drives and resolves cross-drive conflicts
+    let start_all = client
+        .post(format!("{console_base}/api/library/sync"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start_all.status(), reqwest::StatusCode::ACCEPTED);
+
+    let full_report = loop {
+        let json: serde_json::Value = client
+            .get(format!("{console_base}/api/library/sync"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if json["status"] == "succeeded" {
+            break json;
+        }
+        assert_ne!(json["status"], "failed", "sync failed: {json}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    assert!(full_report["target_drive_id"].is_null());
+    assert_eq!(full_report["conflict_count"], 1);
+    assert_eq!(full_report["conflicts"][0]["tmdb_id"], 27205);
+    assert_eq!(full_report["conflicts"][0]["winner_drive_id"], "pan123-b");
+    assert_eq!(full_report["conflicts"][0]["winner_size"], 5000);
+    assert_eq!(full_report["drives"].as_array().unwrap().len(), 2);
+    assert_eq!(full_report["drives"][0]["status"], "succeeded");
+    assert_eq!(full_report["drives"][1]["status"], "succeeded");
+
+    // Legacy ?file_id= .strm rewritten to ?media_file_id=<id> and plays via winner drive pan123-b
+    let rewritten_url = fs::read_to_string(&inception_strm).unwrap();
+    assert!(
+        rewritten_url.contains("?media_file_id="),
+        "expected ?media_file_id= rewrite, got: {rewritten_url}"
+    );
+    assert!(!rewritten_url.contains("file_id=1001"));
+
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let play_resp = no_redirect.get(&rewritten_url).send().await.unwrap();
+    assert_eq!(play_resp.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(
+        play_resp
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "https://cdn.b.example/2001.mkv"
+    );
+
+    // Subtitle downloaded from pan123-a and Interstellar .strm created from pan123-b
+    assert_eq!(
+        fs::read_to_string(inception_dir.join("Inception.2010.zh.srt")).unwrap(),
+        "1\n00:00:01\n"
+    );
+    let interstellar_strm =
+        local_dir.join("电影/Interstellar (2014) {tmdb-157336}/Interstellar.2014.strm");
+    assert!(interstellar_strm.exists());
+
+    // 2. Targeted drive sync on pan123-b removes deleted Interstellar without touching pan123-a
+    include_interstellar.store(false, Ordering::SeqCst);
+    let start_b = client
+        .post(format!("{console_base}/api/library/sync"))
+        .json(&serde_json::json!({ "drive_id": "pan123-b" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start_b.status(), reqwest::StatusCode::ACCEPTED);
+
+    let b_report = loop {
+        let json: serde_json::Value = client
+            .get(format!("{console_base}/api/library/sync"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if json["status"] == "succeeded" && json["target_drive_id"] == "pan123-b" {
+            break json;
+        }
+        assert_ne!(json["status"], "failed", "targeted sync failed: {json}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    assert_eq!(b_report["drives"].as_array().unwrap().len(), 1);
+    assert_eq!(b_report["drives"][0]["drive_id"], "pan123-b");
+    assert!(!interstellar_strm.exists());
+    assert!(inception_dir.join("Inception.2010.zh.srt").exists());
+
+    // DB retains pan123-a's 2 media drive_files (video + sub) plus pan123-b's Inception (Interstellar pruned)
+    let db_dir_str = data_dir.path().join("db").to_str().unwrap().to_owned();
+    let db = super::super::connect_db(&db_dir_str).await.unwrap();
+    let repo = SeaOrmMediaLibraryRepository::new(db);
+    assert_eq!(
+        repo.list_drive_files_by_drive("pan123-a")
+            .await
+            .unwrap()
+            .iter()
+            .filter(|f| !f.is_dir)
+            .count(),
+        2
+    );
+    assert_eq!(
+        repo.list_drive_files_by_drive("pan123-b")
+            .await
+            .unwrap()
+            .iter()
+            .filter(|f| !f.is_dir)
+            .count(),
+        1
+    );
+
+    {
+        let batches = emby_batches.lock().unwrap();
+        assert_eq!(batches.len(), 2);
+        assert!(batches[1].iter().any(|u| {
+            u["UpdateType"] == "Deleted"
+                && u["Path"]
+                    == "/emby/电影/Interstellar (2014) {tmdb-157336}/Interstellar.2014.strm"
+        }));
+    }
+
+    subtitle_cdn.verify().await;
     open_api.verify().await;
     shutdown_test_server(trigger_tx, server_task).await;
 }

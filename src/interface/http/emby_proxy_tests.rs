@@ -19,7 +19,7 @@ use crate::{
         ports::{
             CommitLibraryFileInput, DownloadUrlRequest, DownloadUrlSource, DriveFileUpsert,
             DriveRegistry, DriveRegistryHandle, LibraryFileMetadataInput, LibraryGateway,
-            MediaDirectoryRecord, MediaItemUpsert, MediaLibraryRepo, RegisteredDrive,
+            MediaItemUpsert, MediaLibraryRepo, RegisteredDrive,
         },
         resolve_download_url::ResolveDownloadUrlService,
     },
@@ -71,9 +71,6 @@ impl LibraryGateway for NoopGateway {
     }
     async fn download_library_file(&self, _file_id: &str, _local_path: &str) -> AppResult<()> {
         Ok(())
-    }
-    async fn search_media_dirs(&self, _keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>> {
-        Ok(Vec::new())
     }
 }
 

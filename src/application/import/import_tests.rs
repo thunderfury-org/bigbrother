@@ -239,12 +239,6 @@ impl LibraryGateway for FakeLibraryGateway {
     async fn download_library_file(&self, _file_id: &str, _local_path: &str) -> AppResult<()> {
         Ok(())
     }
-    async fn search_media_dirs(
-        &self,
-        _keyword: &str,
-    ) -> AppResult<Vec<crate::application::ports::MediaDirectoryRecord>> {
-        Ok(Vec::new())
-    }
 }
 
 #[async_trait::async_trait]
