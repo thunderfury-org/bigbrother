@@ -537,13 +537,17 @@ async fn mount_dynamic_pan123_library_mocks(
         .mount(pan123_mock)
         .await;
 
+    let next_file_id = Arc::new(AtomicI64::new(9001));
     Mock::given(method("POST"))
         .and(path("/upload/v2/file/create"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "code": 0,
-            "message": "ok",
-            "data": { "Reuse": true, "fileID": 9001 }
-        })))
+        .respond_with(move |_req: &Request| {
+            let id = next_file_id.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "Reuse": true, "fileID": id }
+            }))
+        })
         .mount(pan123_mock)
         .await;
 }
@@ -1603,13 +1607,17 @@ library:
         .mount(&pan123_mock)
         .await;
 
+    let next_file_id = Arc::new(AtomicI64::new(8001));
     Mock::given(method("POST"))
         .and(path("/upload/v2/file/create"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "code": 0,
-            "message": "ok",
-            "data": { "Reuse": true, "fileID": 8001 }
-        })))
+        .respond_with(move |_req: &Request| {
+            let id = next_file_id.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "Reuse": true, "fileID": id }
+            }))
+        })
         .mount(&pan123_mock)
         .await;
 
