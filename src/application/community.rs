@@ -1,7 +1,9 @@
 use crate::{
     application::{
         file_index::FileIndexService,
-        import::{ImportedMedia, MediaIdentifier, MediaImporter, MetadataLookup},
+        import::{
+            ImportRouteContext, ImportedMedia, MediaIdentifier, MediaImporter, MetadataLookup,
+        },
         ports::{CommunityCatalogHandle, CommunityThread, ShareResolver},
         recorded_import::{RecordedImportService, import_outcome_from},
     },
@@ -187,11 +189,12 @@ impl CommunityService {
 
             let descriptions = vec![shares.title.clone()];
             let media_files = metadata_lookup.build_media_files(raw_files, descriptions);
+            let route = ImportRouteContext::from_import_source(&source);
             let outcome = recorded
                 .execute(source, || async {
                     let identified = identifier.identify(media_files.clone()).await?;
                     importer
-                        .import_groups(identified.groups, identified.unmatched)
+                        .import_groups_with_route(identified.groups, identified.unmatched, route)
                         .await
                 })
                 .await;

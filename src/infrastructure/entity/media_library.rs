@@ -791,7 +791,6 @@ where
     Ok(old_df)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn mark_drive_file_orphaned<C: ConnectionTrait>(
     db: &C,
     drive_file_id: i64,
@@ -857,7 +856,6 @@ pub async fn resolve_drive_dir_id<C: ConnectionTrait>(
         .map_err(AppError::from)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn upsert_drive_dirs<C>(
     db: &C,
     drive_id: &str,

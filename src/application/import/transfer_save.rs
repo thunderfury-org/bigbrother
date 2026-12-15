@@ -1,113 +1,195 @@
 mod finalize;
 mod upload;
 
+use std::collections::HashSet;
+
+use crate::application::import::ImportRouteContext;
+use crate::application::import::library::{CandidateDriveAttempt, TransferMethod, join_remote_dir};
+use crate::application::ports::{
+    DriveFileRecord, EpisodeSlotInput, MediaItemUpsert, RegisteredDrive,
+};
+use crate::domain::import::inner::MediaFile;
 use crate::domain::import::policy::format_video_file_name;
-use crate::domain::{import::inner::MediaFile, share::RawFile};
+use crate::domain::share::RawFile;
+use crate::error::AppResult;
 
 use super::{
     TransferWorkflow,
     transfer_support::{build_subtitle_transfer_plan, log_file_not_saved},
 };
-use crate::error::AppResult;
+
+#[derive(Clone)]
+pub(super) struct ImportTargetMedia {
+    pub media_item: MediaItemUpsert,
+    pub episode: Option<EpisodeSlotInput>,
+}
+
+pub(super) struct SavedMediaTransfer {
+    pub committed_library_file_ids: HashSet<i64>,
+    pub local_written_paths: HashSet<String>,
+    pub new_drive_file_ids: HashSet<i64>,
+    pub replaced_drive_files: Vec<DriveFileRecord>,
+}
+
+struct WinningVideoTransfer {
+    drive: RegisteredDrive,
+    method: TransferMethod,
+    remote_dir: String,
+    parent_dir_id: String,
+    remote_file_id: String,
+}
 
 impl TransferWorkflow {
     pub(super) async fn transfer_media_file(
         &self,
-        parent_path: &str,
-        parent_dir_id: &str,
+        candidates: &[CandidateDriveAttempt],
+        target: &ImportTargetMedia,
+        rel_dir: &str,
         name_prefix: &str,
         media_file: &MediaFile,
-    ) -> AppResult<Option<String>> {
+        route: &ImportRouteContext,
+    ) -> AppResult<Option<SavedMediaTransfer>> {
         let video_file_name = format_video_file_name(name_prefix, media_file);
-
-        if !self
-            .transfer_subtitles_for_media(parent_path, parent_dir_id, &video_file_name, media_file)
+        let Some(mut winner) = self
+            .try_transfer_video_on_candidates(
+                candidates,
+                rel_dir,
+                &video_file_name,
+                &media_file.video,
+                route,
+            )
             .await?
-        {
+        else {
+            log_file_not_saved(&video_file_name);
             return Ok(None);
-        }
+        };
+        let video_parent_dir_id = winner.parent_dir_id.clone();
 
-        self.transfer_video_file(
-            parent_path,
-            parent_dir_id,
-            video_file_name.as_str(),
-            media_file,
-        )
-        .await
-    }
-
-    async fn transfer_subtitles_for_media(
-        &self,
-        parent_path: &str,
-        parent_dir_id: &str,
-        video_file_name: &str,
-        media_file: &MediaFile,
-    ) -> AppResult<bool> {
+        let mut uploaded_subtitles = Vec::new();
         for (subtitle, subtitle_file_name) in
-            build_subtitle_transfer_plan(media_file, video_file_name)
+            build_subtitle_transfer_plan(media_file, &video_file_name)
         {
-            let success = self
-                .transfer_subtitle_file(parent_path, parent_dir_id, subtitle, &subtitle_file_name)
-                .await?;
-            if !success {
-                return Ok(false);
+            let res = self
+                .transfer_raw_file_with_retry_method(
+                    &winner.drive,
+                    &winner.remote_dir,
+                    &mut winner.parent_dir_id,
+                    &subtitle_file_name,
+                    subtitle,
+                    winner.method,
+                    route,
+                )
+                .await;
+            match res {
+                Ok(Some(sub_id)) => uploaded_subtitles.push((
+                    subtitle,
+                    subtitle_file_name,
+                    sub_id,
+                    winner.parent_dir_id.clone(),
+                )),
+                Ok(None) => {
+                    log_file_not_saved(&subtitle_file_name);
+                    let mut cleanup_ids = vec![winner.remote_file_id];
+                    cleanup_ids.extend(uploaded_subtitles.into_iter().map(|(_, _, id, _)| id));
+                    let _ = winner.drive.gateway.trash_library_files(&cleanup_ids).await;
+                    return Ok(None);
+                }
+                Err(err) => {
+                    let mut cleanup_ids = vec![winner.remote_file_id];
+                    cleanup_ids.extend(uploaded_subtitles.into_iter().map(|(_, _, id, _)| id));
+                    let _ = winner.drive.gateway.trash_library_files(&cleanup_ids).await;
+                    return Err(err);
+                }
             }
         }
 
-        Ok(true)
-    }
+        let mut committed_library_file_ids = HashSet::new();
+        let mut local_written_paths = HashSet::new();
+        let mut new_drive_file_ids = HashSet::new();
+        let mut replaced_drive_files = Vec::new();
 
-    async fn transfer_video_file(
-        &self,
-        parent_path: &str,
-        parent_dir_id: &str,
-        video_file_name: &str,
-        media_file: &MediaFile,
-    ) -> AppResult<Option<String>> {
-        let res = self
-            .transfer_raw_file_with_logging(
-                parent_dir_id,
-                video_file_name,
-                media_file.video.size,
-                &media_file.video.hash,
+        for (subtitle, subtitle_file_name, sub_id, sub_parent_dir_id) in uploaded_subtitles {
+            let (commit_res, local_path) = self
+                .persist_and_finish_subtitle_transfer(
+                    &winner.drive,
+                    &winner.remote_dir,
+                    rel_dir,
+                    target,
+                    subtitle,
+                    &subtitle_file_name,
+                    &sub_id,
+                    &sub_parent_dir_id,
+                )
+                .await?;
+            committed_library_file_ids.insert(commit_res.record.library_file.id);
+            new_drive_file_ids.insert(commit_res.record.drive_file.id);
+            local_written_paths.insert(local_path);
+            if let Some(replaced) = commit_res.replaced_drive_file {
+                replaced_drive_files.push(replaced);
+            }
+        }
+
+        let (video_commit, strm_path) = self
+            .persist_and_finish_video_transfer(
+                &winner.drive,
+                &winner.remote_dir,
+                rel_dir,
+                target,
+                media_file,
+                video_file_name.as_str(),
+                winner.remote_file_id.as_str(),
+                &video_parent_dir_id,
             )
             .await?;
-        match res {
-            Some(id) => {
-                self.finish_video_transfer(
-                    parent_path,
-                    video_file_name,
-                    media_file.metadata.extension.as_str(),
-                    id.as_str(),
-                )
-                .await
-            }
-            None => {
-                log_file_not_saved(video_file_name);
-                Ok(None)
-            }
+        committed_library_file_ids.insert(video_commit.record.library_file.id);
+        new_drive_file_ids.insert(video_commit.record.drive_file.id);
+        local_written_paths.insert(strm_path);
+        if let Some(replaced) = video_commit.replaced_drive_file {
+            replaced_drive_files.push(replaced);
         }
+
+        Ok(Some(SavedMediaTransfer {
+            committed_library_file_ids,
+            local_written_paths,
+            new_drive_file_ids,
+            replaced_drive_files,
+        }))
     }
 
-    async fn transfer_subtitle_file(
+    async fn try_transfer_video_on_candidates(
         &self,
-        parent_path: &str,
-        parent_dir_id: &str,
-        raw_file: &RawFile,
-        file_name: &str,
-    ) -> AppResult<bool> {
-        let res = self
-            .transfer_raw_file_with_logging(parent_dir_id, file_name, raw_file.size, &raw_file.hash)
-            .await?;
-        match res {
-            Some(id) => {
-                self.finish_subtitle_transfer(parent_path, file_name, id.as_str())
-                    .await
-            }
-            None => {
-                log_file_not_saved(file_name);
-                Ok(false)
+        candidates: &[CandidateDriveAttempt],
+        rel_dir: &str,
+        video_file_name: &str,
+        video: &RawFile,
+        route: &ImportRouteContext,
+    ) -> AppResult<Option<WinningVideoTransfer>> {
+        for candidate in candidates {
+            let remote_dir = join_remote_dir(&candidate.drive.remote_path, rel_dir);
+            let mut parent_dir_id = self
+                .resolve_or_ensure_drive_dir(&candidate.drive, &remote_dir)
+                .await?;
+            let res = self
+                .transfer_raw_file_with_retry_method(
+                    &candidate.drive,
+                    &remote_dir,
+                    &mut parent_dir_id,
+                    video_file_name,
+                    video,
+                    candidate.method,
+                    route,
+                )
+                .await?;
+            if let Some(remote_file_id) = res {
+                return Ok(Some(WinningVideoTransfer {
+                    drive: candidate.drive.clone(),
+                    method: candidate.method,
+                    remote_dir,
+                    parent_dir_id,
+                    remote_file_id,
+                }));
             }
         }
+        Ok(None)
     }
 }

@@ -5,8 +5,8 @@ pub mod strm;
 pub mod sync_plan;
 
 pub use strm::{
-    StrmTarget, build_legacy_strm_url, build_media_file_strm_url, parse_strm_target,
-    parse_strm_target_from_query_params, parse_strm_target_from_url,
+    StrmTarget, build_media_file_strm_url, parse_strm_target, parse_strm_target_from_query_params,
+    parse_strm_target_from_url,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

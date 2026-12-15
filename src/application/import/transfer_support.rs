@@ -1,19 +1,15 @@
-mod cleanup;
 mod paths;
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::time::Duration;
 
 use tracing::info;
 
-use crate::domain::import::{inner::MediaFile, paths::get_year_from_date};
+use crate::domain::import::paths::get_year_from_date;
 
 use super::ImportedMedia;
 use crate::domain::import::TvDetail;
-pub(super) use cleanup::{collect_library_file_ids, existing_season_dir_id, files_pending_cleanup};
-pub(super) use paths::{
-    build_local_cleanup_paths, build_subtitle_transfer_plan, remote_child_path,
-};
+pub(super) use paths::{build_subtitle_transfer_plan, join_rel_path};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct SeasonTransferState {
@@ -50,25 +46,20 @@ fn get_number_of_episodes_in_season(detail: &TvDetail, season_number: u32) -> u3
         .unwrap_or_default()
 }
 
-fn get_max_episode_number(
-    episodes: &[u32],
-    existing_episode_files: &HashMap<u32, Vec<MediaFile>>,
-) -> u32 {
+fn get_max_episode_number(episodes: &[u32], existing_episode_numbers: &HashSet<u32>) -> u32 {
     std::cmp::max(
         *episodes.iter().max().unwrap_or(&0),
-        *existing_episode_files.keys().max().unwrap_or(&0),
+        *existing_episode_numbers.iter().max().unwrap_or(&0),
     )
 }
 
 fn get_missing_episodes(
     max_episode_number: u32,
     episodes: &[u32],
-    existing_episode_files: &HashMap<u32, Vec<MediaFile>>,
+    existing_episode_numbers: &HashSet<u32>,
 ) -> Vec<u32> {
-    let mut existing_episodes: std::collections::HashSet<u32> = episodes.iter().copied().collect();
-    for episode in existing_episode_files.keys() {
-        existing_episodes.insert(*episode);
-    }
+    let mut existing_episodes: HashSet<u32> = episodes.iter().copied().collect();
+    existing_episodes.extend(existing_episode_numbers.iter().copied());
 
     let mut missing_episodes = Vec::new();
     for episode_number in 1..=max_episode_number {
@@ -83,10 +74,10 @@ pub(super) fn build_imported_tv_result(
     detail: &TvDetail,
     season_number: u32,
     state: SeasonTransferState,
-    existing_episode_files: &HashMap<u32, Vec<MediaFile>>,
+    existing_episode_numbers: &HashSet<u32>,
     cost: Duration,
 ) -> ImportedMedia {
-    let max_episode_number = get_max_episode_number(&state.episodes, existing_episode_files);
+    let max_episode_number = get_max_episode_number(&state.episodes, existing_episode_numbers);
 
     ImportedMedia::Tv {
         name: detail.name.to_owned(),
@@ -95,7 +86,7 @@ pub(super) fn build_imported_tv_result(
         missing_episodes: get_missing_episodes(
             max_episode_number,
             &state.episodes,
-            existing_episode_files,
+            existing_episode_numbers,
         ),
         episodes: state.episodes,
         max_episode_number,

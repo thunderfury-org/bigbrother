@@ -63,6 +63,26 @@ impl PanLibraryGateway {
     }
 
     async fn resolve_dir(&self, path: &str, create: bool) -> AppResult<Option<String>> {
+        let max_attempts = path_parts(path).len().max(1);
+        for attempt in 0..=max_attempts {
+            match self.resolve_dir_once(path, create).await {
+                Ok(result) => return Ok(result),
+                Err((Some(stale_dir_id), err))
+                    if attempt < max_attempts && matches!(err, AppError::NotFound(_)) =>
+                {
+                    self.dir_cache.write().await.remove_ids(&[stale_dir_id]);
+                }
+                Err((_, err)) => return Err(err),
+            }
+        }
+        unreachable!("loop returns when attempt == max_attempts")
+    }
+
+    async fn resolve_dir_once(
+        &self,
+        path: &str,
+        create: bool,
+    ) -> Result<Option<String>, (Option<String>, AppError)> {
         let normalized = normalize_dir_path(path);
         {
             let cache = self.dir_cache.read().await;
@@ -96,7 +116,11 @@ impl PanLibraryGateway {
                 }
             }
 
-            let files = self.list_and_cache(&current_id).await?;
+            let stale_candidate = (current_id != "0").then(|| current_id.clone());
+            let files = self
+                .list_and_cache(&current_id)
+                .await
+                .map_err(|err| (stale_candidate.clone(), err))?;
             if let Some(id) = files
                 .iter()
                 .find(|file| file.is_dir() && file.file_name == part)
@@ -111,22 +135,27 @@ impl PanLibraryGateway {
                 return Ok(None);
             }
 
-            let parent_num = parse_pan123_id(&current_id, "parent_dir_id")?;
+            let parent_num =
+                parse_pan123_id(&current_id, "parent_dir_id").map_err(|err| (None, err))?;
             let created_id = match self.pan123.mkdir(parent_num, part).await {
                 Ok(id) => id.to_string(),
                 Err(RequestError::AlreadyExists) => {
-                    let files = self.list_and_cache(&current_id).await?;
+                    let files = self
+                        .list_and_cache(&current_id)
+                        .await
+                        .map_err(|err| (stale_candidate.clone(), err))?;
                     files
                         .iter()
                         .find(|file| file.is_dir() && file.file_name == part)
                         .map(|file| file.file_id.to_string())
                         .ok_or_else(|| {
-                            RequestError::NotFound(format!(
+                            AppError::from(RequestError::NotFound(format!(
                                 "folder {part} not found in parent {current_id}"
-                            ))
-                        })?
+                            )))
+                        })
+                        .map_err(|err| (stale_candidate.clone(), err))?
                 }
-                Err(err) => return Err(err.into()),
+                Err(err) => return Err((stale_candidate, err.into())),
             };
             self.dir_cache
                 .write()
@@ -446,36 +475,6 @@ impl LibraryGateway for PanLibraryGateway {
             .ok_or_else(|| AppError::Internal("ensure_dir must create missing directories".into()))
     }
 
-    async fn list_library_dir_ids(&self, dir_id: &str) -> AppResult<HashMap<String, String>> {
-        let dir_num = parse_pan123_id(dir_id, "dir_id")?;
-        let dirs = self
-            .pan123
-            .list_dir_ids(dir_num)
-            .await?
-            .into_iter()
-            .map(|(name, id)| (name, id.to_string()))
-            .collect::<HashMap<_, _>>();
-        self.dir_cache
-            .write()
-            .await
-            .put_children(dir_id, dirs.clone());
-        Ok(dirs)
-    }
-
-    async fn mkdir_library_dir(&self, parent_dir_id: &str, folder_name: &str) -> AppResult<String> {
-        let parent_num = parse_pan123_id(parent_dir_id, "parent_dir_id")?;
-        let id = self
-            .pan123
-            .mkdir(parent_num, folder_name)
-            .await?
-            .to_string();
-        self.dir_cache
-            .write()
-            .await
-            .put_child(parent_dir_id, folder_name, &id);
-        Ok(id)
-    }
-
     async fn trash_library_files(&self, file_ids: &[String]) -> AppResult<()> {
         let numeric_ids = file_ids
             .iter()
@@ -512,6 +511,24 @@ impl LibraryGateway for PanLibraryGateway {
     async fn download_library_file(&self, file_id: &str, local_path: &str) -> AppResult<()> {
         let file_num = parse_pan123_id(file_id, "file_id")?;
         Ok(self.pan123.download_file(file_num, local_path).await?)
+    }
+
+    async fn invalidate_dir_cache(&self, dir_id: &str, remote_path: &str) {
+        let normalized = normalize_dir_path(remote_path);
+        let mut cache = self.dir_cache.write().await;
+        let mut ids = Vec::new();
+        if !dir_id.is_empty() && dir_id != "0" {
+            ids.push(dir_id.to_owned());
+        }
+        if let Some(cached_id) = cache.get_path(&normalized)
+            && cached_id != "0"
+            && !ids.contains(&cached_id)
+        {
+            ids.push(cached_id);
+        }
+        if !ids.is_empty() {
+            cache.remove_ids(&ids);
+        }
     }
 }
 

@@ -1,26 +1,5 @@
 use crate::domain::{import::inner::MediaFile, share::RawFile};
 
-pub(in crate::application::import) fn build_local_cleanup_paths(
-    local_parent_path: &str,
-    media_file: &MediaFile,
-) -> Vec<String> {
-    let mut paths = vec![format!(
-        "{}/{}.strm",
-        local_parent_path,
-        media_file
-            .video
-            .name
-            .trim_end_matches(media_file.metadata.extension.as_str())
-    )];
-    paths.extend(
-        media_file
-            .subtitles
-            .iter()
-            .map(|subtitle| format!("{}/{}", local_parent_path, subtitle.name)),
-    );
-    paths
-}
-
 pub(in crate::application::import) fn renamed_subtitle_file_name(
     raw_file: &RawFile,
     source_video_name: &str,
@@ -33,11 +12,13 @@ pub(in crate::application::import) fn renamed_subtitle_file_name(
     )
 }
 
-pub(in crate::application::import) fn remote_child_path(
-    parent_path: &str,
-    file_name: &str,
-) -> String {
-    format!("{}/{}", parent_path, file_name)
+pub(in crate::application::import) fn join_rel_path(rel_dir: &str, file_name: &str) -> String {
+    let clean = rel_dir.trim_matches('/');
+    if clean.is_empty() {
+        file_name.to_owned()
+    } else {
+        format!("{clean}/{file_name}")
+    }
 }
 
 pub(in crate::application::import) fn build_subtitle_transfer_plan<'a>(

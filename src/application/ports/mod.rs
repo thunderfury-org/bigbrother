@@ -18,8 +18,8 @@ pub use drive_auth::{
     DriveAuthorizationState,
 };
 pub use import::{
-    LibraryGateway, LibraryGatewayHandle, MetadataCatalog, MetadataCatalogHandle, TitleExtractor,
-    TitleExtractorHandle,
+    LibraryGateway, LibraryGatewayHandle, MetadataCatalog, MetadataCatalogHandle,
+    ShareSaveFileRequest, TitleExtractor, TitleExtractorHandle,
 };
 pub use integration_check::{
     IntegrationProbe, IntegrationProbeDetails, IntegrationProbeHandle, IntegrationProbeSuccess,

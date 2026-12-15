@@ -66,18 +66,6 @@ impl LibraryGateway for FakeRemote {
         unimplemented!()
     }
 
-    async fn list_library_dir_ids(&self, _dir_id: &str) -> AppResult<HashMap<String, String>> {
-        unimplemented!()
-    }
-
-    async fn mkdir_library_dir(
-        &self,
-        _parent_dir_id: &str,
-        _folder_name: &str,
-    ) -> AppResult<String> {
-        unimplemented!()
-    }
-
     async fn trash_library_files(&self, file_ids: &[String]) -> AppResult<()> {
         self.trashed.lock().unwrap().push(file_ids.to_vec());
         Ok(())

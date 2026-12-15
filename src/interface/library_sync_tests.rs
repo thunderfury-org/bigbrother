@@ -46,12 +46,6 @@ impl LibraryGateway for StubRemote {
     async fn ensure_dir(&self, _path: &str) -> AppResult<String> {
         unimplemented!()
     }
-    async fn list_library_dir_ids(&self, _dir_id: &str) -> AppResult<HashMap<String, String>> {
-        unimplemented!()
-    }
-    async fn mkdir_library_dir(&self, _p: &str, _n: &str) -> AppResult<String> {
-        unimplemented!()
-    }
     async fn trash_library_files(&self, _file_ids: &[String]) -> AppResult<()> {
         unimplemented!()
     }

@@ -10,19 +10,24 @@ use std::{
 };
 
 use super::identify::MediaIdentifyService;
+use super::test_support::{InMemoryMediaLibraryRepository, SingleDriveRegistry};
 use super::*;
 use crate::application::{
     import_local_store::ImportLocalStore,
+    library_locks::LibraryLockCoordinator,
     ports::{
-        FileStore, LibraryGateway, LibraryMediaUpdate, LibraryMediaUpdateKind,
-        LibraryUpdateNotifier, LocalEntry, MetadataCatalog, NoopLibraryUpdateNotifier,
-        TitleExtractor, library_update::test_support::RecordingLibraryUpdateNotifier,
+        CommitLibraryFileInput, DriveFileUpsert, EpisodeSlotInput, FileStore,
+        LibraryFileMetadataInput, LibraryGateway, LibraryMediaUpdate, LibraryMediaUpdateKind,
+        LibraryUpdateNotifier, LocalEntry, MediaItemUpsert, MediaLibraryRepository,
+        MetadataCatalog, NoopLibraryUpdateNotifier, TitleExtractor,
+        library_update::test_support::RecordingLibraryUpdateNotifier,
     },
 };
 use crate::domain::import::{
     LibraryFile, MovieDetail, SearchMovieResult, SearchTvResult, TvDetail,
 };
-use crate::domain::media::Title;
+use crate::domain::library::LibraryFileRole;
+use crate::domain::media::{MediaType, Title};
 use crate::domain::share::{FileHash, RawFile};
 use crate::error::{AppError, AppResult};
 
@@ -30,6 +35,7 @@ pub(crate) struct TestImportService {
     pub transfer: TransferWorkflow,
     pub identify_service: MediaIdentifyService,
     pub metadata_lookup: MetadataLookup,
+    pub media_library: Arc<InMemoryMediaLibraryRepository>,
 }
 
 impl TestImportService {
@@ -52,14 +58,23 @@ impl TestImportService {
         local_store: ImportLocalStore,
         notifier: impl LibraryUpdateNotifier + 'static,
     ) -> Self {
+        let drive_registry = Arc::new(SingleDriveRegistry::pan123(
+            "pan123-main",
+            "/remote",
+            library_gateway,
+        ));
+        let media_library = Arc::new(InMemoryMediaLibraryRepository::default());
         Self {
             transfer: TransferWorkflow::new(
-                library_gateway,
+                drive_registry,
+                media_library.clone(),
+                LibraryLockCoordinator::new(),
                 local_store,
                 std::sync::Arc::new(notifier),
             ),
             identify_service: MediaIdentifyService::new(metadata_catalog, FakeTitleExtractor),
             metadata_lookup: MetadataLookup::default(),
+            media_library,
         }
     }
 
@@ -85,14 +100,11 @@ struct FakeLibraryGateway {
 #[derive(Default)]
 struct FakeLibraryState {
     dir_ids_by_path: HashMap<String, String>,
-    dir_ids_by_parent: HashMap<String, HashMap<String, String>>,
     files_by_dir_id: HashMap<String, Vec<LibraryFile>>,
     mkdir_paths: Vec<String>,
-    mkdir_dirs: Vec<(String, String)>,
     fast_uploads: Vec<(String, String, String, u64)>,
     trashed_file_ids: Vec<Vec<String>>,
     fail_mkdir_path: bool,
-    fail_mkdir_dir: bool,
     md5_upload_returns_none: bool,
     upload_none_for: HashSet<String>,
     fail_uploads_for: HashSet<String>,
@@ -160,30 +172,6 @@ impl LibraryGateway for FakeLibraryGateway {
             .mkdir_paths
             .push(path.to_string());
         Ok("1".to_string())
-    }
-    async fn list_library_dir_ids(
-        &self,
-        dir_id: &str,
-    ) -> AppResult<std::collections::HashMap<String, String>> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .dir_ids_by_parent
-            .get(dir_id)
-            .cloned()
-            .unwrap_or_default())
-    }
-    async fn mkdir_library_dir(&self, parent_dir_id: &str, folder_name: &str) -> AppResult<String> {
-        if self.state.lock().unwrap().fail_mkdir_dir {
-            return Err(AppError::ExternalService("mkdir dir failed".into(), false));
-        }
-        self.state
-            .lock()
-            .unwrap()
-            .mkdir_dirs
-            .push((parent_dir_id.to_owned(), folder_name.to_string()));
-        Ok("10".to_string())
     }
     async fn trash_library_files(&self, file_ids: &[String]) -> AppResult<()> {
         self.state
@@ -412,27 +400,110 @@ fn raw_file(path: &str, hash: &str, size: u64) -> RawFile {
     }
 }
 
-fn existing_library_file(file_id: &str, file_name: &str, size: u64, hash: &str) -> LibraryFile {
-    LibraryFile {
-        file_id: file_id.to_owned(),
-        file_name: file_name.to_string(),
-        is_dir: false,
-        size,
-        hash: hash.to_string(),
-    }
+async fn seed_existing_movie(
+    service: &TestImportService,
+    remote_file_id: &str,
+    file_name: &str,
+    size: u64,
+) {
+    let dir_rel = "电影/欧美/Inception (2010) {tmdb-27205}";
+    service
+        .media_library
+        .commit_library_file_binding(&CommitLibraryFileInput {
+            media_item: MediaItemUpsert {
+                media_type: MediaType::Movie,
+                tmdb_id: 27205,
+                title: "Inception".to_owned(),
+                original_title: Some("Inception".to_owned()),
+                year: Some("2010".to_owned()),
+                category: Some("电影".to_owned()),
+                subcategory: Some("欧美".to_owned()),
+                library_dir_rel_path: dir_rel.to_owned(),
+            },
+            episode: None,
+            drive_file: DriveFileUpsert {
+                drive_id: "pan123-main".to_owned(),
+                remote_file_id: remote_file_id.to_owned(),
+                parent_remote_file_id: Some("77".to_owned()),
+                file_name: file_name.to_owned(),
+                remote_path: format!("/remote/{dir_rel}/{file_name}"),
+                is_dir: false,
+                size,
+                hash: Some(FileHash::Md5("hash-existing".to_owned())),
+                provider_meta_json: None,
+            },
+            library_file: LibraryFileMetadataInput {
+                file_role: LibraryFileRole::Video,
+                subtitle_lang: None,
+                logical_rel_path: format!("{dir_rel}/{file_name}"),
+                file_name: file_name.to_owned(),
+                extension: ".mkv".to_owned(),
+                resolution: None,
+                quality: None,
+                video_codec: None,
+                audio_codec: None,
+                hdr: None,
+                release_group: None,
+            },
+        })
+        .await
+        .unwrap();
 }
 
-fn existing_season_dir(
-    state: &mut FakeLibraryState,
-    parent_dir_id: &str,
-    season_dir_name: &str,
-    season_dir_id: &str,
+async fn seed_existing_tv_episode(
+    service: &TestImportService,
+    remote_file_id: &str,
+    file_name: &str,
+    size: u64,
 ) {
-    state
-        .dir_ids_by_parent
-        .entry(parent_dir_id.to_owned())
-        .or_default()
-        .insert(season_dir_name.to_string(), season_dir_id.to_owned());
+    let dir_rel = "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}";
+    let season_rel = format!("{dir_rel}/Season 01");
+    service
+        .media_library
+        .commit_library_file_binding(&CommitLibraryFileInput {
+            media_item: MediaItemUpsert {
+                media_type: MediaType::Tv,
+                tmdb_id: 1396,
+                title: "Breaking Bad".to_owned(),
+                original_title: Some("Breaking Bad".to_owned()),
+                year: Some("2008".to_owned()),
+                category: Some("电视剧".to_owned()),
+                subcategory: Some("欧美".to_owned()),
+                library_dir_rel_path: dir_rel.to_owned(),
+            },
+            episode: Some(EpisodeSlotInput {
+                season_number: 1,
+                season_rel_path: season_rel.clone(),
+                episode_number: 1,
+                second_episode_number: None,
+            }),
+            drive_file: DriveFileUpsert {
+                drive_id: "pan123-main".to_owned(),
+                remote_file_id: remote_file_id.to_owned(),
+                parent_remote_file_id: Some("99".to_owned()),
+                file_name: file_name.to_owned(),
+                remote_path: format!("/remote/{season_rel}/{file_name}"),
+                is_dir: false,
+                size,
+                hash: Some(FileHash::Md5("hash-existing".to_owned())),
+                provider_meta_json: None,
+            },
+            library_file: LibraryFileMetadataInput {
+                file_role: LibraryFileRole::Video,
+                subtitle_lang: None,
+                logical_rel_path: format!("{season_rel}/{file_name}"),
+                file_name: file_name.to_owned(),
+                extension: ".mkv".to_owned(),
+                resolution: None,
+                quality: None,
+                video_codec: None,
+                audio_codec: None,
+                hdr: None,
+                release_group: None,
+            },
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -464,28 +535,38 @@ async fn import_from_raw_files_writes_strm_and_records_upload() {
         }] if title == "Inception" && year == "2010" && *size == 1234 && !has_failed
     ));
 
-    let state = gateway.state.lock().unwrap();
-    assert_eq!(
-        state.mkdir_paths,
-        vec!["/remote/电影/欧美/Inception (2010) {tmdb-27205}".to_string()]
-    );
-    assert_eq!(
-        state.fast_uploads,
-        vec![(
-            "1".to_string(),
-            "Inception.2010.1080p.mkv".to_string(),
-            "0123456789abcdef0123456789abcdef".to_string(),
-            1234
-        )]
-    );
-    drop(state);
+    {
+        let state = gateway.state.lock().unwrap();
+        assert_eq!(
+            state.mkdir_paths,
+            vec!["/remote/电影/欧美/Inception (2010) {tmdb-27205}".to_string()]
+        );
+        assert_eq!(
+            state.fast_uploads,
+            vec![(
+                "1".to_string(),
+                "Inception.2010.1080p.mkv".to_string(),
+                "0123456789abcdef0123456789abcdef".to_string(),
+                1234
+            )]
+        );
+    }
 
+    let records = service
+        .media_library
+        .find_media_library_files(MediaType::Movie, 27205, None, None)
+        .await
+        .unwrap();
+    assert_eq!(records.len(), 1);
     let strm_path =
         local_dir.join("电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.1080p.strm");
     let strm_content = fs::read_to_string(&strm_path).unwrap();
     assert_eq!(
         strm_content,
-        "http://localhost/d/remote/电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.1080p.mkv?file_id=42"
+        format!(
+            "http://localhost/d/电影/欧美/Inception (2010) {{tmdb-27205}}/Inception.2010.1080p.mkv?media_file_id={}",
+            records[0].library_file.id
+        )
     );
 
     let _ = fs::remove_dir_all(local_dir);
@@ -545,46 +626,62 @@ async fn import_from_raw_files_groups_tv_episodes_and_writes_season_strms() {
     assert!(missing_episodes.is_empty(), "{missing_episodes:?}");
     assert_eq!(total_size, 2003);
 
-    let state = gateway.state.lock().unwrap();
-    assert_eq!(
-        state.mkdir_paths,
-        vec!["/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}".to_string()]
-    );
-    assert_eq!(
-        state.mkdir_dirs,
-        vec![("1".to_string(), "Season 01".to_string())]
-    );
-    let mut uploads = state.fast_uploads.clone();
-    uploads.sort_by(|left, right| left.1.cmp(&right.1));
-    assert_eq!(
-        uploads,
-        vec![
-            (
-                "10".to_string(),
-                "Breaking Bad.2008.S01E01.1080p.mkv".to_string(),
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-                1001
-            ),
-            (
-                "10".to_string(),
-                "Breaking Bad.2008.S01E02.1080p.mkv".to_string(),
-                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
-                1002
-            )
-        ]
-    );
-    drop(state);
+    {
+        let state = gateway.state.lock().unwrap();
+        assert_eq!(
+            state.mkdir_paths,
+            vec!["/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01".to_string()]
+        );
+        let mut uploads = state.fast_uploads.clone();
+        uploads.sort_by(|left, right| left.1.cmp(&right.1));
+        assert_eq!(
+            uploads,
+            vec![
+                (
+                    "1".to_string(),
+                    "Breaking Bad.2008.S01E01.1080p.mkv".to_string(),
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+                    1001
+                ),
+                (
+                    "1".to_string(),
+                    "Breaking Bad.2008.S01E02.1080p.mkv".to_string(),
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
+                    1002
+                )
+            ]
+        );
+    }
+
+    let ep1_records = service
+        .media_library
+        .find_media_library_files(MediaType::Tv, 1396, Some(1), Some(1))
+        .await
+        .unwrap();
+    let ep2_records = service
+        .media_library
+        .find_media_library_files(MediaType::Tv, 1396, Some(1), Some(2))
+        .await
+        .unwrap();
+    assert_eq!(ep1_records.len(), 1);
+    assert_eq!(ep2_records.len(), 1);
 
     let season_dir = local_dir.join("电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01");
     let ep1 = fs::read_to_string(season_dir.join("Breaking Bad.2008.S01E01.1080p.strm")).unwrap();
     let ep2 = fs::read_to_string(season_dir.join("Breaking Bad.2008.S01E02.1080p.strm")).unwrap();
     assert_eq!(
         ep1,
-        "http://localhost/d/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01/Breaking Bad.2008.S01E01.1080p.mkv?file_id=42"
+        format!(
+            "http://localhost/d/电视剧/欧美/Breaking Bad (2008) {{tmdb-1396}}/Season 01/Breaking Bad.2008.S01E01.1080p.mkv?media_file_id={}",
+            ep1_records[0].library_file.id
+        )
     );
     assert_eq!(
         ep2,
-        "http://localhost/d/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01/Breaking Bad.2008.S01E02.1080p.mkv?file_id=42"
+        format!(
+            "http://localhost/d/电视剧/欧美/Breaking Bad (2008) {{tmdb-1396}}/Season 01/Breaking Bad.2008.S01E02.1080p.mkv?media_file_id={}",
+            ep2_records[0].library_file.id
+        )
     );
 
     let _ = fs::remove_dir_all(local_dir);
@@ -820,25 +917,12 @@ async fn import_from_raw_files_imports_movie() {
 async fn import_from_raw_files_skips_when_existing_movie_is_not_smaller() {
     let local_dir = unique_temp_dir();
     let gateway = FakeLibraryGateway::default();
-    let movie_path = "/remote/电影/欧美/Inception (2010) {tmdb-27205}".to_string();
-    {
-        let mut state = gateway.state.lock().unwrap();
-        state.dir_ids_by_path.insert(movie_path, "99".to_string());
-        state.files_by_dir_id.insert(
-            "99".to_string(),
-            vec![existing_library_file(
-                "501",
-                "Inception.2010.2160p.mkv",
-                4321,
-                "hash-existing-large",
-            )],
-        );
-    }
     let service = TestImportService::new(
         gateway.clone(),
         FakeMetadataCatalog,
         local_store_for(&local_dir),
     );
+    seed_existing_movie(&service, "501", "Inception.2010.2160p.mkv", 4321).await;
     let imported = service
         .import_from_raw_files(vec![raw_file(
             "Inception.2010.1080p.mkv",
@@ -873,15 +957,6 @@ async fn import_from_raw_files_overwrites_when_incoming_movie_is_larger() {
         state
             .dir_ids_by_path
             .insert(movie_path.clone(), "77".to_string());
-        state.files_by_dir_id.insert(
-            "77".to_string(),
-            vec![existing_library_file(
-                "601",
-                "Inception.2010.720p.mkv",
-                900,
-                "hash-existing-small",
-            )],
-        );
     }
 
     let old_local_dir = local_dir.join("电影/欧美/Inception (2010) {tmdb-27205}");
@@ -893,6 +968,7 @@ async fn import_from_raw_files_overwrites_when_incoming_movie_is_larger() {
         FakeMetadataCatalog,
         local_store_for(&local_dir),
     );
+    seed_existing_movie(&service, "601", "Inception.2010.720p.mkv", 900).await;
     let imported = service
         .import_from_raw_files(vec![raw_file(
             "Inception.2010.1080p.mkv",
@@ -937,28 +1013,12 @@ async fn import_from_raw_files_overwrites_when_incoming_movie_is_larger() {
 async fn import_from_raw_files_skips_existing_tv_episode_when_existing_is_not_smaller() {
     let local_dir = unique_temp_dir();
     let gateway = FakeLibraryGateway::default();
-    let tv_path = "/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}".to_string();
-    {
-        let mut state = gateway.state.lock().unwrap();
-        state
-            .dir_ids_by_path
-            .insert(tv_path.clone(), "88".to_string());
-        existing_season_dir(&mut state, "88", "Season 01", "89");
-        state.files_by_dir_id.insert(
-            "89".to_string(),
-            vec![existing_library_file(
-                "701",
-                "Breaking Bad.2008.S01E01.2160p.mkv",
-                2001,
-                "hash-existing-large-tv",
-            )],
-        );
-    }
     let service = TestImportService::new(
         gateway.clone(),
         FakeMetadataCatalog,
         local_store_for(&local_dir),
     );
+    seed_existing_tv_episode(&service, "701", "Breaking Bad.2008.S01E01.2160p.mkv", 2001).await;
     let imported = service
         .import_from_raw_files(vec![raw_file(
             "Breaking.Bad.2008.S01E01.1080p.mkv",
@@ -981,7 +1041,6 @@ async fn import_from_raw_files_skips_existing_tv_episode_when_existing_is_not_sm
 
     let state = gateway.state.lock().unwrap();
     assert!(state.mkdir_paths.is_empty());
-    assert!(state.mkdir_dirs.is_empty());
     assert!(state.fast_uploads.is_empty());
     assert!(state.trashed_file_ids.is_empty());
     drop(state);
@@ -1000,22 +1059,10 @@ async fn import_from_raw_files_skips_existing_tv_episode_when_existing_is_not_sm
 async fn import_from_raw_files_overwrites_existing_tv_episode_when_incoming_is_larger() {
     let local_dir = unique_temp_dir();
     let gateway = FakeLibraryGateway::default();
-    let tv_path = "/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}".to_string();
+    let season_path = "/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01".to_string();
     {
         let mut state = gateway.state.lock().unwrap();
-        state
-            .dir_ids_by_path
-            .insert(tv_path.clone(), "98".to_string());
-        existing_season_dir(&mut state, "98", "Season 01", "99");
-        state.files_by_dir_id.insert(
-            "99".to_string(),
-            vec![existing_library_file(
-                "801",
-                "Breaking Bad.2008.S01E01.720p.mkv",
-                900,
-                "hash-existing-small-tv",
-            )],
-        );
+        state.dir_ids_by_path.insert(season_path, "99".to_string());
     }
 
     let old_local_dir = local_dir.join("电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01");
@@ -1031,6 +1078,7 @@ async fn import_from_raw_files_overwrites_existing_tv_episode_when_incoming_is_l
         FakeMetadataCatalog,
         local_store_for(&local_dir),
     );
+    seed_existing_tv_episode(&service, "801", "Breaking Bad.2008.S01E01.720p.mkv", 900).await;
     let imported = service
         .import_from_raw_files(vec![raw_file(
             "Breaking.Bad.2008.S01E01.1080p.mkv",
@@ -1053,7 +1101,6 @@ async fn import_from_raw_files_overwrites_existing_tv_episode_when_incoming_is_l
 
     let state = gateway.state.lock().unwrap();
     assert!(state.mkdir_paths.is_empty());
-    assert!(state.mkdir_dirs.is_empty());
     assert_eq!(
         state.fast_uploads,
         vec![(
@@ -1153,15 +1200,6 @@ async fn import_from_raw_files_returns_error_when_local_cleanup_fails_on_overwri
     {
         let mut state = gateway.state.lock().unwrap();
         state.dir_ids_by_path.insert(movie_path, "77".to_string());
-        state.files_by_dir_id.insert(
-            "77".to_string(),
-            vec![existing_library_file(
-                "601",
-                "Inception.2010.720p.mkv",
-                900,
-                "hash-existing-small",
-            )],
-        );
     }
 
     let old_local_dir = local_dir.join("电影/欧美/Inception (2010) {tmdb-27205}");
@@ -1175,6 +1213,7 @@ async fn import_from_raw_files_returns_error_when_local_cleanup_fails_on_overwri
         "http://localhost/d".into(),
     );
     let service = TestImportService::new(gateway, FakeMetadataCatalog, local_store);
+    seed_existing_movie(&service, "601", "Inception.2010.720p.mkv", 900).await;
     let error = service
         .import_from_raw_files(vec![raw_file(
             "Inception.2010.1080p.mkv",
@@ -1250,15 +1289,6 @@ async fn import_notifies_created_and_deleted_when_replacing_movie() {
         state
             .dir_ids_by_path
             .insert(movie_path.clone(), "77".to_string());
-        state.files_by_dir_id.insert(
-            "77".to_string(),
-            vec![existing_library_file(
-                "601",
-                "Inception.2010.720p.mkv",
-                900,
-                "hash-existing-small",
-            )],
-        );
     }
 
     let old_local_dir = local_dir.join("电影/欧美/Inception (2010) {tmdb-27205}");
@@ -1272,6 +1302,7 @@ async fn import_notifies_created_and_deleted_when_replacing_movie() {
         local_store_for(&local_dir),
         notifier.clone(),
     );
+    seed_existing_movie(&service, "601", "Inception.2010.720p.mkv", 900).await;
     service
         .import_from_raw_files(vec![raw_file(
             "Inception.2010.1080p.mkv",
@@ -1308,20 +1339,6 @@ async fn import_notifies_created_and_deleted_when_replacing_movie() {
 async fn import_skips_notify_when_existing_movie_is_kept() {
     let local_dir = unique_temp_dir();
     let gateway = FakeLibraryGateway::default();
-    let movie_path = "/remote/电影/欧美/Inception (2010) {tmdb-27205}".to_string();
-    {
-        let mut state = gateway.state.lock().unwrap();
-        state.dir_ids_by_path.insert(movie_path, "99".to_string());
-        state.files_by_dir_id.insert(
-            "99".to_string(),
-            vec![existing_library_file(
-                "501",
-                "Inception.2010.2160p.mkv",
-                4321,
-                "hash-existing-large",
-            )],
-        );
-    }
     let notifier = RecordingLibraryUpdateNotifier::default();
     let service = TestImportService::with_notifier(
         gateway,
@@ -1329,6 +1346,7 @@ async fn import_skips_notify_when_existing_movie_is_kept() {
         local_store_for(&local_dir),
         notifier.clone(),
     );
+    seed_existing_movie(&service, "501", "Inception.2010.2160p.mkv", 4321).await;
     let imported = service
         .import_from_raw_files(vec![raw_file(
             "Inception.2010.1080p.mkv",

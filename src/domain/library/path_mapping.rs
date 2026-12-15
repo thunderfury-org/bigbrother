@@ -14,6 +14,7 @@ pub fn normalize_remote_path(path: &str) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncPathMapper {
+    #[cfg_attr(not(test), allow(dead_code))]
     remote_root: String,
     local_root: String,
 }
@@ -26,10 +27,12 @@ impl SyncPathMapper {
         }
     }
 
+    #[cfg(test)]
     pub fn remote_to_local_path(&self, remote_path: &str) -> String {
         remote_path.replacen(self.remote_root.as_str(), self.local_root.as_str(), 1)
     }
 
+    #[cfg(test)]
     pub fn remote_to_local_strm_path(&self, remote_file_path: &str, extension: &str) -> String {
         self.remote_to_local_path(remote_file_path)
             .trim_end_matches(extension)
@@ -98,6 +101,20 @@ mod tests {
         assert_eq!(
             super::normalize_remote_path("  /Media//电影/Show (2020)/ "),
             "/Media/电影/Show (2020)"
+        );
+    }
+
+    #[test]
+    fn logical_rel_to_local_path_maps_under_local_root() {
+        let mapper = SyncPathMapper::new("/pan123-other", "/local/lib/");
+
+        assert_eq!(
+            mapper.logical_rel_to_local_path("电影/欧美/Inception (2010) {tmdb-27205}/sub.zh.srt"),
+            "/local/lib/电影/欧美/Inception (2010) {tmdb-27205}/sub.zh.srt"
+        );
+        assert_eq!(
+            mapper.logical_rel_to_local_path("/电影/欧美/Inception (2010) {tmdb-27205}/sub.zh.srt"),
+            "/local/lib/电影/欧美/Inception (2010) {tmdb-27205}/sub.zh.srt"
         );
     }
 }

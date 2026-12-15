@@ -9,7 +9,7 @@ use crate::domain::{
     media::MediaType,
 };
 
-use super::{ImportedMedia, TransferWorkflow};
+use super::{ImportRouteContext, ImportedMedia, TransferWorkflow};
 use crate::{error::AppResult, log_time};
 
 impl TransferWorkflow {
@@ -17,33 +17,22 @@ impl TransferWorkflow {
         &self,
         detail: &TvDetail,
         files: &BTreeMap<u32, BTreeMap<u32, Vec<&MediaFile>>>,
+        route: &ImportRouteContext,
     ) -> AppResult<Vec<ImportedMedia>> {
-        let _media_lock = self
-            .lock_coordinator
-            .acquire_media(MediaType::Tv, detail.id)
+        let (_drive_guards, _media_guard) = self
+            .acquire_import_media_locks(MediaType::Tv, detail.id)
             .await?;
         log_time!(format!("transfer tv {}", get_tv_base_name(detail)));
 
-        let remote_path = self.local().remote_library_path();
-        let tv_path = get_tv_path_in_library(remote_path, detail);
-        let tv_dir_id = self.get_or_create_dir_in_library(tv_path.as_str()).await?;
-        let season_dir_ids = self
-            .library_gateway()
-            .list_library_dir_ids(&tv_dir_id)
-            .await?;
+        let tv_rel_dir = get_tv_path_in_library("", detail)
+            .trim_start_matches('/')
+            .to_owned();
 
         let mut results = Vec::new();
         for (season_number, season_files) in files {
             results.push(
-                self.transfer_season(
-                    detail,
-                    season_number,
-                    season_files,
-                    &tv_path,
-                    &tv_dir_id,
-                    &season_dir_ids,
-                )
-                .await?,
+                self.transfer_season(detail, season_number, season_files, &tv_rel_dir, route)
+                    .await?,
             );
         }
 

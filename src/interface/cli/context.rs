@@ -90,18 +90,6 @@ impl LibraryGateway for UnimplementedLibraryGateway {
         Err(AppError::InvalidParameter(self.message.clone()))
     }
 
-    async fn list_library_dir_ids(&self, _dir_id: &str) -> AppResult<HashMap<String, String>> {
-        Err(AppError::InvalidParameter(self.message.clone()))
-    }
-
-    async fn mkdir_library_dir(
-        &self,
-        _parent_dir_id: &str,
-        _folder_name: &str,
-    ) -> AppResult<String> {
-        Err(AppError::InvalidParameter(self.message.clone()))
-    }
-
     async fn trash_library_files(&self, _file_ids: &[String]) -> AppResult<()> {
         Err(AppError::InvalidParameter(self.message.clone()))
     }
@@ -147,20 +135,6 @@ impl LibraryGateway for RuntimeLibraryGateway {
         match self {
             Self::Pan123(gw) => gw.ensure_dir(path).await,
             Self::Unconfigured(gw) => gw.ensure_dir(path).await,
-        }
-    }
-
-    async fn list_library_dir_ids(&self, dir_id: &str) -> AppResult<HashMap<String, String>> {
-        match self {
-            Self::Pan123(gw) => gw.list_library_dir_ids(dir_id).await,
-            Self::Unconfigured(gw) => gw.list_library_dir_ids(dir_id).await,
-        }
-    }
-
-    async fn mkdir_library_dir(&self, parent_dir_id: &str, folder_name: &str) -> AppResult<String> {
-        match self {
-            Self::Pan123(gw) => gw.mkdir_library_dir(parent_dir_id, folder_name).await,
-            Self::Unconfigured(gw) => gw.mkdir_library_dir(parent_dir_id, folder_name).await,
         }
     }
 
@@ -320,6 +294,25 @@ impl DownloadUrlSource for DynamicLibraryGateway {
     }
 }
 
+struct SnapshotDriveRegistry {
+    drives_by_id: HashMap<String, RegisteredDrive>,
+    ordered_enabled_ids: Vec<String>,
+}
+
+impl DriveRegistry for SnapshotDriveRegistry {
+    fn list_enabled_drives(&self) -> Vec<RegisteredDrive> {
+        self.ordered_enabled_ids
+            .iter()
+            .filter_map(|id| self.drives_by_id.get(id))
+            .cloned()
+            .collect()
+    }
+
+    fn get_drive(&self, drive_id: &str) -> Option<RegisteredDrive> {
+        self.drives_by_id.get(drive_id).cloned()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct BusinessRuntime {
     pan115: client::pan115::Client,
@@ -397,20 +390,31 @@ impl BusinessRuntime {
         IdentifyService::new(tmdb_gateway, title_extractor)
     }
 
-    pub(crate) fn snapshot_import_service(&self) -> ImportService {
+    pub(crate) fn snapshot_import_service(&self, db: DatabaseConnection) -> ImportService {
         let snap = self.snapshot_library();
-        let (gateway, remote_path) = snap.primary_active_pan123_gateway();
+        let (_, fallback_remote_path) = snap.primary_active_pan123_gateway();
+        let drives_by_id = snap
+            .drives_by_id
+            .values()
+            .map(|entry| (entry.config.id.clone(), snap.to_registered_drive(entry)))
+            .collect();
+        let drive_registry: DriveRegistryHandle = Arc::new(SnapshotDriveRegistry {
+            drives_by_id,
+            ordered_enabled_ids: snap.ordered_enabled_ids,
+        });
+        let media_library: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
         ImportService::new(
-            gateway,
+            drive_registry,
+            media_library,
+            self.lock_coordinator.clone(),
             ImportLocalStore::new(
                 TokioFileStore,
-                remote_path,
+                fallback_remote_path,
                 snap.library.local_path,
                 self.strm_download_url.clone(),
             ),
             snap.notifier,
         )
-        .with_lock_coordinator(self.lock_coordinator.clone())
     }
 
     pub(crate) fn snapshot_import_pipeline(
@@ -418,8 +422,8 @@ impl BusinessRuntime {
         db: DatabaseConnection,
     ) -> (IdentifyService, MediaImporterHandle) {
         (
-            self.snapshot_identify_service(db),
-            Arc::new(self.snapshot_import_service()),
+            self.snapshot_identify_service(db.clone()),
+            Arc::new(self.snapshot_import_service(db)),
         )
     }
 
@@ -762,7 +766,8 @@ impl CliContext {
     }
 
     pub(super) async fn import_service(&self) -> AppResult<ImportService> {
-        Ok(self.business_runtime.snapshot_import_service())
+        let db = self.db().await?.clone();
+        Ok(self.business_runtime.snapshot_import_service(db))
     }
 
     fn tmdb_metadata_gateway(&self, db: DatabaseConnection) -> TmdbMetadataGateway {

@@ -1,6 +1,6 @@
 use crate::{
     application::{
-        import::{MetadataLookup, ParsedMediaInfo},
+        import::{ImportRouteContext, MetadataLookup, ParsedMediaInfo},
         recorded_import::RecordedImportService,
         sync_strm::SyncTarget,
     },
@@ -47,11 +47,13 @@ pub(crate) async fn run_import_share_url(
     // Import: reuse raw files
     let descriptions: Vec<String> = description.into_iter().collect();
     let media_files = metadata_lookup.build_media_files(raw_files, descriptions);
+    let source = source_for_share_url(url);
+    let route = ImportRouteContext::from_import_source(&source);
     let imported = recorded
-        .execute(source_for_share_url(url), move || async move {
+        .execute(source, move || async move {
             let outcome = identify_service.identify(media_files).await?;
             import_service
-                .import_groups(outcome.groups, outcome.unmatched)
+                .import_groups_with_route(outcome.groups, outcome.unmatched, route)
                 .await
         })
         .await?;
