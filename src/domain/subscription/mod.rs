@@ -1,25 +1,4 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SubscriptionMediaType {
-    Movie,
-    Tv,
-}
-
-impl SubscriptionMediaType {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Movie => "movie",
-            Self::Tv => "tv",
-        }
-    }
-
-    pub(crate) fn from_str(value: &str) -> Option<Self> {
-        Some(match value {
-            "movie" => Self::Movie,
-            "tv" => Self::Tv,
-            _ => return None,
-        })
-    }
-}
+pub(crate) type SubscriptionMediaType = crate::domain::media::MediaType;
 
 #[cfg(test)]
 mod tests {

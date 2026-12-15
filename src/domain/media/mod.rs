@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 mod normalize;
 mod parser;
@@ -9,6 +9,37 @@ pub const LANGUAGE_ENGLISH: &str = "en";
 
 pub const LANGUAGE_CHINESE_SIMPLIFIED: &str = "zh-CN";
 pub const LANGUAGE_CHINESE_TRADITIONAL: &str = "zh-TW";
+
+/// Canonical media item category shared across subscriptions, media library, and locks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaType {
+    Movie,
+    Tv,
+}
+
+impl MediaType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Movie => "movie",
+            Self::Tv => "tv",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "movie" => Some(Self::Movie),
+            "tv" => Some(Self::Tv),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for MediaType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Represents the parsed semantic kind of a media name.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]

@@ -1,3 +1,19 @@
+/// Normalize a drive-side remote path into canonical `/a/b` form (with `"/"` for root).
+// Interim ADR-0006 (#215): consumed by #218/#219 directory-cache and drive-path workflows.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn normalize_remote_path(path: &str) -> String {
+    let parts = path
+        .trim()
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    if parts.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{}", parts.join("/"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncPathMapper {
     remote_root: String,
@@ -45,6 +61,18 @@ mod tests {
         assert_eq!(
             mapper.remote_to_local_strm_path("/remote/tv/ep01.mkv", ".mkv"),
             "/local/tv/ep01.strm"
+        );
+    }
+
+    #[test]
+    fn normalize_remote_path_canonicalizes_slashes_and_root() {
+        assert_eq!(super::normalize_remote_path(""), "/");
+        assert_eq!(super::normalize_remote_path("/"), "/");
+        assert_eq!(super::normalize_remote_path("  ///  "), "/");
+        assert_eq!(super::normalize_remote_path("Media/电影/"), "/Media/电影");
+        assert_eq!(
+            super::normalize_remote_path("  /Media//电影/Show (2020)/ "),
+            "/Media/电影/Show (2020)"
         );
     }
 }

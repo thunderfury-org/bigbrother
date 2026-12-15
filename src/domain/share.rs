@@ -7,7 +7,7 @@ pub struct RawFile {
     pub path: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileHash {
     Md5(String),
     Sha1(String),
@@ -24,6 +24,20 @@ impl FileHash {
     pub fn hash_value(&self) -> &str {
         match self {
             Self::Md5(value) | Self::Sha1(value) => value,
+        }
+    }
+
+    // Interim ADR-0006 (#215): consumed by media library DB hydration and #218/#219 workflows.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn from_type_and_value(hash_type: &str, hash_value: &str) -> Option<Self> {
+        let normalized_value = hash_value.trim().to_ascii_lowercase();
+        if normalized_value.is_empty() {
+            return None;
+        }
+        match hash_type.trim().to_ascii_lowercase().as_str() {
+            "md5" => Some(Self::Md5(normalized_value)),
+            "sha1" => Some(Self::Sha1(normalized_value)),
+            _ => None,
         }
     }
 }
