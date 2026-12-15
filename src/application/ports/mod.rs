@@ -4,6 +4,7 @@ pub mod drive_auth;
 pub mod import;
 pub mod integration_check;
 pub mod library_update;
+pub mod media_library;
 pub mod notify;
 pub mod share;
 
@@ -27,6 +28,15 @@ pub use integration_check::{
 pub use library_update::{
     LibraryMediaUpdate, LibraryMediaUpdateKind, LibraryUpdateNotifier, LibraryUpdateNotifierHandle,
     NoopLibraryUpdateNotifier, notify_library_updates,
+};
+// Interim ADR-0006 (#215): runtime services consume these MediaLibrary port types in #217-#220.
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use media_library::{
+    CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
+    DriveFileSyncState, DriveFileUpsert, EpisodeSlotInput, LibraryFileMetadataInput,
+    LibraryFileRecord, LibraryFileWithDriveRecord, MediaEpisodeRecord, MediaEpisodeTree,
+    MediaItemRecord, MediaItemSummary, MediaItemTree, MediaItemUpsert, MediaLibraryRepo,
+    MediaLibraryRepository, MediaSeasonRecord, MediaSeasonTree, ReconcileInventoryResult,
 };
 pub use notify::{Message, MessageSender};
 pub use share::{ShareResolver, ShareResolverHandle};
