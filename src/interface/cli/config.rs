@@ -1,8 +1,13 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::domain::drive::DriveProviderKind;
 use crate::error::AppError;
+
+pub(crate) const DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL: &str = "https://api.oplist.org";
+pub(crate) const DEFAULT_DRIVE_PRIORITY: i32 = 100;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
@@ -12,12 +17,280 @@ pub(crate) struct AppConfig {
     pub emby_proxy: EmbyProxyConfig,
     pub console: ConsoleConfig,
     pub pan115: Pan115Config,
-    pub pan123: Pan123Config,
+    pub drives: Vec<DriveConfig>,
     pub pan1: Pan1Config,
     pub tmdb: TmdbConfig,
     pub openai: OpenaiConfig,
     pub telegram: TelegramConfig,
     pub library: LibraryConfig,
+}
+
+impl AppConfig {
+    pub fn sorted_enabled_drives(&self) -> Vec<&DriveConfig> {
+        let mut enabled: Vec<(usize, &DriveConfig)> = self
+            .drives
+            .iter()
+            .enumerate()
+            .filter(|(_, drive)| drive.enabled)
+            .collect();
+        enabled.sort_by(|(idx_a, a), (idx_b, b)| {
+            b.priority.cmp(&a.priority).then_with(|| idx_a.cmp(idx_b))
+        });
+        enabled.into_iter().map(|(_, drive)| drive).collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveConfig {
+    pub id: String,
+    pub name: String,
+    pub provider: DriveProviderKind,
+    pub enabled: bool,
+    pub priority: i32,
+    pub remote_path: String,
+    pub settings: DriveProviderSettings,
+}
+
+impl DriveConfig {
+    pub fn normalized_remote_path(&self) -> String {
+        normalize_remote_path(&self.remote_path)
+    }
+
+    pub fn pan123(&self) -> Option<&Pan123DriveConfig> {
+        match &self.settings {
+            DriveProviderSettings::Pan123(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriveProviderSettings {
+    Pan123(Pan123DriveConfig),
+    Pan115(Pan115DriveConfig),
+    Quark(QuarkDriveConfig),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pan123DriveConfig {
+    pub username: String,
+    pub password: String,
+    pub auth_server_base_url: String,
+}
+
+impl Default for Pan123DriveConfig {
+    fn default() -> Self {
+        Self {
+            username: String::new(),
+            password: String::new(),
+            auth_server_base_url: DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL.to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pan115DriveConfig {
+    pub auth_server_base_url: String,
+    pub client_id: String,
+    pub refresh_token: String,
+}
+
+impl Default for Pan115DriveConfig {
+    fn default() -> Self {
+        Self {
+            auth_server_base_url: DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL.to_owned(),
+            client_id: String::new(),
+            refresh_token: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuarkDriveConfig {
+    pub cookie: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case")]
+struct RawDriveConfig {
+    id: String,
+    name: String,
+    provider: Option<DriveProviderKind>,
+    enabled: bool,
+    priority: i32,
+    remote_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    password: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth_server_base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cookie: Option<String>,
+}
+
+impl Default for RawDriveConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            provider: None,
+            enabled: true,
+            priority: DEFAULT_DRIVE_PRIORITY,
+            remote_path: String::new(),
+            username: None,
+            password: None,
+            auth_server_base_url: None,
+            client_id: None,
+            refresh_token: None,
+            cookie: None,
+        }
+    }
+}
+
+impl Serialize for DriveConfig {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut raw = RawDriveConfig {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            provider: Some(self.provider),
+            enabled: self.enabled,
+            priority: self.priority,
+            remote_path: self.remote_path.clone(),
+            username: None,
+            password: None,
+            auth_server_base_url: None,
+            client_id: None,
+            refresh_token: None,
+            cookie: None,
+        };
+        match &self.settings {
+            DriveProviderSettings::Pan123(cfg) => {
+                raw.username = Some(cfg.username.clone());
+                raw.password = Some(cfg.password.clone());
+                raw.auth_server_base_url = Some(cfg.auth_server_base_url.clone());
+            }
+            DriveProviderSettings::Pan115(cfg) => {
+                raw.auth_server_base_url = Some(cfg.auth_server_base_url.clone());
+                raw.client_id = Some(cfg.client_id.clone());
+                raw.refresh_token = Some(cfg.refresh_token.clone());
+            }
+            DriveProviderSettings::Quark(cfg) => {
+                raw.cookie = Some(cfg.cookie.clone());
+            }
+        }
+        raw.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for DriveConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawDriveConfig::deserialize(deserializer)?;
+        let provider = raw
+            .provider
+            .ok_or_else(|| serde::de::Error::missing_field("provider"))?;
+        let id = raw.id.trim().to_owned();
+        let name = if raw.name.trim().is_empty() {
+            id.clone()
+        } else {
+            raw.name.trim().to_owned()
+        };
+        let remote_path = raw.remote_path.trim().to_owned();
+        let settings = match provider {
+            DriveProviderKind::Pan123 => DriveProviderSettings::Pan123(Pan123DriveConfig {
+                username: raw.username.unwrap_or_default().trim().to_owned(),
+                password: raw.password.unwrap_or_default(),
+                auth_server_base_url: normalized_url(raw.auth_server_base_url.as_deref())
+                    .unwrap_or_else(|| DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL.to_owned()),
+            }),
+            DriveProviderKind::Pan115 => DriveProviderSettings::Pan115(Pan115DriveConfig {
+                auth_server_base_url: normalized_url(raw.auth_server_base_url.as_deref())
+                    .unwrap_or_else(|| DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL.to_owned()),
+                client_id: raw.client_id.unwrap_or_default().trim().to_owned(),
+                refresh_token: raw.refresh_token.unwrap_or_default().trim().to_owned(),
+            }),
+            DriveProviderKind::Quark => DriveProviderSettings::Quark(QuarkDriveConfig {
+                cookie: raw.cookie.unwrap_or_default().trim().to_owned(),
+            }),
+        };
+
+        Ok(Self {
+            id,
+            name,
+            provider,
+            enabled: raw.enabled,
+            priority: raw.priority,
+            remote_path,
+            settings,
+        })
+    }
+}
+
+pub(crate) fn normalize_remote_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed == "/" {
+        return "/".to_owned();
+    }
+    trimmed.trim_end_matches('/').to_owned()
+}
+
+pub(crate) fn is_valid_drive_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id != "reorder"
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub(crate) fn validate_drives_config(drives: &[DriveConfig]) -> Result<(), String> {
+    let mut seen_ids = HashSet::new();
+    for (idx, drive) in drives.iter().enumerate() {
+        if !is_valid_drive_id(&drive.id) {
+            return Err(format!(
+                "drives[{idx}].id '{}' is invalid (must be 1..=64 ASCII [a-zA-Z0-9_-] and not 'reorder')",
+                drive.id
+            ));
+        }
+        if !seen_ids.insert(drive.id.as_str()) {
+            return Err(format!(
+                "duplicate drive id '{}' in drives config",
+                drive.id
+            ));
+        }
+        if drive.remote_path.contains('\0') {
+            return Err(format!(
+                "drives[{idx}].remote_path must not contain null bytes"
+            ));
+        }
+        let trimmed_remote = drive.remote_path.trim();
+        if drive.enabled && trimmed_remote.is_empty() {
+            return Err(format!(
+                "drives[{idx}] ('{}') is enabled but remote_path is empty",
+                drive.id
+            ));
+        }
+        if !trimmed_remote.is_empty() && !trimmed_remote.starts_with('/') {
+            return Err(format!(
+                "drives[{idx}].remote_path '{}' must start with '/'",
+                drive.remote_path
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,24 +374,6 @@ impl Default for Pan115Config {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
-pub struct Pan123Config {
-    pub username: String,
-    pub password: String,
-    pub auth_server_base_url: String,
-}
-
-impl Default for Pan123Config {
-    fn default() -> Self {
-        Self {
-            username: String::new(),
-            password: String::new(),
-            auth_server_base_url: "https://api.oplist.org".to_string(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
 pub struct Pan1Config {
     pub base_url: String,
     pub cookie: String,
@@ -138,7 +393,6 @@ impl Default for Pan1Config {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct LibraryConfig {
-    pub remote_path: String,
     pub local_path: String,
 }
 
@@ -215,8 +469,8 @@ impl Manager {
         &self.app_config.console
     }
 
-    pub fn get_pan123_config(&self) -> &Pan123Config {
-        &self.app_config.pan123
+    pub fn get_drives(&self) -> &[DriveConfig] {
+        &self.app_config.drives
     }
 
     pub fn get_pan1_config(&self) -> &Pan1Config {
@@ -272,16 +526,16 @@ impl TryFrom<&str> for Manager {
             });
         }
 
-        match serde_yaml::from_str(std::fs::read_to_string(config_file.as_str())?.as_str()) {
-            Ok(config) => Ok(Self {
-                data_dir: data_dir.to_owned(),
-                app_config: Box::new(config),
-            }),
-            Err(e) => Err(AppError::InvalidParameter(format!(
-                "parse config file error, {}",
-                e
-            ))),
-        }
+        let config: AppConfig = serde_yaml::from_str(
+            std::fs::read_to_string(config_file.as_str())?.as_str(),
+        )
+        .map_err(|e| AppError::InvalidParameter(format!("parse config file error, {}", e)))?;
+        validate_drives_config(&config.drives).map_err(AppError::InvalidParameter)?;
+
+        Ok(Self {
+            data_dir: data_dir.to_owned(),
+            app_config: Box::new(config),
+        })
     }
 }
 
@@ -410,369 +664,5 @@ impl Pan115Config {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{
-        fs,
-        path::{Path, PathBuf},
-        sync::atomic::{AtomicU64, Ordering},
-    };
-
-    static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    struct TempConfigDir {
-        path: PathBuf,
-    }
-
-    impl TempConfigDir {
-        fn new() -> Self {
-            let counter = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "bigbrother-config-{}-{counter}",
-                std::process::id()
-            ));
-            fs::create_dir_all(path.join("config")).unwrap();
-            Self { path }
-        }
-
-        fn path(&self) -> &Path {
-            &self.path
-        }
-
-        fn write_config(&self, config: &str) {
-            fs::write(self.path.join("config/config.yaml"), config).unwrap();
-        }
-    }
-
-    impl Drop for TempConfigDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
-
-    #[test]
-    fn emby_notify_defaults_to_disabled() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config("");
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let emby = config.get_emby_config();
-
-        assert!(!emby.is_enabled());
-        assert_eq!(emby.get_server_url(), None);
-        assert_eq!(emby.get_api_key(), None);
-        assert_eq!(emby.get_local_prefix(), "");
-        assert_eq!(emby.get_emby_prefix(), "");
-    }
-
-    #[test]
-    fn emby_notify_parses_enabled_config() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config(
-            r#"
-emby:
-  enable: true
-  server_url: http://emby.example:8096/
-  api_key: secret
-  path_mapping:
-    local_prefix: /data/media
-    emby_prefix: /media
-"#,
-        );
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let emby = config.get_emby_config();
-
-        assert!(emby.is_enabled());
-        assert_eq!(
-            emby.get_server_url().as_deref(),
-            Some("http://emby.example:8096")
-        );
-        assert_eq!(emby.get_api_key(), Some("secret"));
-        assert_eq!(emby.get_local_prefix(), "/data/media");
-        assert_eq!(emby.get_emby_prefix(), "/media");
-    }
-
-    #[test]
-    fn emby_proxy_defaults_to_disabled() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config("");
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-
-        assert!(!config.get_emby_proxy_config().is_enabled());
-        assert_eq!(config.get_emby_proxy_config().get_addr(), "0.0.0.0:8097");
-    }
-
-    #[test]
-    fn emby_proxy_empty_section_uses_defaults() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config(
-            r#"
-emby_proxy: {}
-"#,
-        );
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let emby_proxy = config.get_emby_proxy_config();
-
-        assert!(!emby_proxy.is_enabled());
-        assert_eq!(emby_proxy.get_addr(), "0.0.0.0:8097");
-    }
-
-    #[test]
-    fn emby_proxy_parses_enabled_config() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config(
-            r#"
-emby_proxy:
-  enable: true
-  host: 127.0.0.1
-  port: 18097
-  upstream_base_url: http://emby.example:8096/
-  api_key: secret
-"#,
-        );
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let emby_proxy = config.get_emby_proxy_config();
-
-        assert!(emby_proxy.is_enabled());
-        assert_eq!(emby_proxy.get_addr(), "127.0.0.1:18097");
-        assert_eq!(
-            emby_proxy.get_upstream_base_url().unwrap(),
-            "http://emby.example:8096"
-        );
-        assert_eq!(emby_proxy.get_api_key(), Some("secret"));
-    }
-
-    #[test]
-    fn console_defaults_to_enabled_on_port_3200() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config("");
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let console = config.get_console_config();
-        assert!(console.is_enabled());
-        assert_eq!(console.get_addr(), "0.0.0.0:3200");
-    }
-
-    #[test]
-    fn missing_config_file_defaults_to_console_enabled() {
-        let counter = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "bigbrother-missing-config-{}-{counter}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&root).unwrap();
-
-        let config = Manager::try_from(root.to_str().unwrap()).unwrap();
-        assert!(config.get_console_config().is_enabled());
-        assert_eq!(config.get_console_config().get_addr(), "0.0.0.0:3200");
-        assert_eq!(config.config_file_path(), root.join("config/config.yaml"));
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn console_can_be_explicitly_disabled_in_yaml() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config(
-            r#"
-console:
-  enable: false
-"#,
-        );
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        assert!(!config.get_console_config().is_enabled());
-        assert_eq!(config.get_console_config().get_addr(), "0.0.0.0:3200");
-    }
-
-    #[test]
-    fn partial_console_config_preserves_default_enable_true() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config(
-            r#"
-console:
-  port: 3300
-"#,
-        );
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let console = config.get_console_config();
-        assert!(console.is_enabled());
-        assert_eq!(console.get_addr(), "0.0.0.0:3300");
-    }
-
-    #[test]
-    fn media_server_empty_advertise_base_url_falls_back_to_host_port() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config(
-            r#"
-media_server:
-  host: 127.0.0.1
-  port: 3105
-  advertise_base_url: ""
-  strm_path_prefix: ""
-"#,
-        );
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let ms = config.get_media_server_config();
-        assert_eq!(ms.get_custom_advertise_base_url(), None);
-        assert_eq!(ms.get_advertise_base_url(), "http://127.0.0.1:3105");
-        assert_eq!(ms.get_strm_path_prefix(), "/d");
-    }
-
-    #[test]
-    fn console_parses_enabled_config_with_custom_host_and_port() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config(
-            r#"
-console:
-  enable: true
-  host: 127.0.0.1
-  port: 18200
-"#,
-        );
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let console = config.get_console_config();
-        assert!(console.is_enabled());
-        assert_eq!(console.get_addr(), "127.0.0.1:18200");
-    }
-
-    #[test]
-    fn pan115_request_interval_defaults_to_zero() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config("");
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-
-        assert_eq!(config.get_pan115_config().get_request_interval_ms(), 1500);
-    }
-
-    #[test]
-    fn pan115_request_interval_parses_from_config() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config(
-            r#"
-pan115:
-  request_interval_ms: 900
-"#,
-        );
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-
-        assert_eq!(config.get_pan115_config().get_request_interval_ms(), 900);
-    }
-
-    #[test]
-    fn pan1_defaults_to_community_site() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config("");
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let pan1 = config.get_pan1_config();
-        assert_eq!(pan1.base_url, "https://123panfx.com");
-        assert!(pan1.cookie.is_empty());
-        assert_eq!(pan1.reply_message, "感谢分享,太棒了！");
-    }
-
-    #[test]
-    fn pan123_defaults_to_auth_server_url() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config("");
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let pan123 = config.get_pan123_config();
-        assert_eq!(pan123.auth_server_base_url, "https://api.oplist.org");
-        assert!(pan123.username.is_empty());
-        assert!(pan123.password.is_empty());
-    }
-
-    #[test]
-    fn pan123_parses_from_config() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config(
-            r#"
-pan123:
-  username: "13800000000"
-  password: "mypassword"
-  auth_server_base_url: "https://custom-auth.example.com"
-"#,
-        );
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let pan123 = config.get_pan123_config();
-        assert_eq!(pan123.username, "13800000000");
-        assert_eq!(pan123.password, "mypassword");
-        assert_eq!(
-            pan123.auth_server_base_url,
-            "https://custom-auth.example.com"
-        );
-    }
-
-    #[test]
-    fn telegram_config_defaults_api_url_to_none() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config("");
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let telegram = config.get_telegram_config();
-        assert_eq!(telegram.get_api_url(), None);
-    }
-
-    #[test]
-    fn telegram_config_parses_custom_api_url() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config(
-            r#"
-telegram:
-  bot_token: "123456:dummy_token"
-  user_id: 123
-  api_url: "http://127.0.0.1:8081/"
-"#,
-        );
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let telegram = config.get_telegram_config();
-        assert_eq!(telegram.get_api_url(), Some("http://127.0.0.1:8081/"));
-    }
-
-    #[test]
-    fn telegram_config_ignores_empty_or_whitespace_api_url() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config(
-            r#"
-telegram:
-  bot_token: "123456:dummy_token"
-  user_id: 123
-  api_url: "   "
-"#,
-        );
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        let telegram = config.get_telegram_config();
-        assert_eq!(telegram.get_api_url(), None);
-    }
-
-    #[test]
-    fn ignores_legacy_pan189_section_on_load() {
-        let data_dir = TempConfigDir::new();
-        data_dir.write_config(
-            r#"
-pan115:
-  request_interval_ms: 900
-pan123:
-  username: "13800000000"
-  password: "secret"
-  auth_server_base_url: "https://api.oplist.org"
-pan189:
-  username: "legacy@189.cn"
-  password: "legacy-password"
-"#,
-        );
-
-        let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-        assert_eq!(config.get_pan115_config().get_request_interval_ms(), 900);
-        assert_eq!(config.get_pan123_config().username, "13800000000");
-        assert_eq!(config.get_pan123_config().password, "secret");
-    }
-}
+#[path = "config_tests.rs"]
+mod tests;

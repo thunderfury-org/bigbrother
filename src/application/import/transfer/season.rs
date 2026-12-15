@@ -24,8 +24,8 @@ impl TransferWorkflow {
         season_number: &u32,
         season_files: &BTreeMap<u32, Vec<&MediaFile>>,
         tv_path: &str,
-        tv_dir_id: i64,
-        season_dir_ids: &HashMap<String, i64>,
+        tv_dir_id: &str,
+        season_dir_ids: &HashMap<String, String>,
     ) -> AppResult<ImportedMedia> {
         log_time!(format!(
             "transfer tv {} season {:02}",
@@ -35,7 +35,7 @@ impl TransferWorkflow {
         let start_time = std::time::Instant::now();
 
         let season_dir = format!("Season {:02}", season_number);
-        let (season_dir_id, existing_episode_files) = self
+        let (season_dir_id, existing_episode_files, existing_file_ids) = self
             .resolve_season_target(
                 detail,
                 season_number,
@@ -54,8 +54,9 @@ impl TransferWorkflow {
                 *season_number,
                 season_files,
                 &season_full_path,
-                season_dir_id,
+                &season_dir_id,
                 &existing_episode_files,
+                &existing_file_ids,
             )
             .await?;
         for (episode_number, res) in episode_results {
@@ -71,14 +72,16 @@ impl TransferWorkflow {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn transfer_season_episodes(
         &self,
         detail: &TvDetail,
         season_number: u32,
         season_files: &BTreeMap<u32, Vec<&MediaFile>>,
         season_full_path: &str,
-        season_dir_id: i64,
+        season_dir_id: &str,
         existing_episode_files: &HashMap<u32, Vec<MediaFile>>,
+        existing_file_ids: &HashMap<String, String>,
     ) -> AppResult<Vec<(u32, Option<(bool, u64)>)>> {
         let episodes: Vec<(u32, Vec<&MediaFile>)> = season_files
             .iter()
@@ -109,6 +112,7 @@ impl TransferWorkflow {
                             season_full_path,
                             season_dir_id,
                             existing_episode_files,
+                            existing_file_ids,
                         })
                         .await;
                     (episode_number, result)

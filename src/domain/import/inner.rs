@@ -33,6 +33,7 @@ pub(crate) struct TransferEpisodeArgs<'a> {
     pub episode_number: u32,
     pub files: &'a [&'a MediaFile],
     pub season_full_path: &'a str,
-    pub season_dir_id: i64,
+    pub season_dir_id: &'a str,
     pub existing_episode_files: &'a HashMap<u32, Vec<MediaFile>>,
+    pub existing_file_ids: &'a HashMap<String, String>,
 }

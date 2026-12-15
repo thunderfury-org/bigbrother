@@ -23,7 +23,8 @@ impl TransferWorkflow {
         let movie_dir_id = self
             .get_or_create_dir_in_library(movie_path.as_str())
             .await?;
-        let existing_files = self.list_movie_files_in_library(movie_dir_id).await?;
+        let (existing_files, existing_file_ids) =
+            self.list_movie_files_in_library(&movie_dir_id).await?;
         let media_file =
             select_largest_media_file(media_files, format!("movie {}", detail.title).as_str())?;
 
@@ -41,10 +42,15 @@ impl TransferWorkflow {
             get_year_from_date(detail.release_date.as_str()),
         );
         let saved_filename = self
-            .transfer_media_file(&movie_path, movie_dir_id, name_prefix.as_str(), media_file)
+            .transfer_media_file(&movie_path, &movie_dir_id, name_prefix.as_str(), media_file)
             .await?;
-        self.cleanup_replaced_movie_files(movie_path.as_str(), &existing_files, &saved_filename)
-            .await?;
+        self.cleanup_replaced_movie_files(
+            movie_path.as_str(),
+            &existing_files,
+            &existing_file_ids,
+            &saved_filename,
+        )
+        .await?;
         Ok(Some(ImportedMedia::Movie {
             title: detail.title.to_owned(),
             year: get_year_from_date(detail.release_date.as_str()).to_owned(),

@@ -319,20 +319,29 @@ pub(crate) fn new_router(ctx: ConsoleContext) -> Router {
             put(super::config::update_config_section),
         )
         .route(
-            "/api/drive/pan123/auth",
-            get(super::drive_auth::get_pan123_auth_status),
+            "/api/drives",
+            get(super::config::list_drives).post(super::config::create_drive),
+        )
+        .route("/api/drives/reorder", put(super::config::reorder_drives))
+        .route(
+            "/api/drives/{drive_id}",
+            put(super::config::update_drive).delete(super::config::delete_drive),
         )
         .route(
-            "/api/drive/pan123/auth/test",
-            post(super::drive_auth::test_pan123_auth),
+            "/api/drives/{drive_id}/auth",
+            get(super::drive_auth::get_drive_auth_status),
         )
         .route(
-            "/api/drive/pan123/auth/reauthorize",
-            post(super::drive_auth::reauthorize_pan123_auth),
+            "/api/drives/{drive_id}/auth/test",
+            post(super::drive_auth::test_drive_auth),
         )
         .route(
-            "/api/drive/pan123/auth/cache/clear",
-            post(super::drive_auth::clear_pan123_auth_cache),
+            "/api/drives/{drive_id}/auth/reauthorize",
+            post(super::drive_auth::reauthorize_drive_auth),
+        )
+        .route(
+            "/api/drives/{drive_id}/auth/cache/clear",
+            post(super::drive_auth::clear_drive_auth_cache),
         )
         .route(
             "/api/integrations/{target}/test",

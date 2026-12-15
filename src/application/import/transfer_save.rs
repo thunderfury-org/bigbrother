@@ -14,7 +14,7 @@ impl TransferWorkflow {
     pub(super) async fn transfer_media_file(
         &self,
         parent_path: &str,
-        parent_dir_id: i64,
+        parent_dir_id: &str,
         name_prefix: &str,
         media_file: &MediaFile,
     ) -> AppResult<Option<String>> {
@@ -39,7 +39,7 @@ impl TransferWorkflow {
     async fn transfer_subtitles_for_media(
         &self,
         parent_path: &str,
-        parent_dir_id: i64,
+        parent_dir_id: &str,
         video_file_name: &str,
         media_file: &MediaFile,
     ) -> AppResult<bool> {
@@ -60,7 +60,7 @@ impl TransferWorkflow {
     async fn transfer_video_file(
         &self,
         parent_path: &str,
-        parent_dir_id: i64,
+        parent_dir_id: &str,
         video_file_name: &str,
         media_file: &MediaFile,
     ) -> AppResult<Option<String>> {
@@ -78,7 +78,7 @@ impl TransferWorkflow {
                     parent_path,
                     video_file_name,
                     media_file.metadata.extension.as_str(),
-                    id,
+                    id.as_str(),
                 )
                 .await
             }
@@ -92,7 +92,7 @@ impl TransferWorkflow {
     async fn transfer_subtitle_file(
         &self,
         parent_path: &str,
-        parent_dir_id: i64,
+        parent_dir_id: &str,
         raw_file: &RawFile,
         file_name: &str,
     ) -> AppResult<bool> {
@@ -101,7 +101,7 @@ impl TransferWorkflow {
             .await?;
         match res {
             Some(id) => {
-                self.finish_subtitle_transfer(parent_path, file_name, id)
+                self.finish_subtitle_transfer(parent_path, file_name, id.as_str())
                     .await
             }
             None => {

@@ -44,7 +44,7 @@ impl ImportLocalStore {
         &self,
         remote_file_path: &str,
         extension: &str,
-        file_id: i64,
+        file_id: &str,
     ) -> AppResult<()> {
         let local_file_path = self.local_strm_path(remote_file_path, extension);
         let strm_file_content = self.build_strm_url(remote_file_path, file_id);
@@ -64,7 +64,7 @@ impl ImportLocalStore {
         self.file_store.remove_dir_all_if_exists(path).await
     }
 
-    fn build_strm_url(&self, remote_file_path: &str, file_id: i64) -> String {
+    fn build_strm_url(&self, remote_file_path: &str, file_id: &str) -> String {
         format!(
             "{}{}?file_id={}",
             self.strm_download_url, remote_file_path, file_id
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn build_strm_url_uses_configured_prefix() {
-        let url = local_store().build_strm_url("/remote/show/ep01.mkv", 42);
+        let url = local_store().build_strm_url("/remote/show/ep01.mkv", "42");
 
         assert_eq!(url, "http://localhost/d/remote/show/ep01.mkv?file_id=42");
     }

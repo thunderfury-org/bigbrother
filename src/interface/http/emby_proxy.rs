@@ -13,19 +13,41 @@ use reqwest::Url;
 use tracing::error;
 
 use crate::{
-    application::emby_proxy::BigbrotherStrmMatcher,
+    application::{emby_proxy::BigbrotherStrmMatcher, ports::DriveRegistryHandle},
     error::{AppError, AppResult},
     interface::runtime::MediaDownloadUrlService,
 };
 
 pub(crate) trait DownloadUrlResolver: Send + Sync {
-    fn resolve_download_url(&self, file_id: i64) -> BoxFuture<'static, AppResult<String>>;
+    fn resolve_download_url(
+        &self,
+        file_id: String,
+        user_agent: Option<String>,
+    ) -> BoxFuture<'static, AppResult<String>>;
 }
 
-impl DownloadUrlResolver for MediaDownloadUrlService {
-    fn resolve_download_url(&self, file_id: i64) -> BoxFuture<'static, AppResult<String>> {
-        let resolver = self.clone();
-        Box::pin(async move { resolver.resolve(file_id).await })
+#[derive(Clone)]
+pub(crate) struct PrimaryDriveDownloadUrlResolver {
+    pub resolver: MediaDownloadUrlService,
+    pub registry: DriveRegistryHandle,
+}
+
+impl DownloadUrlResolver for PrimaryDriveDownloadUrlResolver {
+    fn resolve_download_url(
+        &self,
+        file_id: String,
+        user_agent: Option<String>,
+    ) -> BoxFuture<'static, AppResult<String>> {
+        let resolver = self.resolver.clone();
+        let registry = self.registry.clone();
+        Box::pin(async move {
+            let drive = registry.get_primary_drive().ok_or_else(|| {
+                AppError::InvalidParameter("no enabled drive configured".to_owned())
+            })?;
+            resolver
+                .resolve(&drive.drive_id, &file_id, user_agent.as_deref())
+                .await
+        })
     }
 }
 
@@ -198,7 +220,12 @@ async fn proxy_video_stream(
                 media_source_id.as_str(),
                 &ctx.matcher,
             ) {
-                return match ctx.resolver.resolve_download_url(file_id).await {
+                let user_agent = headers
+                    .get(axum::http::header::USER_AGENT)
+                    .and_then(|value| value.to_str().ok())
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty());
+                return match ctx.resolver.resolve_download_url(file_id, user_agent).await {
                     Ok(url) => {
                         (StatusCode::FOUND, [(axum::http::header::LOCATION, url)]).into_response()
                     }
@@ -813,7 +840,11 @@ mod tests {
     struct FakeResolver;
 
     impl DownloadUrlResolver for FakeResolver {
-        fn resolve_download_url(&self, _file_id: i64) -> BoxFuture<'static, AppResult<String>> {
+        fn resolve_download_url(
+            &self,
+            _file_id: String,
+            _user_agent: Option<String>,
+        ) -> BoxFuture<'static, AppResult<String>> {
             Box::pin(async { Ok("https://download.example/video.mkv".to_string()) })
         }
     }

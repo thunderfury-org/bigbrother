@@ -22,7 +22,7 @@ impl TransferWorkflow {
         let tv_dir_id = self.get_or_create_dir_in_library(tv_path.as_str()).await?;
         let season_dir_ids = self
             .library_gateway()
-            .list_library_dir_ids(tv_dir_id)
+            .list_library_dir_ids(&tv_dir_id)
             .await?;
 
         let mut results = Vec::new();
@@ -33,7 +33,7 @@ impl TransferWorkflow {
                     season_number,
                     season_files,
                     &tv_path,
-                    tv_dir_id,
+                    &tv_dir_id,
                     &season_dir_ids,
                 )
                 .await?,

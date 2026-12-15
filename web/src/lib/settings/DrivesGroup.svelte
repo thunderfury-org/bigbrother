@@ -63,20 +63,20 @@
 </script>
 
 <Pan123UnifiedSection
-  bind:draft={drafts.pan123}
-  badge={sectionReloadBadge('pan123', pendingRestartSections)}
-  dirty={dirtyMap.pan123}
-  saving={Boolean(saving.pan123)}
+  bind:draft={drafts.drives}
+  badge={sectionReloadBadge('drives', pendingRestartSections)}
+  dirty={dirtyMap.drives}
+  saving={Boolean(saving.drives)}
   disabled={refreshing}
-  sectionError={sectionError.pan123 ?? ''}
-  fieldErrors={fieldErrors.pan123 ?? {}}
+  sectionError={sectionError.drives ?? ''}
+  fieldErrors={fieldErrors.drives ?? {}}
   {driveAuth}
   {driveAuthLoading}
   {driveAuthError}
   busyAction={driveAuthBusyAction}
   onAuthAction={onDriveAuthAction}
   onSubmit={onSubmitPan123}
-  onReset={() => onResetSection('pan123')}
+  onReset={() => onResetSection('drives')}
 />
 
 <SettingsSectionBand

@@ -9,7 +9,7 @@ impl TransferWorkflow {
         &self,
         remote_file_path: &str,
         extension: &str,
-        file_id: i64,
+        file_id: &str,
     ) -> AppResult<()> {
         let local_file_path = self.local.local_strm_path(remote_file_path, extension);
         self.local
@@ -26,7 +26,7 @@ impl TransferWorkflow {
         parent_path: &str,
         video_file_name: &str,
         extension: &str,
-        file_id: i64,
+        file_id: &str,
     ) -> AppResult<Option<String>> {
         log_file_saved(video_file_name, file_id);
         self.create_strm_file(
@@ -42,7 +42,7 @@ impl TransferWorkflow {
         &self,
         parent_path: &str,
         file_name: &str,
-        file_id: i64,
+        file_id: &str,
     ) -> AppResult<bool> {
         log_file_saved(file_name, file_id);
         let local_file_path = self

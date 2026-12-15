@@ -43,6 +43,9 @@ pub enum AuthCommands {
 pub struct Pan123AuthArgs {
     #[command(flatten)]
     pub data_dir: DataDirArgs,
+    /// 指定目标 pan123 网盘 ID（存在多个 pan123 网盘时必填）
+    #[arg(long)]
+    pub drive: Option<String>,
     /// 强制清除本地缓存并重新发起授权
     #[arg(short, long)]
     pub force: bool,
@@ -176,7 +179,12 @@ pub async fn run(cli: Cli) -> AppResult<()> {
         },
         Commands::Auth(args) => match args.command {
             AuthCommands::Pan123(args) => {
-                handler::run_auth_pan123(args.data_dir.data_dir.as_str(), args.force).await
+                handler::run_auth_pan123(
+                    args.data_dir.data_dir.as_str(),
+                    args.drive.as_deref(),
+                    args.force,
+                )
+                .await
             }
         },
     }
@@ -465,6 +473,8 @@ pan115:
             "pan123",
             "--data-dir",
             "./custom-data",
+            "--drive",
+            "pan123-main",
             "--force",
         ]);
 
@@ -472,6 +482,7 @@ pan115:
             Commands::Auth(args) => match args.command {
                 AuthCommands::Pan123(args) => {
                     assert_eq!(args.data_dir.data_dir, "./custom-data");
+                    assert_eq!(args.drive.as_deref(), Some("pan123-main"));
                     assert!(args.force);
                 }
             },

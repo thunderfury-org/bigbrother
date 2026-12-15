@@ -13,13 +13,15 @@
   import SettingsSidebar from '../lib/settings/SettingsSidebar.svelte';
   import '../lib/settings/settings.css';
   import {
-    clearPan123AuthCache,
+    clearDriveAuthCache,
+    createDrive,
     getConfig,
-    getPan123AuthStatus,
-    reauthorizePan123Auth,
+    getDriveAuthStatus,
+    reauthorizeDriveAuth,
+    testDriveAuth,
     testIntegrationConnection,
-    testPan123Auth,
     updateConfigSection,
+    updateDrive,
     type ConfigResponse,
     type ConfigSectionUpdateMap,
     type EditableConfigSection,
@@ -45,6 +47,7 @@
     parseSettingsGroupParam,
     pendingRestartLabel,
     saveSectionToast,
+    selectPrimaryPan123Drive,
     toSecretUpdate,
     type GroupIndicator,
     type SettingsDrafts,
@@ -87,6 +90,9 @@
   const hasUnsavedChanges = $derived(hasAnyDirtySection(dirtyMap));
   const anySaving = $derived(Object.values(saving).some(Boolean));
   const refreshing = $derived(loading && config !== null);
+  const activePan123DriveId = $derived(
+    config ? (selectPrimaryPan123Drive(config.sections.drives)?.id ?? null) : null,
+  );
 
   const readinessItems = $derived(config ? computeReadinessItems(config, driveAuth) : []);
   const groupIndicators = $derived<Record<SettingsGroupId, GroupIndicator | null>>({
@@ -142,11 +148,25 @@
     }
   }
 
-  async function loadDriveAuthStatus() {
+  const UNCONFIGURED_DRIVE_AUTH: Pan123AuthStatus = {
+    credentials_configured: false,
+    status: 'unconfigured',
+    expires_at: null,
+    has_refresh_token: false,
+    last_check: null,
+  };
+
+  async function loadDriveAuthStatus(driveId: string | null = activePan123DriveId) {
+    if (!driveId) {
+      driveAuthError = '';
+      driveAuth = UNCONFIGURED_DRIVE_AUTH;
+      driveAuthLoading = false;
+      return;
+    }
     driveAuthLoading = true;
     driveAuthError = '';
     try {
-      driveAuth = await getPan123AuthStatus();
+      driveAuth = await getDriveAuthStatus(driveId);
     } catch (err) {
       const parsed = parseDriveAuthApiError(err);
       driveAuthError = parsed.message;
@@ -162,20 +182,19 @@
     loading = true;
     loadError = '';
     try {
-      await Promise.all([
-        (async () => {
-          try {
-            const data = await getConfig();
-            config = data;
-            syncAllDrafts(data);
-          } catch (err) {
-            const parsed = parseConfigApiError(err);
-            loadError = parsed.summary;
-            toasts.error(`加载配置失败: ${parsed.summary}`);
-          }
-        })(),
-        loadDriveAuthStatus(),
-      ]);
+      let loadedConfig: ConfigResponse;
+      try {
+        loadedConfig = await getConfig();
+      } catch (err) {
+        const parsed = parseConfigApiError(err);
+        loadError = parsed.summary;
+        toasts.error(`加载配置失败: ${parsed.summary}`);
+        return;
+      }
+      const loadedDriveId = selectPrimaryPan123Drive(loadedConfig.sections.drives)?.id ?? null;
+      await loadDriveAuthStatus(loadedDriveId);
+      config = loadedConfig;
+      syncAllDrafts(loadedConfig);
     } finally {
       loading = false;
       loadInFlight = false;
@@ -206,22 +225,23 @@
   }
 
   async function runDriveAuthAction(action: 'test' | 'reauthorize' | 'clear') {
-    if (loading || driveAuthBusyAction || driveAuthLoading) return;
-    if (action !== 'clear' && dirtyMap.pan123) return;
+    const driveId = activePan123DriveId;
+    if (!driveId || loading || driveAuthBusyAction || driveAuthLoading) return;
+    if (action !== 'clear' && dirtyMap.drives) return;
     driveAuthBusyAction = action;
     driveAuthError = '';
     try {
       let next: Pan123AuthStatus;
       if (action === 'test') {
-        next = await testPan123Auth();
+        next = await testDriveAuth(driveId);
         driveAuth = next;
         toasts.success(next.last_check?.message || '123 云盘连接测试通过');
       } else if (action === 'reauthorize') {
-        next = await reauthorizePan123Auth();
+        next = await reauthorizeDriveAuth(driveId);
         driveAuth = next;
         toasts.success(next.last_check?.message || '123 云盘重新授权成功');
       } else {
-        next = await clearPan123AuthCache();
+        next = await clearDriveAuthCache(driveId);
         driveAuth = next;
         toasts.success('已清除 123 云盘令牌与目录缓存（账号凭据已保留）');
       }
@@ -284,8 +304,9 @@
       } else {
         toasts.success(toast.message);
       }
-      if (section === 'pan123') {
-        await loadDriveAuthStatus();
+      if (section === 'drives') {
+        const nextDriveId = selectPrimaryPan123Drive(updated.sections.drives)?.id ?? null;
+        await loadDriveAuthStatus(nextDriveId);
       } else if (isIntegrationTestableSection(section)) {
         const nextResults = { ...integrationResults };
         delete nextResults[section];
@@ -333,12 +354,46 @@
 
   function submitPan123(event: SubmitEvent) {
     event.preventDefault();
-    if (loading) return;
-    void saveSection('pan123', '123 云盘', {
-      username: drafts.pan123.username,
-      password: toSecretUpdate(drafts.pan123.password, false),
-      auth_server_base_url: drafts.pan123.auth_server_base_url,
-    });
+    if (loading || saving.drives) return;
+    const label = '123 云盘';
+    const payload = {
+      id: drafts.drives.drive_id,
+      name: drafts.drives.name,
+      provider: 'pan123' as const,
+      enabled: drafts.drives.enabled,
+      priority: drafts.drives.priority,
+      remote_path: drafts.drives.remote_path,
+      username: drafts.drives.username,
+      password: toSecretUpdate(drafts.drives.password, false),
+      auth_server_base_url: drafts.drives.auth_server_base_url,
+    };
+    saving = { ...saving, drives: true };
+    clearErrors('drives');
+    void (drafts.drives.exists
+      ? updateDrive(drafts.drives.drive_id, payload)
+      : createDrive(payload)
+    )
+      .then(async (updated) => {
+        config = updated;
+        syncSectionDraft('drives', updated);
+        const toast = saveSectionToast('drives', label, updated.pending_restart_sections);
+        if (toast.kind === 'warning') {
+          toasts.warning(toast.message);
+        } else {
+          toasts.success(toast.message);
+        }
+        const nextDriveId = selectPrimaryPan123Drive(updated.sections.drives)?.id ?? null;
+        await loadDriveAuthStatus(nextDriveId);
+      })
+      .catch((err) => {
+        const parsed = parseConfigApiError(err);
+        sectionError = { ...sectionError, drives: parsed.summary };
+        fieldErrors = { ...fieldErrors, drives: parsed.fieldErrors };
+        toasts.error(`保存「${label}」失败: ${parsed.summary}`);
+      })
+      .finally(() => {
+        saving = { ...saving, drives: false };
+      });
   }
 
   function submitPan1(event: SubmitEvent) {
@@ -370,7 +425,6 @@
     event.preventDefault();
     if (loading) return;
     void saveSection('library', '媒体库路径', {
-      remote_path: drafts.library.remote_path,
       local_path: drafts.library.local_path,
     });
   }

@@ -16,27 +16,37 @@ pub(in crate::application::import) fn files_pending_cleanup<'a>(
     collect_replaced_media_files(existing_files, &Some(saved_filename.to_string()))
 }
 
-pub(in crate::application::import) fn collect_library_file_ids(files: &[&MediaFile]) -> Vec<i64> {
+pub(in crate::application::import) fn collect_library_file_ids(
+    files: &[&MediaFile],
+    existing_file_ids: &HashMap<String, String>,
+) -> Vec<String> {
     let mut file_ids = Vec::new();
 
     for media_file in files {
-        if let Some(id) = media_file.video.id {
+        if let Some(id) = existing_file_ids
+            .get(&media_file.video.name)
+            .cloned()
+            .or_else(|| media_file.video.id.map(|id| id.to_string()))
+        {
             file_ids.push(id);
         }
-        file_ids.extend(
-            media_file
-                .subtitles
-                .iter()
-                .filter_map(|subtitle| subtitle.id),
-        );
+        for subtitle in &media_file.subtitles {
+            if let Some(id) = existing_file_ids
+                .get(&subtitle.name)
+                .cloned()
+                .or_else(|| subtitle.id.map(|id| id.to_string()))
+            {
+                file_ids.push(id);
+            }
+        }
     }
 
     file_ids
 }
 
-pub(in crate::application::import) fn existing_season_dir_id(
+pub(in crate::application::import) fn existing_season_dir_id<'a>(
     season_dir: &str,
-    season_dir_ids: &HashMap<String, i64>,
-) -> Option<i64> {
-    season_dir_ids.get(season_dir).copied()
+    season_dir_ids: &'a HashMap<String, String>,
+) -> Option<&'a str> {
+    season_dir_ids.get(season_dir).map(String::as_str)
 }

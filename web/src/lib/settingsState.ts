@@ -3,11 +3,13 @@ import {
   type ConfigResponse,
   type DriveAuthActionKind,
   type DriveAuthorizationState,
+  type DriveConfigView,
   type EditableConfigSection,
   type IntegrationCheckResult,
   type IntegrationProbeDetails,
   type IntegrationTestTarget,
   type Pan123AuthStatus,
+  type Pan123DriveConfigView,
   type SecretStatus,
   type SecretUpdate,
 } from './api';
@@ -32,13 +34,13 @@ export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
     label: '网盘与来源',
     sublabel: '123 云盘、分享社区、115',
     description: '管理媒体库主网盘、分享社区与公开链接解析',
-    sections: ['pan123', 'pan1', 'pan115'],
+    sections: ['drives', 'pan1', 'pan115'],
   },
   {
     id: 'library',
     label: '媒体库与识别',
     sublabel: '路径、TMDB、OpenAI',
-    description: '配置远端与本地媒体目录以及影片元数据解析',
+    description: '配置本地 STRM 根目录以及影片元数据解析',
     sections: ['library', 'tmdb', 'openai'],
   },
   {
@@ -72,7 +74,7 @@ export interface SectionReloadBadge {
 }
 
 const HOT_RELOAD_SECTIONS: ReadonlySet<ConfigSectionName> = new Set<ConfigSectionName>([
-  'pan123',
+  'drives',
   'pan115',
   'pan1',
   'tmdb',
@@ -81,6 +83,24 @@ const HOT_RELOAD_SECTIONS: ReadonlySet<ConfigSectionName> = new Set<ConfigSectio
   'emby',
   'library',
 ]);
+
+export function selectPrimaryPan123Drive(
+  drives: readonly DriveConfigView[],
+): Pan123DriveConfigView | null {
+  const indexed = drives
+    .map((drive, index) => ({ drive, index }))
+    .filter((entry): entry is { drive: Pan123DriveConfigView; index: number } => {
+      return entry.drive.provider === 'pan123';
+    });
+  if (indexed.length === 0) {
+    return null;
+  }
+  const pool = indexed.some((entry) => entry.drive.enabled)
+    ? indexed.filter((entry) => entry.drive.enabled)
+    : indexed;
+  pool.sort((a, b) => b.drive.priority - a.drive.priority || a.index - b.index);
+  return pool[0].drive;
+}
 
 export interface SecretFieldState {
   status: SecretStatus;
@@ -190,12 +210,20 @@ export function secretStatusBadgeParts(
   return { tone: 'empty', label: '未配置', preview: null };
 }
 
+export interface DriveDraft {
+  drive_id: string;
+  exists: boolean;
+  name: string;
+  enabled: boolean;
+  priority: number;
+  remote_path: string;
+  username: string;
+  password: SecretFieldState;
+  auth_server_base_url: string;
+}
+
 export interface SettingsDrafts {
-  pan123: {
-    username: string;
-    password: SecretFieldState;
-    auth_server_base_url: string;
-  };
+  drives: DriveDraft;
   pan1: {
     base_url: string;
     cookie: SecretFieldState;
@@ -205,7 +233,6 @@ export interface SettingsDrafts {
     request_interval_ms: string;
   };
   library: {
-    remote_path: string;
     local_path: string;
   };
   media_server: {
@@ -247,7 +274,13 @@ const UNCONFIGURED_SECRET: SecretStatus = { configured: false, preview: null };
 
 export function createInitialDrafts(): SettingsDrafts {
   return {
-    pan123: {
+    drives: {
+      drive_id: 'pan123-main',
+      exists: false,
+      name: '123 云盘',
+      enabled: false,
+      priority: 100,
+      remote_path: '',
       username: '',
       password: createSecretFieldState(UNCONFIGURED_SECRET),
       auth_server_base_url: 'https://api.oplist.org',
@@ -261,7 +294,6 @@ export function createInitialDrafts(): SettingsDrafts {
       request_interval_ms: '1500',
     },
     library: {
-      remote_path: '',
       local_path: '',
     },
     media_server: {
@@ -306,12 +338,33 @@ export function buildSectionDraft<K extends EditableConfigSection>(
 ): SettingsDrafts[K] {
   const s = data.sections;
   switch (section) {
-    case 'pan123':
+    case 'drives': {
+      const primary = selectPrimaryPan123Drive(s.drives);
+      if (primary) {
+        return {
+          drive_id: primary.id,
+          exists: true,
+          name: primary.name,
+          enabled: primary.enabled,
+          priority: primary.priority,
+          remote_path: primary.remote_path,
+          username: primary.username,
+          password: createSecretFieldState(primary.password),
+          auth_server_base_url: primary.auth_server_base_url,
+        } as SettingsDrafts[K];
+      }
       return {
-        username: s.pan123.username,
-        password: createSecretFieldState(s.pan123.password),
-        auth_server_base_url: s.pan123.auth_server_base_url,
+        drive_id: 'pan123-main',
+        exists: false,
+        name: '123 云盘',
+        enabled: true,
+        priority: 100,
+        remote_path: '',
+        username: '',
+        password: createSecretFieldState(UNCONFIGURED_SECRET),
+        auth_server_base_url: 'https://api.oplist.org',
       } as SettingsDrafts[K];
+    }
     case 'pan1':
       return {
         base_url: s.pan1.base_url,
@@ -324,7 +377,6 @@ export function buildSectionDraft<K extends EditableConfigSection>(
       } as SettingsDrafts[K];
     case 'library':
       return {
-        remote_path: s.library.remote_path,
         local_path: s.library.local_path,
       } as SettingsDrafts[K];
     case 'media_server':
@@ -371,7 +423,7 @@ export function buildSectionDraft<K extends EditableConfigSection>(
 
 export function buildAllDrafts(data: ConfigResponse): SettingsDrafts {
   return {
-    pan123: buildSectionDraft('pan123', data),
+    drives: buildSectionDraft('drives', data),
     pan1: buildSectionDraft('pan1', data),
     pan115: buildSectionDraft('pan115', data),
     library: buildSectionDraft('library', data),
@@ -387,7 +439,7 @@ export function buildAllDrafts(data: ConfigResponse): SettingsDrafts {
 export type DirtySectionsMap = Record<EditableConfigSection, boolean>;
 
 const CLEAN_DIRTY_SECTIONS: DirtySectionsMap = {
-  pan123: false,
+  drives: false,
   pan1: false,
   pan115: false,
   library: false,
@@ -408,19 +460,26 @@ export function computeDirtySections(
   }
   const s = config.sections;
   const trimStr = (val: string | number | null | undefined) => String(val ?? '').trim();
+  const primaryPan123 = selectPrimaryPan123Drive(s.drives);
+  const drivesDirty = primaryPan123
+    ? drafts.drives.name !== primaryPan123.name ||
+      drafts.drives.enabled !== primaryPan123.enabled ||
+      drafts.drives.remote_path !== primaryPan123.remote_path ||
+      drafts.drives.username !== primaryPan123.username ||
+      drafts.drives.auth_server_base_url !== primaryPan123.auth_server_base_url ||
+      isSecretFieldDirty(drafts.drives.password, false)
+    : drafts.drives.remote_path.trim().length > 0 ||
+      drafts.drives.username.trim().length > 0 ||
+      isSecretFieldDirty(drafts.drives.password, false);
+
   return {
-    pan123:
-      drafts.pan123.username !== s.pan123.username ||
-      drafts.pan123.auth_server_base_url !== s.pan123.auth_server_base_url ||
-      isSecretFieldDirty(drafts.pan123.password, false),
+    drives: drivesDirty,
     pan1:
       drafts.pan1.base_url !== s.pan1.base_url ||
       drafts.pan1.reply_message !== s.pan1.reply_message ||
       isSecretFieldDirty(drafts.pan1.cookie, true),
     pan115: trimStr(drafts.pan115.request_interval_ms) !== String(s.pan115.request_interval_ms),
-    library:
-      drafts.library.remote_path !== s.library.remote_path ||
-      drafts.library.local_path !== s.library.local_path,
+    library: drafts.library.local_path !== s.library.local_path,
     media_server:
       drafts.media_server.host !== s.media_server.host ||
       trimStr(drafts.media_server.port) !== String(s.media_server.port) ||
@@ -530,7 +589,7 @@ export function pendingRestartLabel(section: string): string {
 
 export function sectionGroupId(section: string): SettingsGroupId | null {
   switch (section) {
-    case 'pan123':
+    case 'drives':
     case 'pan1':
     case 'pan115':
       return 'drives';
@@ -697,9 +756,7 @@ export function computeReadinessItems(
     }
   }
 
-  const libraryReady =
-    config.sections.library.remote_path.trim().length > 0 &&
-    config.sections.library.local_path.trim().length > 0;
+  const libraryReady = config.sections.library.local_path.trim().length > 0;
   const tmdbReady = config.sections.tmdb.api_key.configured;
   const telegramReady = config.sections.telegram.bot_token.configured;
 
@@ -711,7 +768,7 @@ export function computeReadinessItems(
       tone: pan123Tone,
       required: true,
       group: 'drives',
-      anchorId: 'section-pan123',
+      anchorId: 'section-drives',
     },
     {
       id: 'library',

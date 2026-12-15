@@ -68,11 +68,23 @@ impl ConfigReloadHandler for DriveAuthReloadHandler {
     async fn on_section_updated(
         &self,
         section: EditableSection,
-        _previous: &super::config::AppConfig,
-        _current: &super::config::AppConfig,
+        previous: &super::config::AppConfig,
+        current: &super::config::AppConfig,
     ) {
-        if section == EditableSection::Pan123 {
-            self.0.invalidate_status_feedback();
+        if section != EditableSection::Drives {
+            return;
+        }
+        for prev in &previous.drives {
+            if !current.drives.iter().any(|curr| curr.id == prev.id) {
+                self.0.remove_drive_state(&prev.id);
+            }
+        }
+        for curr in &current.drives {
+            if let Some(prev) = previous.drives.iter().find(|d| d.id == curr.id)
+                && (prev.provider != curr.provider || prev.pan123() != curr.pan123())
+            {
+                self.0.invalidate_drive_status_feedback(&curr.id);
+            }
         }
     }
 }
@@ -92,6 +104,7 @@ async fn run_with_shutdown_ctx(
     let cache = Cache::new(db.clone());
     let business_runtime = ctx.business_runtime();
     let dynamic_gateway = business_runtime.dynamic_library_gateway();
+    let drive_registry = business_runtime.drive_registry();
 
     // Telegram
     let telegram_runtime =
@@ -136,6 +149,7 @@ async fn run_with_shutdown_ctx(
     let media_server = media::new_router(MediaServerContext::new(
         media_server_strm_path_prefix,
         MediaDownloadUrlService::new(cache.clone(), dynamic_gateway.clone()),
+        drive_registry.clone(),
     ));
 
     // Telegram bot runtime
@@ -185,7 +199,10 @@ async fn run_with_shutdown_ctx(
                 config.api_key.clone(),
                 config.advertise_base_url.clone(),
                 config.strm_path_prefix.clone(),
-                MediaDownloadUrlService::new(cache.clone(), dynamic_gateway.clone()),
+                http::emby_proxy::PrimaryDriveDownloadUrlResolver {
+                    resolver: MediaDownloadUrlService::new(cache.clone(), dynamic_gateway.clone()),
+                    registry: drive_registry.clone(),
+                },
             )
             .expect("validated emby proxy config"),
         )

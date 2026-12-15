@@ -1,6 +1,9 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use axum::{Router, body::to_bytes, http::StatusCode};
@@ -35,11 +38,11 @@ struct FakeGatewayState {
 }
 
 #[derive(Clone)]
-struct FakeDriveAuthGateway {
+struct FakeDriveSession {
     state: Arc<Mutex<FakeGatewayState>>,
 }
 
-impl FakeDriveAuthGateway {
+impl FakeDriveSession {
     fn with_inspection(inspection: DriveAuthInspection) -> Self {
         Self {
             state: Arc::new(Mutex::new(FakeGatewayState {
@@ -55,7 +58,7 @@ impl FakeDriveAuthGateway {
 }
 
 #[async_trait::async_trait]
-impl DriveAuthSession for FakeDriveAuthGateway {
+impl DriveAuthSession for FakeDriveSession {
     async fn inspect(&self) -> DriveAuthInspection {
         self.state
             .lock()
@@ -108,9 +111,54 @@ impl DriveAuthSession for FakeDriveAuthGateway {
     }
 }
 
+#[derive(Clone, Default)]
+struct FakeDriveAuthGateway {
+    sessions: Arc<std::sync::Mutex<HashMap<String, FakeDriveSession>>>,
+    unsupported: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl FakeDriveAuthGateway {
+    fn with_session(drive_id: &str, session: FakeDriveSession) -> Self {
+        let gateway = Self::default();
+        gateway
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(drive_id.to_owned(), session);
+        gateway
+    }
+
+    fn insert_session(&self, drive_id: &str, session: FakeDriveSession) {
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(drive_id.to_owned(), session);
+    }
+
+    fn mark_unsupported(&self, drive_id: &str) {
+        self.unsupported.lock().unwrap().push(drive_id.to_owned());
+    }
+}
+
 impl DriveAuthGateway for FakeDriveAuthGateway {
-    fn snapshot_session(&self) -> DriveAuthSessionHandle {
-        Arc::new(self.clone())
+    fn snapshot_session(&self, drive_id: &str) -> AppResult<DriveAuthSessionHandle> {
+        if self
+            .unsupported
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|id| id == drive_id)
+        {
+            return Err(AppError::InvalidParameter(format!(
+                "drive '{drive_id}' provider does not support oauth auth session"
+            )));
+        }
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(drive_id)
+            .map(|session| Arc::new(session.clone()) as DriveAuthSessionHandle)
+            .ok_or_else(|| AppError::NotFound(format!("drive '{drive_id}' not found")))
     }
 }
 
@@ -144,10 +192,10 @@ async fn send(router: &Router, method: &str, uri: &str) -> (StatusCode, String) 
 async fn drive_auth_routes_return_503_when_service_unavailable() {
     let router = setup_router(None).await;
     for (method, uri) in [
-        ("GET", "/api/drive/pan123/auth"),
-        ("POST", "/api/drive/pan123/auth/test"),
-        ("POST", "/api/drive/pan123/auth/reauthorize"),
-        ("POST", "/api/drive/pan123/auth/cache/clear"),
+        ("GET", "/api/drives/pan123-main/auth"),
+        ("POST", "/api/drives/pan123-main/auth/test"),
+        ("POST", "/api/drives/pan123-main/auth/reauthorize"),
+        ("POST", "/api/drives/pan123-main/auth/cache/clear"),
     ] {
         let (status, _) = send(&router, method, uri).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{method} {uri}");
@@ -155,17 +203,59 @@ async fn drive_auth_routes_return_503_when_service_unavailable() {
 }
 
 #[tokio::test]
-async fn drive_auth_routes_cover_status_test_reauthorize_clear_and_failure_statuses() {
-    let gateway = FakeDriveAuthGateway::with_inspection(DriveAuthInspection {
+async fn drive_auth_routes_return_404_on_unknown_drive_and_400_on_unsupported_provider() {
+    let gateway = FakeDriveAuthGateway::with_session(
+        "pan123-main",
+        FakeDriveSession::with_inspection(DriveAuthInspection {
+            credentials_configured: true,
+            has_refresh_token: false,
+            token: None,
+        }),
+    );
+    gateway.mark_unsupported("quark-1");
+    let service = DriveAuthorizationService::new(Arc::new(gateway));
+    let router = setup_router(Some(service)).await;
+
+    for (method, uri) in [
+        ("GET", "/api/drives/missing-drive/auth"),
+        ("POST", "/api/drives/missing-drive/auth/test"),
+        ("POST", "/api/drives/missing-drive/auth/reauthorize"),
+        ("POST", "/api/drives/missing-drive/auth/cache/clear"),
+    ] {
+        let (status, body) = send(&router, method, uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+        let json: Value = serde_json::from_str(&body).unwrap();
+        assert!(json["error"].as_str().unwrap().contains("missing-drive"));
+        assert!(json.get("drive_auth").is_none());
+    }
+
+    let (status, body) = send(&router, "POST", "/api/drives/quark-1/auth/test").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let json: Value = serde_json::from_str(&body).unwrap();
+    assert!(json["error"].as_str().unwrap().contains("quark-1"));
+    assert!(json.get("drive_auth").is_none());
+}
+
+#[tokio::test]
+async fn drive_auth_routes_cover_status_test_reauthorize_clear_and_isolation() {
+    let session_a = FakeDriveSession::with_inspection(DriveAuthInspection {
         credentials_configured: true,
         has_refresh_token: false,
         token: None,
     });
-    let service = DriveAuthorizationService::new(Arc::new(gateway.clone()));
+    let session_b = FakeDriveSession::with_inspection(DriveAuthInspection {
+        credentials_configured: true,
+        has_refresh_token: false,
+        token: None,
+    });
+    let gateway = FakeDriveAuthGateway::with_session("pan123-a", session_a.clone());
+    gateway.insert_session("pan123-b", session_b.clone());
+
+    let service = DriveAuthorizationService::new(Arc::new(gateway));
     let router = setup_router(Some(service)).await;
 
-    // 1. Initial GET: unauthorized
-    let (status, body) = send(&router, "GET", "/api/drive/pan123/auth").await;
+    // 1. Initial GET: unauthorized on pan123-a
+    let (status, body) = send(&router, "GET", "/api/drives/pan123-a/auth").await;
     assert_eq!(status, StatusCode::OK);
     let json: Value = serde_json::from_str(&body).unwrap();
     let obj = json.as_object().unwrap();
@@ -179,8 +269,8 @@ async fn drive_auth_routes_cover_status_test_reauthorize_clear_and_failure_statu
     assert!(json["expires_at"].is_null());
     assert!(json["last_check"].is_null());
 
-    // 2. Test connection succeeds -> authorized
-    let (status, body) = send(&router, "POST", "/api/drive/pan123/auth/test").await;
+    // 2. Test connection on pan123-a succeeds -> authorized; pan123-b stays unauthorized
+    let (status, body) = send(&router, "POST", "/api/drives/pan123-a/auth/test").await;
     assert_eq!(status, StatusCode::OK);
     let json: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(json["status"], "authorized");
@@ -194,13 +284,19 @@ async fn drive_auth_routes_cover_status_test_reauthorize_clear_and_failure_statu
     );
     assert_eq!(json["last_check"]["root_entry_count"], 5);
 
+    let (status_b, body_b) = send(&router, "GET", "/api/drives/pan123-b/auth").await;
+    assert_eq!(status_b, StatusCode::OK);
+    let json_b: Value = serde_json::from_str(&body_b).unwrap();
+    assert_eq!(json_b["status"], "unauthorized");
+    assert!(json_b["last_check"].is_null());
+
     // 3. Reauthorize clears cache first and records action="reauthorize"
-    let (status, body) = send(&router, "POST", "/api/drive/pan123/auth/reauthorize").await;
+    let (status, body) = send(&router, "POST", "/api/drives/pan123-a/auth/reauthorize").await;
     assert_eq!(status, StatusCode::OK);
     let json: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(json["last_check"]["action"], "reauthorize");
     assert_eq!(
-        gateway
+        session_a
             .state
             .lock()
             .await
@@ -208,9 +304,18 @@ async fn drive_auth_routes_cover_status_test_reauthorize_clear_and_failure_statu
             .load(Ordering::SeqCst),
         1
     );
+    assert_eq!(
+        session_b
+            .state
+            .lock()
+            .await
+            .clear_calls
+            .load(Ordering::SeqCst),
+        0
+    );
 
     // 4. Clear cache resets token state while credentials_configured remains true
-    let (status, body) = send(&router, "POST", "/api/drive/pan123/auth/cache/clear").await;
+    let (status, body) = send(&router, "POST", "/api/drives/pan123-a/auth/cache/clear").await;
     assert_eq!(status, StatusCode::OK);
     let json: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(json["credentials_configured"], true);
@@ -219,10 +324,10 @@ async fn drive_auth_routes_cover_status_test_reauthorize_clear_and_failure_statu
 
     // 5. Upstream 401 failure returns 401 JSON with error + drive_auth
     {
-        let mut guard = gateway.state.lock().await;
+        let mut guard = session_a.state.lock().await;
         guard.verify_result = Some(Err(AppError::Unauthorized("invalid token".into())));
     }
-    let (status, body) = send(&router, "POST", "/api/drive/pan123/auth/test").await;
+    let (status, body) = send(&router, "POST", "/api/drives/pan123-a/auth/test").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let json: Value = serde_json::from_str(&body).unwrap();
     assert!(json["error"].as_str().unwrap().contains("invalid token"));
@@ -238,14 +343,14 @@ async fn drive_auth_routes_cover_status_test_reauthorize_clear_and_failure_statu
 
     // 6. Unconfigured reauthorize returns 400 BAD_REQUEST
     {
-        let mut guard = gateway.state.lock().await;
+        let mut guard = session_a.state.lock().await;
         guard.inspection = Some(DriveAuthInspection {
             credentials_configured: false,
             has_refresh_token: false,
             token: None,
         });
     }
-    let (status, body) = send(&router, "POST", "/api/drive/pan123/auth/reauthorize").await;
+    let (status, body) = send(&router, "POST", "/api/drives/pan123-a/auth/reauthorize").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let json: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(json["drive_auth"]["status"], "unconfigured");

@@ -111,7 +111,7 @@ pub(super) fn log_file_not_saved(file_name: &str) {
     info!("File {} not saved in library", file_name);
 }
 
-pub(super) fn log_file_saved(file_name: &str, file_id: i64) {
+pub(super) fn log_file_saved(file_name: &str, file_id: &str) {
     info!("File {} saved in library, file id: {}", file_name, file_id);
 }
 

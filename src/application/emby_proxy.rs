@@ -3,7 +3,7 @@ use url::Url;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedBigbrotherStrm {
-    pub file_id: i64,
+    pub file_id: String,
 }
 
 #[derive(Debug, Clone)]
@@ -37,7 +37,8 @@ impl BigbrotherStrmMatcher {
         let file_id = url
             .query_pairs()
             .find_map(|(key, value)| (key == "file_id").then_some(value))
-            .and_then(|value| value.parse::<i64>().ok())?;
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())?;
 
         Some(ParsedBigbrotherStrm { file_id })
     }
@@ -155,7 +156,7 @@ pub fn file_id_for_media_source(
     item_response: &Value,
     requested_media_source_id: &str,
     matcher: &BigbrotherStrmMatcher,
-) -> Option<i64> {
+) -> Option<String> {
     item_response
         .get("Items")
         .and_then(Value::as_array)?
@@ -190,7 +191,7 @@ mod tests {
             .parse("http://bb.example:3100/d/movies/Inception.mkv?file_id=42")
             .unwrap();
 
-        assert_eq!(parsed.file_id, 42);
+        assert_eq!(parsed.file_id, "42");
     }
 
     #[test]
@@ -199,7 +200,7 @@ mod tests {
             .parse("/d/shows/Show.S01E01.mkv?file_id=99")
             .unwrap();
 
-        assert_eq!(parsed.file_id, 99);
+        assert_eq!(parsed.file_id, "99");
     }
 
     #[test]
@@ -236,8 +237,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_file_id() {
-        assert!(matcher().parse("/d/movie.mkv?file_id=abc").is_none());
+    fn rejects_empty_file_id() {
+        assert!(matcher().parse("/d/movie.mkv?file_id=").is_none());
+        assert!(matcher().parse("/d/movie.mkv?file_id=%20").is_none());
+        assert!(matcher().parse("/d/movie.mkv").is_none());
     }
 
     #[test]
@@ -353,7 +356,10 @@ mod tests {
             }]
         });
 
-        assert_eq!(file_id_for_media_source(&item, "42", &matcher), Some(42));
+        assert_eq!(
+            file_id_for_media_source(&item, "42", &matcher),
+            Some("42".to_owned())
+        );
     }
 
     #[test]

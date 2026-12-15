@@ -131,58 +131,58 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct StubRemote {
-        dirs: Arc<HashMap<i64, Vec<LibraryFile>>>,
-        root_ids: Arc<HashMap<String, i64>>,
+        dirs: Arc<HashMap<String, Vec<LibraryFile>>>,
+        root_ids: Arc<HashMap<String, String>>,
         gate_root: Option<(String, Arc<Notify>, Arc<tokio::sync::Mutex<()>>)>,
     }
 
     #[async_trait::async_trait]
     impl LibraryGateway for StubRemote {
-        async fn list_library_files(&self, dir_id: i64) -> AppResult<Vec<LibraryFile>> {
+        async fn list_library_files(&self, dir_id: &str) -> AppResult<Vec<LibraryFile>> {
             if let Some((gated_path, entered, gate)) = &self.gate_root
-                && self.root_ids.get(gated_path) == Some(&dir_id)
+                && self.root_ids.get(gated_path).map(String::as_str) == Some(dir_id)
             {
                 entered.notify_one();
                 let _guard = gate.lock().await;
             }
-            Ok(self.dirs.get(&dir_id).cloned().unwrap_or_default())
+            Ok(self.dirs.get(dir_id).cloned().unwrap_or_default())
         }
 
-        async fn get_library_dir_id_by_path(&self, path: &str) -> AppResult<Option<i64>> {
-            Ok(self.root_ids.get(path).copied())
+        async fn get_library_dir_id_by_path(&self, path: &str) -> AppResult<Option<String>> {
+            Ok(self.root_ids.get(path).cloned())
         }
 
-        async fn ensure_dir(&self, _path: &str) -> AppResult<i64> {
+        async fn ensure_dir(&self, _path: &str) -> AppResult<String> {
             unimplemented!()
         }
 
-        async fn list_library_dir_ids(&self, _dir_id: i64) -> AppResult<HashMap<String, i64>> {
+        async fn list_library_dir_ids(&self, _dir_id: &str) -> AppResult<HashMap<String, String>> {
             unimplemented!()
         }
 
         async fn mkdir_library_dir(
             &self,
-            _parent_dir_id: i64,
+            _parent_dir_id: &str,
             _folder_name: &str,
-        ) -> AppResult<i64> {
+        ) -> AppResult<String> {
             unimplemented!()
         }
 
-        async fn trash_library_files(&self, _file_ids: &[i64]) -> AppResult<()> {
+        async fn trash_library_files(&self, _file_ids: &[String]) -> AppResult<()> {
             unimplemented!()
         }
 
         async fn upload(
             &self,
-            _parent_dir_id: i64,
+            _parent_dir_id: &str,
             _file_name: &str,
             _hash: &FileHash,
             _size: u64,
-        ) -> AppResult<Option<i64>> {
+        ) -> AppResult<Option<String>> {
             unimplemented!()
         }
 
-        async fn download_library_file(&self, _file_id: i64, _local_path: &str) -> AppResult<()> {
+        async fn download_library_file(&self, _file_id: &str, _local_path: &str) -> AppResult<()> {
             Ok(())
         }
 
@@ -251,13 +251,13 @@ mod tests {
         let hold = gate.lock().await;
 
         let mut root_ids = HashMap::new();
-        root_ids.insert("/v1".to_owned(), 1);
-        root_ids.insert("/v2".to_owned(), 2);
+        root_ids.insert("/v1".to_owned(), "1".to_owned());
+        root_ids.insert("/v2".to_owned(), "2".to_owned());
         let mut dirs = HashMap::new();
         dirs.insert(
-            1,
+            "1".to_owned(),
             vec![LibraryFile {
-                file_id: 101,
+                file_id: "101".to_owned(),
                 file_name: "Movie.2024.mkv".to_owned(),
                 is_dir: false,
                 size: 100,
@@ -265,9 +265,9 @@ mod tests {
             }],
         );
         dirs.insert(
-            2,
+            "2".to_owned(),
             vec![LibraryFile {
-                file_id: 202,
+                file_id: "202".to_owned(),
                 file_name: "Show.2025.mkv".to_owned(),
                 is_dir: false,
                 size: 200,
