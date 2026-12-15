@@ -5,10 +5,9 @@ mod logger;
 pub(crate) mod server;
 mod telegram_export;
 
-use crate::migration::{Migrator, MigratorTrait};
 use sea_orm::DatabaseConnection;
 
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -187,19 +186,8 @@ async fn connect_db(db_dir: &str) -> AppResult<DatabaseConnection> {
     if !std::fs::exists(db_dir)? {
         std::fs::create_dir_all(db_dir)?;
     }
-    let conn_str = format!("sqlite:{db_dir}/data.db?mode=rwc");
-    let mut opt = sea_orm::ConnectOptions::new(conn_str);
-    opt.sqlx_logging(false);
-    let db = sea_orm::Database::connect(opt)
-        .await
-        .map_err(|err| AppError::Database(format!("failed to connect database: {err}"), false))?;
-
-    Migrator::up(&db, None)
-        .await
-        .map_err(|err| AppError::Database(format!("failed to run migration: {err}"), false))?;
-    crate::infrastructure::entity::file_index::backfill_file_location_fts(&db).await?;
-
-    Ok(db)
+    let db_path = std::path::Path::new(db_dir).join("data.db");
+    crate::infrastructure::db::connect_sqlite_file(&db_path).await
 }
 
 #[cfg(test)]

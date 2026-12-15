@@ -7,6 +7,7 @@ pub mod file_index_import;
 pub mod import;
 pub mod import_local_store;
 pub mod integration_check;
+pub mod library_locks;
 pub mod media_source_observation;
 pub mod ports;
 pub mod recorded_import;
