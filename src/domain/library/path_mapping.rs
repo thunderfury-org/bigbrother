@@ -53,11 +53,15 @@ impl SyncPathMapper {
         extension: &str,
     ) -> String {
         let joined = self.logical_rel_to_local_path(logical_rel_path);
-        joined
-            .strip_suffix(extension)
-            .unwrap_or(joined.as_str())
-            .to_owned()
-            + ".strm"
+        let stem = if !extension.is_empty()
+            && joined.len() >= extension.len()
+            && joined[joined.len() - extension.len()..].eq_ignore_ascii_case(extension)
+        {
+            &joined[..joined.len() - extension.len()]
+        } else {
+            joined.as_str()
+        };
+        format!("{stem}.strm")
     }
 }
 

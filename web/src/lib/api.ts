@@ -406,14 +406,50 @@ export async function deleteMediaDirs(items: MediaDirDeleteItem[]): Promise<void
 
 export type LibrarySyncStatusName = 'idle' | 'running' | 'succeeded' | 'failed';
 
+export interface DriveSyncOutcome {
+  drive_id: string;
+  drive_name: string;
+  priority: number;
+  status: 'succeeded' | 'failed';
+  scanned_files: number;
+  upserted_files: number;
+  pruned_files: number;
+  error?: string | null;
+}
+
+export interface MediaConflictCandidate {
+  drive_id: string;
+  drive_name: string;
+  drive_priority: number;
+  remote_path: string;
+  size: number;
+}
+
+export interface MediaSyncConflict {
+  media_type: 'movie' | 'tv';
+  tmdb_id: number;
+  season_number: number | null;
+  episode_number: number | null;
+  file_role: 'video' | 'subtitle';
+  winner_drive_id: string;
+  winner_logical_rel_path: string;
+  winner_size: number;
+  candidates: MediaConflictCandidate[];
+}
+
 export interface LibrarySyncStatus {
   status: LibrarySyncStatusName;
   started_at: string | null;
   finished_at: string | null;
+  target_drive_id?: string | null;
   created: number;
   modified: number;
   deleted: number;
   unchanged: number;
+  skipped_unmatched?: number;
+  conflict_count?: number;
+  conflicts?: MediaSyncConflict[];
+  drives?: DriveSyncOutcome[];
   error?: string;
 }
 
@@ -421,8 +457,15 @@ export async function getLibrarySync(): Promise<LibrarySyncStatus> {
   return fetchJson<LibrarySyncStatus>('/api/library/sync');
 }
 
-export async function startLibrarySync(): Promise<LibrarySyncStatus> {
-  const res = await fetch('/api/library/sync', { method: 'POST' });
+export async function startLibrarySync(driveId?: string): Promise<LibrarySyncStatus> {
+  const init: RequestInit = driveId
+    ? {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ drive_id: driveId }),
+      }
+    : { method: 'POST' };
+  const res = await fetch('/api/library/sync', init);
   if (res.ok || res.status === 409) {
     return (await res.json()) as LibrarySyncStatus;
   }

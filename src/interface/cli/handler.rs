@@ -1,6 +1,9 @@
 use crate::{
-    application::import::{ImportRouteContext, MetadataLookup, ParsedMediaInfo},
-    application::recorded_import::RecordedImportService,
+    application::{
+        import::{ImportRouteContext, MetadataLookup, ParsedMediaInfo},
+        recorded_import::RecordedImportService,
+        sync_strm::SyncTarget,
+    },
     error::{self, AppResult},
 };
 
@@ -493,6 +496,65 @@ async fn run_auth_pan123_with_ctx(
     println!("==================================================");
     println!("🎉 123 云盘授权验证通过！");
     println!("==================================================");
+
+    Ok(())
+}
+
+pub(crate) async fn run_sync(data_dir: &str, drive_id: Option<&str>) -> AppResult<()> {
+    logger::init_console();
+
+    let ctx = CliContext::new(data_dir)?;
+    let repo = ctx.media_library_repo().await?;
+    let service = ctx.business_runtime().snapshot_sync_strm_service(repo);
+    let target = drive_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|id| SyncTarget::Drive(id.to_owned()))
+        .unwrap_or(SyncTarget::AllEnabled);
+
+    let report = service.execute_target(target).await?;
+    println!(
+        "同步完成: created={} modified={} deleted={} unchanged={} skipped_unmatched={} conflicts={}",
+        report.created,
+        report.modified,
+        report.deleted,
+        report.unchanged,
+        report.skipped_unmatched,
+        report.conflict_count
+    );
+    for drive in &report.drives {
+        if let Some(err) = &drive.error {
+            println!(
+                "  - [{}] {} (priority={}): {} - {}",
+                drive.drive_id,
+                drive.drive_name,
+                drive.priority,
+                drive.status.as_str(),
+                err
+            );
+        } else {
+            println!(
+                "  - [{}] {} (priority={}): {} (scanned={} upserted={} pruned={})",
+                drive.drive_id,
+                drive.drive_name,
+                drive.priority,
+                drive.status.as_str(),
+                drive.scanned_files,
+                drive.upserted_files,
+                drive.pruned_files
+            );
+        }
+    }
+    for conflict in &report.conflicts {
+        println!(
+            "  ! conflict {:?} tmdb={} winner=[{}] {} ({} bytes)",
+            conflict.media_type,
+            conflict.tmdb_id,
+            conflict.winner_drive_id,
+            conflict.winner_logical_rel_path,
+            conflict.winner_size
+        );
+    }
 
     Ok(())
 }

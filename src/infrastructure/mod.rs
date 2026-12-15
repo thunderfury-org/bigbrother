@@ -20,3 +20,5 @@ pub mod title_extractor;
 mod import_workflow_tests;
 #[cfg(test)]
 mod playback_tests;
+#[cfg(test)]
+mod sync_strm_db_tests;

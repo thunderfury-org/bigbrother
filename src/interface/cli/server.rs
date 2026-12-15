@@ -113,7 +113,7 @@ async fn run_with_shutdown_ctx(
     let download_url_service = MediaDownloadUrlService::new_with_library(
         cache.clone(),
         dynamic_gateway,
-        media_library_repo,
+        media_library_repo.clone(),
         drive_registry,
     );
 
@@ -255,7 +255,8 @@ async fn run_with_shutdown_ctx(
         };
         let library_sync_controller = LibrarySyncController::from_factory({
             let runtime = business_runtime.clone();
-            move || runtime.snapshot_sync_strm_service()
+            let media_library_repo = media_library_repo.clone();
+            move || runtime.snapshot_sync_strm_service(media_library_repo.clone())
         });
         let integration_probe = Arc::new(RuntimeIntegrationProbe::new({
             let runtime = business_runtime.clone();
