@@ -61,8 +61,6 @@ pub struct DriveCapabilities {
 }
 
 impl DriveCapabilities {
-    // Consumed by ADR-0006 #219 target drive capability routing; exercised in domain tests until then.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn supports_hash(&self, hash: &FileHash) -> bool {
         let alg = match hash {
             FileHash::Md5(_) => DriveHashAlgorithm::Md5,

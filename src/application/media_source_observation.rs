@@ -3,6 +3,7 @@ use tracing::{info, warn};
 use crate::{
     application::{
         file_index::FileIndexService,
+        import::ImportRouteContext,
         import::ImportedMedia,
         import::MetadataLookup,
         import::{MediaIdentifier, MediaIdentifierHandle, MediaImporter, MediaImporterHandle},
@@ -107,6 +108,7 @@ impl ProcessObservationService {
         let identify = self.identify.clone();
         let import = self.import.clone();
         let subscriptions = self.subscriptions.clone();
+        let route = ImportRouteContext::from_import_source(&observation.import_source);
         let outcome = self
             .recorded_import
             .execute(observation.import_source, move || async move {
@@ -117,7 +119,9 @@ impl ProcessObservationService {
                 } else {
                     identified.groups
                 };
-                import.import_groups(groups, identified.unmatched).await
+                import
+                    .import_groups_with_route(groups, identified.unmatched, route)
+                    .await
             })
             .await;
 

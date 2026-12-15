@@ -32,13 +32,13 @@ impl TransferWorkflow {
     pub(super) async fn cleanup_replaced_episode_files(
         &self,
         season_full_path: &str,
-        existing_files: Option<&Vec<MediaFile>>,
+        existing_files: Option<&[MediaFile]>,
         existing_file_ids: &HashMap<String, String>,
         saved_filename: &str,
     ) -> AppResult<()> {
         self.cleanup_replaced_files(
             season_full_path,
-            existing_files.map(|files| files.as_slice()),
+            existing_files,
             existing_file_ids,
             Some(saved_filename),
         )
@@ -78,7 +78,7 @@ impl TransferWorkflow {
         }
 
         let file_ids = collect_library_file_ids(files, existing_file_ids);
-        self.library_gateway
+        self.primary_gateway()?
             .trash_library_files(file_ids.as_slice())
             .await?;
         Ok(())

@@ -43,10 +43,3 @@ pub(in crate::application::import) fn collect_library_file_ids(
 
     file_ids
 }
-
-pub(in crate::application::import) fn existing_season_dir_id<'a>(
-    season_dir: &str,
-    season_dir_ids: &'a HashMap<String, String>,
-) -> Option<&'a str> {
-    season_dir_ids.get(season_dir).map(String::as_str)
-}

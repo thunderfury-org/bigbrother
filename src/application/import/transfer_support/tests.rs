@@ -1,11 +1,11 @@
 use super::*;
 use crate::{
     application::import::transfer_support::paths::renamed_subtitle_file_name,
-    domain::import::policy::should_skip_existing_media,
-    domain::import::{Genre, Season},
+    domain::import::{Genre, Season, inner::MediaFile, policy::should_skip_existing_media},
     domain::media::Metadata,
     domain::share::{FileHash, RawFile},
 };
+use std::collections::HashMap;
 
 fn create_media_file(name: &str, size: u64) -> MediaFile {
     MediaFile {
@@ -78,13 +78,13 @@ fn build_imported_tv_result_merges_existing_episode_presence() {
         episodes: vec![1, 3],
         failed_episodes: vec![],
     };
-    let existing_episode_files = HashMap::from([(2, vec![create_media_file("S01E02.mkv", 100)])]);
+    let existing_episode_numbers = HashSet::from([2]);
 
     let imported = build_imported_tv_result(
         &detail,
         1,
         state,
-        &existing_episode_files,
+        &existing_episode_numbers,
         Duration::from_secs(3),
     );
 
@@ -156,14 +156,14 @@ fn get_number_of_episodes_in_season_returns_zero_when_missing() {
 
 #[test]
 fn get_max_episode_number_considers_imported_and_existing() {
-    let existing = HashMap::from([(6, vec![create_media_file("S01E06.mkv", 100)])]);
+    let existing = HashSet::from([6]);
 
     assert_eq!(get_max_episode_number(&[1, 2, 4], &existing), 6);
 }
 
 #[test]
 fn get_missing_episodes_merges_imported_and_existing() {
-    let existing = HashMap::from([(4, vec![create_media_file("S01E04.mkv", 100)])]);
+    let existing = HashSet::from([4]);
 
     assert_eq!(get_missing_episodes(5, &[1, 3], &existing), vec![2, 5]);
 }
@@ -244,20 +244,6 @@ fn collect_library_file_ids_includes_video_and_subtitles() {
     let ids = collect_library_file_ids(&[&media], &existing_ids);
 
     assert_eq!(ids, vec!["11".to_string(), "21".to_string()]);
-}
-
-#[test]
-fn existing_season_dir_id_returns_matching_entry() {
-    let season_dir_ids = HashMap::from([
-        ("Season 01".to_string(), "101".to_string()),
-        ("Season 02".to_string(), "202".to_string()),
-    ]);
-
-    assert_eq!(
-        existing_season_dir_id("Season 01", &season_dir_ids),
-        Some("101")
-    );
-    assert_eq!(existing_season_dir_id("Season 03", &season_dir_ids), None);
 }
 
 #[test]

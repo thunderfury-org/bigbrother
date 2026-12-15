@@ -6,7 +6,7 @@ use chrono::Utc;
 use tokio::sync::Notify;
 
 use super::*;
-use crate::application::import::TransferWorkflow;
+use crate::application::import::{MediaImporter, TransferWorkflow};
 use crate::application::import_local_store::ImportLocalStore;
 use crate::application::ports::media_library::{
     CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
@@ -241,12 +241,27 @@ impl MediaLibraryRepository for FakeMediaLibraryRepo {
 
     async fn find_media_library_files(
         &self,
-        _media_type: MediaType,
-        _tmdb_id: u32,
-        _season_number: Option<u32>,
-        _episode_number: Option<u32>,
+        media_type: MediaType,
+        tmdb_id: u32,
+        season_number: Option<u32>,
+        episode_number: Option<u32>,
     ) -> AppResult<Vec<crate::application::ports::LibraryFileWithDriveRecord>> {
-        unimplemented!()
+        let state = self.state.lock().unwrap();
+        let Some(tree) = state
+            .trees
+            .values()
+            .find(|t| t.item.media_type == media_type && t.item.tmdb_id == tmdb_id)
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(collect_bound_records(tree)
+            .into_iter()
+            .filter(|rec| {
+                (season_number.is_none() || rec.season_number == season_number)
+                    && (episode_number.is_none() || rec.episode_number == episode_number)
+            })
+            .cloned()
+            .collect())
     }
 
     async fn commit_library_file_binding(
@@ -1098,6 +1113,13 @@ async fn transfer_workflow_import_and_delete_are_mutually_exclusive_on_media_key
         fail_mkdir: Some("stop-after-lock".to_owned()),
         ..Default::default()
     };
+    let import_registry = FakeDriveRegistry::with_drives(vec![registered_drive(
+        "pan123-main",
+        "主 123 盘",
+        DriveProviderKind::Pan123,
+        "/MediaA",
+        import_gw,
+    )]);
     let delete_gw = FakeLibraryGateway::default();
     let registry = FakeDriveRegistry::with_drives(vec![registered_drive(
         "pan123-main",
@@ -1108,7 +1130,9 @@ async fn transfer_workflow_import_and_delete_are_mutually_exclusive_on_media_key
     )]);
 
     let importer = TransferWorkflow::new(
-        import_gw,
+        Arc::new(import_registry),
+        Arc::new(repo.clone()),
+        locks.clone(),
         ImportLocalStore::new(
             RecordingFileStore::default(),
             "/MediaA".to_owned(),
@@ -1116,8 +1140,7 @@ async fn transfer_workflow_import_and_delete_are_mutually_exclusive_on_media_key
             "http://d".to_owned(),
         ),
         Arc::new(NoopLibraryUpdateNotifier),
-    )
-    .with_lock_coordinator(locks.clone());
+    );
 
     let delete_service = DeleteMediaService::new(
         Arc::new(repo.clone()),
@@ -1145,7 +1168,7 @@ async fn transfer_workflow_import_and_delete_are_mutually_exclusive_on_media_key
                 id: Some(1),
                 name: "Inception.mkv".to_owned(),
                 hash: FileHash::from_type_and_value("md5", "abc").unwrap(),
-                size: 1024,
+                size: 2048,
                 path: "/src/Inception.mkv".to_owned(),
             },
             subtitles: Vec::new(),

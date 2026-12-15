@@ -8,24 +8,28 @@ use std::sync::{Arc, Mutex};
 
 use tracing::info;
 
+use crate::application::library_locks::{DriveSharedGuard, MediaLockGuard};
 use crate::application::ports::{
     LibraryMediaUpdate, LibraryUpdateNotifier, notify_library_updates,
 };
 use crate::domain::import::inner::{Media, MediaFile};
+use crate::domain::media::MediaType;
 use crate::error::AppResult;
 
 use super::identify::UnmatchedFile;
-use super::{ImportedMedia, TransferWorkflow};
+use super::{ImportRouteContext, ImportedMedia, TransferWorkflow};
 
 impl TransferWorkflow {
-    pub(crate) async fn import_groups(
+    pub(crate) async fn import_groups_with_route(
         &self,
         groups: Vec<Media>,
         unmatched: Vec<UnmatchedFile>,
+        _route: ImportRouteContext,
     ) -> AppResult<Vec<ImportedMedia>> {
         let buffer = BufferingLibraryUpdateNotifier::default();
         let scoped = Self {
-            library_gateway: self.library_gateway.clone(),
+            drive_registry: self.drive_registry.clone(),
+            media_library: self.media_library.clone(),
             local: self.local.clone(),
             metadata_lookup: self.metadata_lookup.clone(),
             notifier: Arc::new(buffer.clone()),
@@ -71,6 +75,19 @@ impl TransferWorkflow {
         }
 
         Ok(results)
+    }
+
+    pub(super) async fn acquire_import_media_locks(
+        &self,
+        media_type: MediaType,
+        tmdb_id: u32,
+    ) -> AppResult<(Vec<DriveSharedGuard>, MediaLockGuard)> {
+        let enabled = self.drive_registry.list_enabled_drives();
+        let drive_ids: Vec<&str> = enabled.iter().map(|d| d.drive_id.as_str()).collect();
+        let session = self.lock_coordinator.session();
+        let drive_guards = session.acquire_drives_shared(&drive_ids).await?;
+        let media_guard = session.acquire_media(media_type, tmdb_id).await?;
+        Ok((drive_guards, media_guard))
     }
 }
 

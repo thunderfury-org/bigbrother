@@ -9,6 +9,16 @@ use crate::{
     error::AppResult,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareSaveFileRequest {
+    pub share_url: String,
+    pub source_file_id: Option<String>,
+    pub target_parent_dir_id: String,
+    pub target_file_name: String,
+    pub hash: FileHash,
+    pub size: u64,
+}
+
 #[async_trait::async_trait]
 pub trait LibraryGateway: Send + Sync {
     async fn list_library_files(&self, dir_id: &str) -> AppResult<Vec<LibraryFile>>;
@@ -24,6 +34,16 @@ pub trait LibraryGateway: Send + Sync {
         hash: &FileHash,
         size: u64,
     ) -> AppResult<Option<String>>;
+    async fn save_from_share(&self, request: &ShareSaveFileRequest) -> AppResult<Option<String>> {
+        self.upload(
+            &request.target_parent_dir_id,
+            &request.target_file_name,
+            &request.hash,
+            request.size,
+        )
+        .await
+    }
+    async fn invalidate_dir_cache(&self, _dir_id: &str, _remote_path: &str) {}
     async fn download_library_file(&self, file_id: &str, local_path: &str) -> AppResult<()>;
 }
 

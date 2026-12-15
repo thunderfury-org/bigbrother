@@ -4,7 +4,7 @@ use crate::{
     application::{
         file_index::FileIndexService,
         import::{
-            ImportedMedia, MediaIdentifier, MediaImporter, MetadataLookup,
+            ImportRouteContext, ImportedMedia, MediaIdentifier, MediaImporter, MetadataLookup,
             identify::{IdentifyOutcome, UnmatchedFile},
         },
         recorded_import::{RecordedImportService, import_outcome_from},
@@ -144,7 +144,13 @@ impl FileIndexImportService {
             let source = source_for_media(&group);
             match recorded
                 .execute(source, || async {
-                    importer.import_groups(vec![group], Vec::new()).await
+                    importer
+                        .import_groups_with_route(
+                            vec![group],
+                            Vec::new(),
+                            ImportRouteContext::hash_only(),
+                        )
+                        .await
                 })
                 .await
             {

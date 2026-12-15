@@ -348,7 +348,6 @@ pub async fn has_any_drive_files<C: ConnectionTrait>(db: &C, drive_id: &str) -> 
     Ok(found.is_some())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn find_media_library_files<C: ConnectionTrait>(
     db: &C,
     media_type: MediaType,
@@ -851,7 +850,6 @@ pub async fn delete_drive_file_by_id<C: ConnectionTrait>(
     Ok(())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn resolve_drive_dir_id<C: ConnectionTrait>(
     db: &C,
     drive_id: &str,
@@ -870,7 +868,6 @@ pub async fn resolve_drive_dir_id<C: ConnectionTrait>(
         .map_err(AppError::from)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn upsert_drive_dirs<C>(
     db: &C,
     drive_id: &str,
@@ -908,7 +905,6 @@ where
     Ok(out)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn invalidate_drive_dir_subtree<C>(
     db: &C,
     drive_id: &str,

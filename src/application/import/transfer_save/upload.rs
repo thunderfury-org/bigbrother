@@ -1,33 +1,40 @@
+use crate::application::ports::RegisteredDrive;
 use crate::domain::share::FileHash;
-
-use super::TransferWorkflow;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use tracing::error;
 
-impl TransferWorkflow {
-    pub(super) async fn transfer_raw_file(
-        &self,
-        parent_dir_id: &str,
-        file_name: &str,
-        size: u64,
-        hash: &FileHash,
-    ) -> AppResult<Option<String>> {
-        self.library_gateway
-            .upload(parent_dir_id, file_name, hash, size)
-            .await
-    }
+use super::TransferWorkflow;
 
-    pub(super) async fn transfer_raw_file_with_logging(
+impl TransferWorkflow {
+    pub(super) async fn transfer_raw_file_with_retry(
         &self,
-        parent_dir_id: &str,
+        drive: &RegisteredDrive,
+        remote_dir: &str,
+        parent_dir_id: &mut String,
         file_name: &str,
         size: u64,
         hash: &FileHash,
     ) -> AppResult<Option<String>> {
-        self.transfer_raw_file(parent_dir_id, file_name, size, hash)
-            .await
-            .inspect_err(|error| {
-                error!("Failed to transfer file {}, error: {}", file_name, error);
-            })
+        let first = drive
+            .gateway
+            .upload(parent_dir_id.as_str(), file_name, hash, size)
+            .await;
+
+        let result = match first {
+            Err(AppError::NotFound(_)) => {
+                *parent_dir_id = self
+                    .heal_stale_drive_dir(drive, remote_dir, parent_dir_id.as_str())
+                    .await?;
+                drive
+                    .gateway
+                    .upload(parent_dir_id.as_str(), file_name, hash, size)
+                    .await
+            }
+            other => other,
+        };
+
+        result.inspect_err(|error| {
+            error!("Failed to transfer file {}, error: {}", file_name, error);
+        })
     }
 }

@@ -16,7 +16,8 @@ use crate::{
         ports::{
             DownloadUrlRequest, DownloadUrlSource, DriveAuthGateway, DriveAuthSessionHandle,
             DriveRegistry, DriveRegistryHandle, LibraryGateway, LibraryGatewayHandle,
-            LibraryUpdateNotifierHandle, NoopLibraryUpdateNotifier, RegisteredDrive,
+            LibraryUpdateNotifierHandle, MediaLibraryRepo, NoopLibraryUpdateNotifier,
+            RegisteredDrive,
         },
         sync_strm::{SyncStrmConfig, SyncStrmService},
     },
@@ -318,6 +319,25 @@ impl DownloadUrlSource for DynamicLibraryGateway {
     }
 }
 
+struct SnapshotDriveRegistry {
+    drives_by_id: HashMap<String, RegisteredDrive>,
+    ordered_enabled_ids: Vec<String>,
+}
+
+impl DriveRegistry for SnapshotDriveRegistry {
+    fn list_enabled_drives(&self) -> Vec<RegisteredDrive> {
+        self.ordered_enabled_ids
+            .iter()
+            .filter_map(|id| self.drives_by_id.get(id))
+            .cloned()
+            .collect()
+    }
+
+    fn get_drive(&self, drive_id: &str) -> Option<RegisteredDrive> {
+        self.drives_by_id.get(drive_id).cloned()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct BusinessRuntime {
     pan115: client::pan115::Client,
@@ -395,20 +415,31 @@ impl BusinessRuntime {
         IdentifyService::new(tmdb_gateway, title_extractor)
     }
 
-    pub(crate) fn snapshot_import_service(&self) -> ImportService {
+    pub(crate) fn snapshot_import_service(&self, db: DatabaseConnection) -> ImportService {
         let snap = self.snapshot_library();
-        let (gateway, remote_path) = snap.primary_active_pan123_gateway();
+        let (_, fallback_remote_path) = snap.primary_active_pan123_gateway();
+        let drives_by_id = snap
+            .drives_by_id
+            .values()
+            .map(|entry| (entry.config.id.clone(), snap.to_registered_drive(entry)))
+            .collect();
+        let drive_registry: DriveRegistryHandle = Arc::new(SnapshotDriveRegistry {
+            drives_by_id,
+            ordered_enabled_ids: snap.ordered_enabled_ids,
+        });
+        let media_library: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
         ImportService::new(
-            gateway,
+            drive_registry,
+            media_library,
+            self.lock_coordinator.clone(),
             ImportLocalStore::new(
                 TokioFileStore,
-                remote_path,
+                fallback_remote_path,
                 snap.library.local_path,
                 self.strm_download_url.clone(),
             ),
             snap.notifier,
         )
-        .with_lock_coordinator(self.lock_coordinator.clone())
     }
 
     pub(crate) fn snapshot_import_pipeline(
@@ -416,8 +447,8 @@ impl BusinessRuntime {
         db: DatabaseConnection,
     ) -> (IdentifyService, MediaImporterHandle) {
         (
-            self.snapshot_identify_service(db),
-            Arc::new(self.snapshot_import_service()),
+            self.snapshot_identify_service(db.clone()),
+            Arc::new(self.snapshot_import_service(db)),
         )
     }
 
@@ -757,7 +788,8 @@ impl CliContext {
     }
 
     pub(super) async fn import_service(&self) -> AppResult<ImportService> {
-        Ok(self.business_runtime.snapshot_import_service())
+        let db = self.db().await?.clone();
+        Ok(self.business_runtime.snapshot_import_service(db))
     }
 
     fn tmdb_metadata_gateway(&self, db: DatabaseConnection) -> TmdbMetadataGateway {

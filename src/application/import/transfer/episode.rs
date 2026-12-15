@@ -1,39 +1,28 @@
-use crate::domain::import::{
-    inner::TransferEpisodeArgs,
-    paths::get_year_from_date,
-    policy::{select_largest_media_file, should_skip_existing_media},
-};
+use std::collections::HashMap;
+
+use crate::application::ports::RegisteredDrive;
+use crate::domain::import::{TvDetail, inner::MediaFile, paths::get_year_from_date};
 use crate::error::AppResult;
-use tracing::info;
 
 use super::TransferWorkflow;
+
+pub(super) struct TransferEpisodePlan<'a> {
+    pub drive: &'a RegisteredDrive,
+    pub detail: &'a TvDetail,
+    pub season_number: u32,
+    pub episode_number: u32,
+    pub media_file: &'a MediaFile,
+    pub season_full_path: &'a str,
+    pub season_dir_id: &'a str,
+    pub existing_files: &'a [MediaFile],
+    pub existing_file_ids: &'a HashMap<String, String>,
+}
 
 impl TransferWorkflow {
     pub(super) async fn transfer_episode(
         &self,
-        args: &TransferEpisodeArgs<'_>,
+        args: &TransferEpisodePlan<'_>,
     ) -> AppResult<Option<(bool, u64)>> {
-        let media_file = select_largest_media_file(
-            args.files,
-            format!(
-                "tv series {} season {} episode {}",
-                args.detail.name, args.season_number, args.episode_number
-            )
-            .as_str(),
-        )?;
-
-        if args
-            .existing_episode_files
-            .get(&args.episode_number)
-            .is_some_and(|existing_files| should_skip_existing_media(existing_files, media_file))
-        {
-            info!(
-                "Skipping {} S{:02}E{:02} because an equal or larger file already exists in library",
-                args.detail.name, args.season_number, args.episode_number
-            );
-            return Ok(None);
-        }
-
         let name_prefix = format!(
             "{}.{}.S{:02}E{:02}.",
             args.detail.name,
@@ -43,10 +32,11 @@ impl TransferWorkflow {
         );
         let saved_filename = self
             .transfer_media_file(
+                args.drive,
                 args.season_full_path,
                 args.season_dir_id,
                 name_prefix.as_str(),
-                media_file,
+                args.media_file,
             )
             .await?;
 
@@ -54,13 +44,13 @@ impl TransferWorkflow {
             Some(name) => {
                 self.cleanup_replaced_episode_files(
                     args.season_full_path,
-                    args.existing_episode_files.get(&args.episode_number),
+                    (!args.existing_files.is_empty()).then_some(args.existing_files),
                     args.existing_file_ids,
                     name.as_str(),
                 )
                 .await?;
 
-                Ok(Some((true, media_file.video.size)))
+                Ok(Some((true, args.media_file.video.size)))
             }
             None => Ok(Some((false, 0))),
         }

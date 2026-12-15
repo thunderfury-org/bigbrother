@@ -3,13 +3,16 @@ use crate::domain::{
         MovieDetail,
         inner::MediaFile,
         paths::{get_movie_base_name, get_movie_path_in_library, get_year_from_date},
-        policy::{select_largest_media_file, should_skip_existing_media},
+        policy::select_largest_media_file,
     },
     media::MediaType,
 };
 use tracing::info;
 
 use super::{ImportedMedia, TransferWorkflow};
+use crate::application::import::library::{
+    existing_records_to_legacy_files, has_equal_or_larger_video, join_remote_dir,
+};
 use crate::{error::AppResult, log_time};
 
 impl TransferWorkflow {
@@ -18,24 +21,20 @@ impl TransferWorkflow {
         detail: &MovieDetail,
         media_files: &[&MediaFile],
     ) -> AppResult<Option<ImportedMedia>> {
-        let _media_lock = self
-            .lock_coordinator
-            .acquire_media(MediaType::Movie, detail.id)
+        let (_drive_guards, _media_guard) = self
+            .acquire_import_media_locks(MediaType::Movie, detail.id)
             .await?;
         log_time!(format!("transfer movie {}", get_movie_base_name(detail)));
         let start_time = std::time::Instant::now();
 
-        let remote_path = self.local().remote_library_path();
-        let movie_path = get_movie_path_in_library(remote_path, detail);
-        let movie_dir_id = self
-            .get_or_create_dir_in_library(movie_path.as_str())
-            .await?;
-        let (existing_files, existing_file_ids) =
-            self.list_movie_files_in_library(&movie_dir_id).await?;
         let media_file =
             select_largest_media_file(media_files, format!("movie {}", detail.title).as_str())?;
+        let existing_records = self
+            .media_library
+            .find_media_library_files(MediaType::Movie, detail.id, None, None)
+            .await?;
 
-        if should_skip_existing_media(&existing_files, media_file) {
+        if has_equal_or_larger_video(&existing_records, media_file.video.size) {
             info!(
                 "Skipping movie {} because an equal or larger file already exists in library",
                 media_file.video.name
@@ -43,13 +42,30 @@ impl TransferWorkflow {
             return Ok(None);
         }
 
+        let drive = self.primary_drive()?;
+        let rel_dir = get_movie_path_in_library("", detail)
+            .trim_start_matches('/')
+            .to_owned();
+        let movie_path = join_remote_dir(&drive.remote_path, &rel_dir);
+        let movie_dir_id = self
+            .resolve_or_ensure_drive_dir(&drive, &movie_path)
+            .await?;
+        let (existing_files, existing_file_ids) =
+            existing_records_to_legacy_files(&existing_records);
+
         let name_prefix = format!(
             "{}.{}.",
             detail.title,
             get_year_from_date(detail.release_date.as_str()),
         );
         let saved_filename = self
-            .transfer_media_file(&movie_path, &movie_dir_id, name_prefix.as_str(), media_file)
+            .transfer_media_file(
+                &drive,
+                &movie_path,
+                &movie_dir_id,
+                name_prefix.as_str(),
+                media_file,
+            )
             .await?;
         self.cleanup_replaced_movie_files(
             movie_path.as_str(),

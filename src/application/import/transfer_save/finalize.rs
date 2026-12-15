@@ -1,6 +1,6 @@
 use super::TransferWorkflow;
 use crate::application::import::transfer_support::{log_file_saved, remote_child_path};
-use crate::application::ports::LibraryMediaUpdateKind;
+use crate::application::ports::{LibraryMediaUpdateKind, RegisteredDrive};
 use crate::error::AppResult;
 use tracing::info;
 
@@ -40,6 +40,7 @@ impl TransferWorkflow {
 
     pub(super) async fn finish_subtitle_transfer(
         &self,
+        drive: &RegisteredDrive,
         parent_path: &str,
         file_name: &str,
         file_id: &str,
@@ -48,7 +49,8 @@ impl TransferWorkflow {
         let local_file_path = self
             .local()
             .local_path_for_remote(remote_child_path(parent_path, file_name).as_str());
-        self.library_gateway()
+        drive
+            .gateway
             .download_library_file(file_id, local_file_path.as_str())
             .await?;
         info!("Subtitle file {} downloaded", local_file_path);

@@ -197,8 +197,6 @@ pub struct DriveFileUpsert {
     pub provider_meta_json: Option<String>,
 }
 
-// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveDirInput {
     pub remote_file_id: String,
@@ -273,8 +271,6 @@ pub trait MediaLibraryRepository: Send + Sync {
 
     async fn has_any_drive_files(&self, drive_id: &str) -> AppResult<bool>;
 
-    // Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
-    #[cfg_attr(not(test), allow(dead_code))]
     async fn find_media_library_files(
         &self,
         media_type: MediaType,
@@ -309,14 +305,12 @@ pub trait MediaLibraryRepository: Send + Sync {
     #[cfg_attr(not(test), allow(dead_code))]
     async fn delete_drive_file_by_id(&self, drive_file_id: i64) -> AppResult<()>;
 
-    #[cfg_attr(not(test), allow(dead_code))]
     async fn resolve_drive_dir_id(
         &self,
         drive_id: &str,
         remote_path: &str,
     ) -> AppResult<Option<String>>;
 
-    #[cfg_attr(not(test), allow(dead_code))]
     async fn upsert_drive_dirs(
         &self,
         drive_id: &str,
@@ -324,7 +318,6 @@ pub trait MediaLibraryRepository: Send + Sync {
     ) -> AppResult<Vec<DriveFileRecord>>;
 
     /// Invalidates cached directory rows (`is_dir = 1`) at `remote_path` and its descendants.
-    #[cfg_attr(not(test), allow(dead_code))]
     async fn invalidate_drive_dir_subtree(
         &self,
         drive_id: &str,

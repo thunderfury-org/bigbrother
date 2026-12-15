@@ -55,9 +55,8 @@ impl From<serde_json::Error> for AppError {
 impl From<RequestError> for AppError {
     fn from(e: RequestError) -> Self {
         match e {
-            RequestError::ShareCancelled(_) | RequestError::NotFound(_) => {
-                Self::ExternalService(e.to_string(), false)
-            }
+            RequestError::ShareCancelled(_) => Self::ExternalService(e.to_string(), false),
+            RequestError::NotFound(_) => Self::NotFound(e.to_string()),
             RequestError::Unauthorized
             | RequestError::TooManyRequests
             | RequestError::ServerError(_) => Self::ExternalService(e.to_string(), true),
@@ -129,5 +128,14 @@ mod tests {
 
         assert!(matches!(error, AppError::Internal(_)));
         assert!(!error.is_retryable());
+    }
+
+    #[test]
+    fn not_found_maps_to_app_error_not_found() {
+        let error = AppError::from(RequestError::NotFound("dir missing".to_owned()));
+
+        assert!(matches!(error, AppError::NotFound(_)));
+        assert!(!error.is_retryable());
+        assert!(error.to_string().contains("dir missing"));
     }
 }

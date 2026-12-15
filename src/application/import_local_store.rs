@@ -37,13 +37,15 @@ impl ImportLocalStore {
         self.path_mapper.remote_to_local_path(remote_path)
     }
 
+    pub fn local_path_for_rel(&self, logical_rel_path: &str) -> String {
+        self.path_mapper.logical_rel_to_local_path(logical_rel_path)
+    }
+
     pub fn local_strm_path(&self, remote_file_path: &str, extension: &str) -> String {
         self.path_mapper
             .remote_to_local_strm_path(remote_file_path, extension)
     }
 
-    // Interim ADR-0006 (#217): consumed by #219 DB-first import `.strm` generation.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn build_media_file_strm_url(
         &self,
         logical_rel_path: &str,
@@ -52,15 +54,11 @@ impl ImportLocalStore {
         build_media_file_strm_url(&self.strm_download_url, logical_rel_path, library_file_id)
     }
 
-    // Interim ADR-0006 (#217): consumed by #219 DB-first import `.strm` generation.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn local_strm_path_for_rel(&self, logical_rel_path: &str, extension: &str) -> String {
         self.path_mapper
             .logical_rel_to_local_strm_path(logical_rel_path, extension)
     }
 
-    // Interim ADR-0006 (#217): consumed by #219 DB-first import `.strm` generation.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn write_media_file_strm(
         &self,
         logical_rel_path: &str,
@@ -157,6 +155,13 @@ mod tests {
         let local = local_store().local_path_for_remote("/remote/show/ep01.mkv");
 
         assert_eq!(local, "/local/show/ep01.mkv");
+    }
+
+    #[test]
+    fn local_path_for_rel_ignores_drive_remote_prefix() {
+        let local = local_store().local_path_for_rel("电影/欧美/Inception.2010.zh.srt");
+
+        assert_eq!(local, "/local/电影/欧美/Inception.2010.zh.srt");
     }
 
     #[test]

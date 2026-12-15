@@ -190,7 +190,7 @@ async fn run_with_shutdown_ctx(
         let sub_repo = subscription_repo.clone();
         Arc::new(move || {
             let identify = runtime.snapshot_identify_service(telegram_db.clone());
-            let import = runtime.snapshot_import_service();
+            let import = runtime.snapshot_import_service(telegram_db.clone());
             ProcessObservationService::new(
                 telegram_file_index.clone(),
                 telegram_recorded_import.clone(),
