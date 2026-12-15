@@ -9,8 +9,6 @@ use crate::{
     error::AppResult,
 };
 
-use super::MediaDirectoryRecord;
-
 #[async_trait::async_trait]
 pub trait LibraryGateway: Send + Sync {
     async fn list_library_files(&self, dir_id: &str) -> AppResult<Vec<LibraryFile>>;
@@ -27,7 +25,6 @@ pub trait LibraryGateway: Send + Sync {
         size: u64,
     ) -> AppResult<Option<String>>;
     async fn download_library_file(&self, file_id: &str, local_path: &str) -> AppResult<()>;
-    async fn search_media_dirs(&self, keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>>;
 }
 
 pub type LibraryGatewayHandle = Arc<dyn LibraryGateway>;

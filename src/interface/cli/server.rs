@@ -162,12 +162,19 @@ async fn run_with_shutdown_ctx(
         download_url_service.clone(),
     ));
 
+    let delete_media_factory: telegram::DeleteMediaServiceFactory = {
+        let runtime = business_runtime.clone();
+        let db = db.clone();
+        Arc::new(move || runtime.snapshot_delete_media_service(db.clone()))
+    };
+
     // Telegram bot runtime
     let bot_runtime = telegram::BotRuntime::new(telegram::BotRuntimeArgs {
         telegram: telegram_runtime.clone(),
         notify_service: EventBusPublisher::new(event_bus.clone()),
         event_bus: event_bus.clone(),
         document_stage: telegram_document_stage.clone(),
+        delete_media_factory: Some(delete_media_factory.clone()),
     });
 
     // Event delivery
@@ -239,10 +246,6 @@ async fn run_with_shutdown_ctx(
         > = {
             let runtime = business_runtime.clone();
             Arc::new(move || runtime.snapshot_import_pipeline(console_db.clone()))
-        };
-        let delete_media_factory = {
-            let runtime = business_runtime.clone();
-            Arc::new(move || runtime.snapshot_delete_media_service())
         };
         let community_catalog_factory: Arc<dyn Fn() -> CommunityCatalogHandle + Send + Sync> = {
             let runtime = business_runtime.clone();

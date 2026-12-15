@@ -6,10 +6,7 @@ use tokio::sync::RwLock;
 use tracing::warn;
 
 use crate::{
-    application::ports::{
-        DownloadUrlRequest, DownloadUrlSource, LibraryGateway, MediaDirectoryRecord,
-        MetadataCatalog,
-    },
+    application::ports::{DownloadUrlRequest, DownloadUrlSource, LibraryGateway, MetadataCatalog},
     domain::import::{
         Genre, LibraryFile, MovieDetail, SearchMovieResult, SearchTvResult, Season, TvDetail,
     },
@@ -515,20 +512,6 @@ impl LibraryGateway for PanLibraryGateway {
     async fn download_library_file(&self, file_id: &str, local_path: &str) -> AppResult<()> {
         let file_num = parse_pan123_id(file_id, "file_id")?;
         Ok(self.pan123.download_file(file_num, local_path).await?)
-    }
-
-    async fn search_media_dirs(&self, keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>> {
-        Ok(self
-            .pan123
-            .search_dirs_with_paths(keyword)
-            .await?
-            .into_iter()
-            .map(|record| MediaDirectoryRecord {
-                dir_id: record.file_id.to_string(),
-                display_name: record.file_name,
-                remote_path: record.path,
-            })
-            .collect())
     }
 }
 

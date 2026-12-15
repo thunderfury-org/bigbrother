@@ -361,21 +361,23 @@ pub trait MediaLibraryRepository: Send + Sync {
     #[cfg_attr(not(test), allow(dead_code))]
     async fn list_media_items(&self) -> AppResult<Vec<MediaItemSummary>>;
 
-    #[cfg_attr(not(test), allow(dead_code))]
     async fn search_media_items(
         &self,
         keyword: &str,
         limit: u64,
     ) -> AppResult<Vec<MediaItemSummary>>;
 
-    #[cfg_attr(not(test), allow(dead_code))]
     async fn get_media_item_tree(
         &self,
         media_type: MediaType,
         tmdb_id: u32,
     ) -> AppResult<Option<MediaItemTree>>;
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    async fn get_media_item_tree_by_id(
+        &self,
+        media_item_id: i64,
+    ) -> AppResult<Option<MediaItemTree>>;
+
     async fn delete_media_item(&self, media_item_id: i64) -> AppResult<Vec<DriveFileRecord>>;
 }
 

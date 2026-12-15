@@ -12,11 +12,11 @@ use crate::{
         drive_auth::DriveAuthorizationService,
         import::MediaImporterHandle,
         import_local_store::ImportLocalStore,
+        library_locks::LibraryLockCoordinator,
         ports::{
             DownloadUrlRequest, DownloadUrlSource, DriveAuthGateway, DriveAuthSessionHandle,
             DriveRegistry, DriveRegistryHandle, LibraryGateway, LibraryGatewayHandle,
-            LibraryUpdateNotifierHandle, MediaDirectoryRecord, NoopLibraryUpdateNotifier,
-            RegisteredDrive,
+            LibraryUpdateNotifierHandle, NoopLibraryUpdateNotifier, RegisteredDrive,
         },
         sync_strm::{SyncStrmConfig, SyncStrmService},
     },
@@ -32,6 +32,7 @@ use crate::{
         library_update::EmbyLibraryUpdateNotifier,
         repo::{
             file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
+            media_library::SeaOrmMediaLibraryRepository,
             subscription::SeaOrmSubscriptionRepository,
             telegram_export_state::SeaOrmTelegramExportStateRepository,
         },
@@ -117,10 +118,6 @@ impl LibraryGateway for UnimplementedLibraryGateway {
     async fn download_library_file(&self, _file_id: &str, _local_path: &str) -> AppResult<()> {
         Err(AppError::InvalidParameter(self.message.clone()))
     }
-
-    async fn search_media_dirs(&self, _keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>> {
-        Err(AppError::InvalidParameter(self.message.clone()))
-    }
 }
 
 #[derive(Clone)]
@@ -190,13 +187,6 @@ impl LibraryGateway for RuntimeLibraryGateway {
         match self {
             Self::Pan123(gw) => gw.download_library_file(file_id, local_path).await,
             Self::Unconfigured(gw) => gw.download_library_file(file_id, local_path).await,
-        }
-    }
-
-    async fn search_media_dirs(&self, keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>> {
-        match self {
-            Self::Pan123(gw) => gw.search_media_dirs(keyword).await,
-            Self::Unconfigured(gw) => gw.search_media_dirs(keyword).await,
         }
     }
 }
@@ -335,6 +325,7 @@ pub(crate) struct BusinessRuntime {
     tmdb: client::tmdb::Client,
     openai: Arc<StdRwLock<Option<client::openai::Client>>>,
     library_snapshot: Arc<StdRwLock<LibrarySnapshot>>,
+    lock_coordinator: LibraryLockCoordinator,
     strm_download_url: String,
 }
 
@@ -417,6 +408,7 @@ impl BusinessRuntime {
             ),
             snap.notifier,
         )
+        .with_lock_coordinator(self.lock_coordinator.clone())
     }
 
     pub(crate) fn snapshot_import_pipeline(
@@ -448,18 +440,17 @@ impl BusinessRuntime {
         )
     }
 
-    pub(crate) fn snapshot_delete_media_service(&self) -> DeleteMediaService {
+    pub(crate) fn snapshot_delete_media_service(
+        &self,
+        db: DatabaseConnection,
+    ) -> DeleteMediaService {
         let snap = self.snapshot_library();
-        let (gateway, remote_path) = snap.primary_active_pan123_gateway();
         DeleteMediaService::new(
-            gateway,
-            ImportLocalStore::new(
-                TokioFileStore,
-                remote_path.clone(),
-                snap.library.local_path,
-                self.strm_download_url.clone(),
-            ),
-            remote_path,
+            Arc::new(SeaOrmMediaLibraryRepository::new(db)),
+            self.drive_registry(),
+            self.lock_coordinator.clone(),
+            Arc::new(TokioFileStore),
+            snap.library.local_path,
             snap.notifier,
         )
     }
@@ -718,6 +709,7 @@ impl CliContext {
             tmdb,
             openai,
             library_snapshot,
+            lock_coordinator: LibraryLockCoordinator::new(),
             strm_download_url,
         };
 

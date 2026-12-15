@@ -98,10 +98,6 @@ impl ImportLocalStore {
         self.file_store.remove_file_if_exists(path).await
     }
 
-    pub async fn remove_local_dir_if_exists(&self, path: &str) -> AppResult<()> {
-        self.file_store.remove_dir_all_if_exists(path).await
-    }
-
     fn build_strm_url(&self, remote_file_path: &str, file_id: &str) -> String {
         build_legacy_strm_url(&self.strm_download_url, remote_file_path, file_id)
     }
@@ -189,13 +185,5 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(written, "/local/电影/欧美/Inception.2010.strm");
-    }
-
-    #[tokio::test]
-    async fn remove_local_dir_if_exists_ignores_missing_dir() {
-        local_store()
-            .remove_local_dir_if_exists("/tmp/bigbrother-missing-dir")
-            .await
-            .unwrap();
     }
 }

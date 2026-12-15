@@ -184,6 +184,13 @@ impl MediaLibraryRepository for SeaOrmMediaLibraryRepository {
         entity::media_library::get_media_item_tree(&self.db, media_type, tmdb_id).await
     }
 
+    async fn get_media_item_tree_by_id(
+        &self,
+        media_item_id: i64,
+    ) -> AppResult<Option<MediaItemTree>> {
+        entity::media_library::get_media_item_tree_by_id(&self.db, media_item_id).await
+    }
+
     async fn delete_media_item(&self, media_item_id: i64) -> AppResult<Vec<DriveFileRecord>> {
         entity::media_library::delete_media_item(&self.db, media_item_id).await
     }

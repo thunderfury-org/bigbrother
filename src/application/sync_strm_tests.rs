@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::application::ports::{
-    LocalEntry, MediaDirectoryRecord, NoopLibraryUpdateNotifier,
+    LocalEntry, NoopLibraryUpdateNotifier,
     library_update::test_support::RecordingLibraryUpdateNotifier,
 };
 use crate::domain::import::LibraryFile;
@@ -81,10 +81,6 @@ impl LibraryGateway for FakeRemote {
             .unwrap()
             .push((file_id.to_owned(), local_path.to_string()));
         Ok(())
-    }
-
-    async fn search_media_dirs(&self, _keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>> {
-        unimplemented!()
     }
 }
 

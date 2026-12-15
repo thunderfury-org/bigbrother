@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
 
-use crate::domain::import::{
-    inner::MediaFile,
-    paths::{get_tv_base_name, get_tv_path_in_library},
+use crate::domain::{
+    import::{
+        TvDetail,
+        inner::MediaFile,
+        paths::{get_tv_base_name, get_tv_path_in_library},
+    },
+    media::MediaType,
 };
 
 use super::{ImportedMedia, TransferWorkflow};
-use crate::domain::import::TvDetail;
 use crate::{error::AppResult, log_time};
 
 impl TransferWorkflow {
@@ -15,6 +18,10 @@ impl TransferWorkflow {
         detail: &TvDetail,
         files: &BTreeMap<u32, BTreeMap<u32, Vec<&MediaFile>>>,
     ) -> AppResult<Vec<ImportedMedia>> {
+        let _media_lock = self
+            .lock_coordinator
+            .acquire_media(MediaType::Tv, detail.id)
+            .await?;
         log_time!(format!("transfer tv {}", get_tv_base_name(detail)));
 
         let remote_path = self.local().remote_library_path();

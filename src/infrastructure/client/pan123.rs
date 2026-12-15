@@ -68,6 +68,7 @@ impl File {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchPathFile {
     pub file_id: i64,
@@ -508,6 +509,7 @@ impl Client {
         .map(|r| r.file_list.into_iter().filter(|f| f.trashed == 0).collect())
     }
 
+    #[cfg(test)]
     pub async fn search_dirs_with_paths(
         &self,
         file_name: &str,
@@ -754,6 +756,7 @@ impl Client {
         .map(|r| r.file_list.into_iter().map(|f| (f.file_id, f)).collect())
     }
 
+    #[cfg(test)]
     async fn resolve_path(&self, file_id: i64) -> RequestResult<String> {
         let mut parts = Vec::new();
         let mut current_id = file_id;
