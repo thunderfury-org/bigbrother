@@ -20,6 +20,7 @@
     pendingRestartSections: readonly string[];
     dirtyMap: DirtySectionsMap;
     saving: Partial<Record<EditableConfigSection, boolean>>;
+    refreshing?: boolean;
     sectionError: Partial<Record<EditableConfigSection, string>>;
     fieldErrors: Partial<Record<EditableConfigSection, Record<string, string>>>;
     testingIntegration: Partial<Record<IntegrationTestTarget, boolean>>;
@@ -34,6 +35,7 @@
     pendingRestartSections,
     dirtyMap,
     saving,
+    refreshing = false,
     sectionError,
     fieldErrors,
     testingIntegration,
@@ -52,6 +54,7 @@
   dirty={dirtyMap.telegram}
   formLabel="Telegram 机器人"
   saving={Boolean(saving.telegram)}
+  disabled={refreshing}
   sectionError={sectionError.telegram ?? ''}
   testAction={{
     testing: Boolean(testingIntegration.telegram),
@@ -65,6 +68,7 @@
     label="Bot Token"
     field={drafts.telegram.bot_token}
     error={fieldErrors.telegram?.bot_token}
+    disabled={refreshing}
     hint="为空时保持静默待命，不轮询也不刷屏重试日志。"
     onchange={(next: SecretFieldState) => (drafts.telegram.bot_token = next)}
   />
@@ -79,6 +83,7 @@
         class="s-input mono tabular-nums"
         class:is-invalid={Boolean(fieldErrors.telegram?.user_id)}
         bind:value={drafts.telegram.user_id}
+        disabled={refreshing}
       />
       {#if fieldErrors.telegram?.user_id}
         <p class="s-error">{fieldErrors.telegram.user_id}</p>
@@ -95,6 +100,7 @@
         class="s-input mono"
         class:is-invalid={Boolean(fieldErrors.telegram?.api_url)}
         bind:value={drafts.telegram.api_url}
+        disabled={refreshing}
         placeholder="https://api.telegram.org"
       />
       {#if fieldErrors.telegram?.api_url}

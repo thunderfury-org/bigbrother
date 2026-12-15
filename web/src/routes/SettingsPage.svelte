@@ -53,6 +53,7 @@
   import { toasts } from '../lib/toast.svelte';
 
   let loading = $state(true);
+  let loadInFlight = false;
   let loadError = $state('');
   let config = $state<ConfigResponse | null>(null);
   let activeGroup = $state<SettingsGroupId>(
@@ -84,6 +85,8 @@
   const authAttentionBanner = $derived(driveAuthBanner(driveAuth));
   const dirtyMap = $derived(computeDirtySections(config, drafts));
   const hasUnsavedChanges = $derived(hasAnyDirtySection(dirtyMap));
+  const anySaving = $derived(Object.values(saving).some(Boolean));
+  const refreshing = $derived(loading && config !== null);
 
   const readinessItems = $derived(config ? computeReadinessItems(config, driveAuth) : []);
   const groupIndicators = $derived<Record<SettingsGroupId, GroupIndicator | null>>({
@@ -153,28 +156,34 @@
   }
 
   async function loadConfig() {
+    if (loadInFlight || anySaving) return;
+    loadInFlight = true;
     confirmingRefresh = false;
     loading = true;
     loadError = '';
-    await Promise.all([
-      (async () => {
-        try {
-          const data = await getConfig();
-          config = data;
-          syncAllDrafts(data);
-        } catch (err) {
-          const parsed = parseConfigApiError(err);
-          loadError = parsed.summary;
-          toasts.error(`加载配置失败: ${parsed.summary}`);
-        }
-      })(),
-      loadDriveAuthStatus(),
-    ]);
-    loading = false;
+    try {
+      await Promise.all([
+        (async () => {
+          try {
+            const data = await getConfig();
+            config = data;
+            syncAllDrafts(data);
+          } catch (err) {
+            const parsed = parseConfigApiError(err);
+            loadError = parsed.summary;
+            toasts.error(`加载配置失败: ${parsed.summary}`);
+          }
+        })(),
+        loadDriveAuthStatus(),
+      ]);
+    } finally {
+      loading = false;
+      loadInFlight = false;
+    }
   }
 
   function handleRefreshClick() {
-    if (loading) return;
+    if (loading || anySaving) return;
     if (hasUnsavedChanges) {
       confirmingRefresh = true;
       return;
@@ -197,7 +206,7 @@
   }
 
   async function runDriveAuthAction(action: 'test' | 'reauthorize' | 'clear') {
-    if (driveAuthBusyAction || driveAuthLoading) return;
+    if (loading || driveAuthBusyAction || driveAuthLoading) return;
     if (action !== 'clear' && dirtyMap.pan123) return;
     driveAuthBusyAction = action;
     driveAuthError = '';
@@ -262,7 +271,7 @@
     label: string,
     payload: ConfigSectionUpdateMap[K],
   ) {
-    if (saving[section]) return;
+    if (loading || saving[section]) return;
     saving = { ...saving, [section]: true };
     clearErrors(section);
     try {
@@ -293,7 +302,7 @@
   }
 
   async function runIntegrationTest(target: IntegrationTestTarget) {
-    if (testingIntegration[target] || saving[target] || dirtyMap[target]) return;
+    if (loading || testingIntegration[target] || saving[target] || dirtyMap[target]) return;
     testingIntegration = { ...testingIntegration, [target]: true };
     const label = integrationDisplayName(target);
     try {
@@ -318,12 +327,13 @@
   }
 
   function resetSection(section: EditableConfigSection) {
-    if (!config) return;
+    if (loading || !config) return;
     syncSectionDraft(section, config);
   }
 
   function submitPan123(event: SubmitEvent) {
     event.preventDefault();
+    if (loading) return;
     void saveSection('pan123', '123 云盘', {
       username: drafts.pan123.username,
       password: toSecretUpdate(drafts.pan123.password, false),
@@ -333,6 +343,7 @@
 
   function submitPan1(event: SubmitEvent) {
     event.preventDefault();
+    if (loading) return;
     void saveSection('pan1', '123 分享社区', {
       base_url: drafts.pan1.base_url,
       cookie: toSecretUpdate(drafts.pan1.cookie, true),
@@ -342,6 +353,7 @@
 
   function submitPan115(event: SubmitEvent) {
     event.preventDefault();
+    if (loading) return;
     const interval = parseIntegerField(
       'pan115',
       'request_interval_ms',
@@ -356,6 +368,7 @@
 
   function submitLibrary(event: SubmitEvent) {
     event.preventDefault();
+    if (loading) return;
     void saveSection('library', '媒体库路径', {
       remote_path: drafts.library.remote_path,
       local_path: drafts.library.local_path,
@@ -364,6 +377,7 @@
 
   function submitMediaServer(event: SubmitEvent) {
     event.preventDefault();
+    if (loading) return;
     const port = parseIntegerField('media_server', 'port', drafts.media_server.port, '端口');
     if (port === null) return;
     void saveSection('media_server', 'Media Server', {
@@ -376,6 +390,7 @@
 
   function submitTmdb(event: SubmitEvent) {
     event.preventDefault();
+    if (loading) return;
     void saveSection('tmdb', 'TMDB 元数据', {
       api_key: toSecretUpdate(drafts.tmdb.api_key, true),
     });
@@ -383,6 +398,7 @@
 
   function submitOpenai(event: SubmitEvent) {
     event.preventDefault();
+    if (loading) return;
     void saveSection('openai', 'OpenAI 标题解析', {
       api_key: toSecretUpdate(drafts.openai.api_key, true),
       base_url: drafts.openai.base_url,
@@ -392,6 +408,7 @@
 
   function submitTelegram(event: SubmitEvent) {
     event.preventDefault();
+    if (loading) return;
     const userId = parseIntegerField('telegram', 'user_id', drafts.telegram.user_id, 'User ID');
     if (userId === null) return;
     void saveSection('telegram', 'Telegram 机器人', {
@@ -403,6 +420,7 @@
 
   function submitEmby(event: SubmitEvent) {
     event.preventDefault();
+    if (loading) return;
     void saveSection('emby', 'Emby 增量通知', {
       enable: drafts.emby.enable,
       server_url: drafts.emby.server_url.trim() || null,
@@ -416,6 +434,7 @@
 
   function submitEmbyProxy(event: SubmitEvent) {
     event.preventDefault();
+    if (loading) return;
     const port = parseIntegerField('emby_proxy', 'port', drafts.emby_proxy.port, '端口');
     if (port === null) return;
     void saveSection('emby_proxy', 'Emby 播放代理', {
@@ -471,7 +490,7 @@
           <button
             type="button"
             class="btn btn-danger-ghost btn-sm"
-            disabled={loading}
+            disabled={loading || anySaving}
             onclick={() => void loadConfig()}
           >
             确认刷新
@@ -479,6 +498,7 @@
           <button
             type="button"
             class="btn btn-ghost btn-sm"
+            disabled={loading}
             onclick={() => (confirmingRefresh = false)}
           >
             取消
@@ -488,11 +508,12 @@
         <button
           type="button"
           class="btn btn-ghost"
-          disabled={loading}
+          disabled={loading || anySaving}
+          aria-busy={refreshing || undefined}
           onclick={handleRefreshClick}
         >
-          <RefreshCw size={15} />
-          <span>刷新配置</span>
+          <RefreshCw size={15} class={refreshing ? 'refresh-spin' : ''} />
+          <span>{refreshing ? '刷新中...' : '刷新配置'}</span>
         </button>
       {/if}
     </div>
@@ -561,6 +582,7 @@
               {pendingRestartSections}
               {dirtyMap}
               {saving}
+              {refreshing}
               {sectionError}
               {fieldErrors}
               {driveAuth}
@@ -582,6 +604,7 @@
               {pendingRestartSections}
               {dirtyMap}
               {saving}
+              {refreshing}
               {sectionError}
               {fieldErrors}
               {testingIntegration}
@@ -598,6 +621,7 @@
               {pendingRestartSections}
               {dirtyMap}
               {saving}
+              {refreshing}
               {sectionError}
               {fieldErrors}
               {testingIntegration}
@@ -613,6 +637,7 @@
               {pendingRestartSections}
               {dirtyMap}
               {saving}
+              {refreshing}
               {sectionError}
               {fieldErrors}
               {testingIntegration}
@@ -692,6 +717,19 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .settings-header-actions :global(.refresh-spin) {
+    animation: settings-spin 0.9s linear infinite;
+  }
+
+  @keyframes settings-spin {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   .refresh-confirm {

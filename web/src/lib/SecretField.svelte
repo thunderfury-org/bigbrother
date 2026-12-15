@@ -214,4 +214,9 @@
     color: #ffffff;
     background: rgba(255, 255, 255, 0.08);
   }
+
+  .secret-eye-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
 </style>

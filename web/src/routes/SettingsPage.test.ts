@@ -524,3 +524,234 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
     expect(resetIntervalInput.value).toBe('1500');
   });
 });
+
+describe('SettingsPage refresh concurrency locking', () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    window.history.replaceState(null, '', '/settings');
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    window.history.replaceState(null, '', '/settings');
+  });
+
+  test('disables editing across groups, inputs, secret fields, toggles, fieldsets, and action buttons while manual refresh is pending, blocks synthetic submit during refresh, and re-enables with fresh values when resolved', async () => {
+    let configFetchCount = 0;
+    let putCallCount = 0;
+    let resolveSecondConfig: ((value: Response) => void) | undefined;
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url === '/api/config' && method === 'GET') {
+        configFetchCount += 1;
+        if (configFetchCount === 1) {
+          return jsonResponse(makeConfigResponse());
+        }
+        return await new Promise<Response>((resolve) => {
+          resolveSecondConfig = resolve;
+        });
+      }
+      if (url === '/api/drive/pan123/auth' && method === 'GET') {
+        return jsonResponse({
+          credentials_configured: true,
+          status: 'authorized',
+          expires_at: '2027-01-01T00:00:00Z',
+          has_refresh_token: true,
+          last_check: null,
+        } satisfies Pan123AuthStatus);
+      }
+      if (method === 'PUT') {
+        putCallCount += 1;
+        return jsonResponse(makeConfigResponse());
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    }) as typeof fetch;
+
+    render(SettingsPage);
+    const pan115Form = await screen.findByRole('form', { name: '115 分享解析' });
+
+    const refreshBtn = screen.getByRole('button', { name: '刷新配置' }) as HTMLButtonElement;
+    await fireEvent.click(refreshBtn);
+
+    await waitFor(() => {
+      const busyRefreshBtn = screen.getByRole('button', { name: '刷新中...' }) as HTMLButtonElement;
+      expect(busyRefreshBtn.disabled).toBe(true);
+    });
+
+    const pan123Form = screen.getByRole('form', { name: '123 云盘凭据' });
+    const pan123Fieldset = pan123Form.querySelector('fieldset') as HTMLFieldSetElement;
+    expect(pan123Fieldset.disabled).toBe(true);
+    expect((within(pan123Form).getByLabelText('账号') as HTMLInputElement).disabled).toBe(true);
+    expect((within(pan123Form).getByLabelText('密码') as HTMLInputElement).disabled).toBe(true);
+    expect(
+      (within(pan123Form).getByRole('button', { name: '清除' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (within(pan123Form).getByLabelText('鉴权服务地址') as HTMLInputElement).disabled,
+    ).toBe(true);
+    expect(
+      (within(pan123Form).getByRole('button', { name: '保存更改' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    const driveAuthCard = screen.getByRole('article', { name: '123 云盘授权状态' });
+    expect(
+      (within(driveAuthCard).getByRole('button', { name: '测试连接' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (within(driveAuthCard).getByRole('button', { name: '重新授权' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (within(driveAuthCard).getByRole('button', { name: '清除令牌缓存' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    const pan1Form = screen.getByRole('form', { name: '123 分享社区' });
+    expect((within(pan1Form).getByLabelText('社区地址') as HTMLInputElement).disabled).toBe(true);
+    expect((within(pan1Form).getByLabelText('会话 Cookie') as HTMLInputElement).disabled).toBe(
+      true,
+    );
+    expect((within(pan1Form).getByLabelText('自动回复文案') as HTMLInputElement).disabled).toBe(
+      true,
+    );
+    expect(
+      (within(pan1Form).getByRole('button', { name: '测试连接' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    const pan115Fieldset = pan115Form.querySelector('fieldset') as HTMLFieldSetElement;
+    const intervalInput = within(pan115Form).getByLabelText(
+      '请求最小间隔（毫秒）',
+    ) as HTMLInputElement;
+    expect(pan115Fieldset.disabled).toBe(true);
+    expect(intervalInput.disabled).toBe(true);
+
+    await fireEvent.submit(pan115Form);
+    expect(putCallCount).toBe(0);
+
+    // Switching tabs while refresh is still pending keeps target group locked
+    await fireEvent.click(screen.getByRole('tab', { name: /Emby 与本地服务/ }));
+    const embyForm = await screen.findByRole('form', { name: 'Emby 增量通知' });
+    const embyEnableCheckbox = within(embyForm).getByLabelText('启用增量通知') as HTMLInputElement;
+    expect(embyEnableCheckbox.disabled).toBe(true);
+    expect((within(embyForm).getByLabelText('服务地址') as HTMLInputElement).disabled).toBe(true);
+    expect((within(embyForm).getByLabelText('Emby API Key') as HTMLInputElement).disabled).toBe(
+      true,
+    );
+    expect(
+      (within(embyForm).getByRole('button', { name: '测试连接' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    const freshConfig = makeConfigResponse();
+    freshConfig.sections.pan115.request_interval_ms = 2200;
+    freshConfig.sections.emby.enable = true;
+    resolveSecondConfig!(jsonResponse(freshConfig));
+
+    await waitFor(() => {
+      const idleRefreshBtn = screen.getByRole('button', { name: '刷新配置' }) as HTMLButtonElement;
+      expect(idleRefreshBtn.disabled).toBe(false);
+    });
+
+    expect(embyEnableCheckbox.disabled).toBe(false);
+    expect(embyEnableCheckbox.checked).toBe(true);
+
+    await fireEvent.click(screen.getByRole('tab', { name: /网盘与来源/ }));
+    const refreshedIntervalInput = within(
+      await screen.findByRole('form', { name: '115 分享解析' }),
+    ).getByLabelText('请求最小间隔（毫秒）') as HTMLInputElement;
+    expect(refreshedIntervalInput.disabled).toBe(false);
+    expect(refreshedIntervalInput.value).toBe('2200');
+  });
+
+  test('disables editing during dirty-confirmed refresh and disables refresh while a save is in flight', async () => {
+    let configFetchCount = 0;
+    let resolveSecondConfig: ((value: Response) => void) | undefined;
+    let resolvePutPan115: ((value: Response) => void) | undefined;
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url === '/api/config' && method === 'GET') {
+        configFetchCount += 1;
+        if (configFetchCount === 1) {
+          return jsonResponse(makeConfigResponse());
+        }
+        return await new Promise<Response>((resolve) => {
+          resolveSecondConfig = resolve;
+        });
+      }
+      if (url === '/api/drive/pan123/auth' && method === 'GET') {
+        return jsonResponse({
+          credentials_configured: true,
+          status: 'authorized',
+          expires_at: '2027-01-01T00:00:00Z',
+          has_refresh_token: true,
+          last_check: null,
+        } satisfies Pan123AuthStatus);
+      }
+      if (url === '/api/config/pan115' && method === 'PUT') {
+        return await new Promise<Response>((resolve) => {
+          resolvePutPan115 = resolve;
+        });
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    }) as typeof fetch;
+
+    render(SettingsPage);
+    const pan115Form = await screen.findByRole('form', { name: '115 分享解析' });
+    const intervalInput = within(pan115Form).getByLabelText(
+      '请求最小间隔（毫秒）',
+    ) as HTMLInputElement;
+
+    await fireEvent.input(intervalInput, { target: { value: '2500' } });
+    await fireEvent.click(screen.getByRole('button', { name: '刷新配置' }));
+    await fireEvent.click(await screen.findByRole('button', { name: '确认刷新' }));
+
+    await waitFor(() => {
+      expect(intervalInput.disabled).toBe(true);
+      expect(
+        (screen.getByRole('button', { name: '刷新中...' }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+    });
+
+    resolveSecondConfig!(jsonResponse(makeConfigResponse()));
+
+    await waitFor(() => {
+      expect(
+        (screen.getByRole('button', { name: '刷新配置' }) as HTMLButtonElement).disabled,
+      ).toBe(false);
+    });
+    expect(intervalInput.disabled).toBe(false);
+    expect(intervalInput.value).toBe('1500');
+
+    // Editing and saving disables refresh while PUT is in flight
+    await fireEvent.input(intervalInput, { target: { value: '3000' } });
+    const saveBtn = within(pan115Form).getByRole('button', { name: '保存更改' }) as HTMLButtonElement;
+    await fireEvent.click(saveBtn);
+
+    const refreshBtn = screen.getByRole('button', { name: '刷新配置' }) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(within(pan115Form).getByRole('button', { name: '保存中...' })).toBeTruthy();
+      expect(refreshBtn.disabled).toBe(true);
+    });
+
+    await fireEvent.click(refreshBtn);
+    expect(configFetchCount).toBe(2);
+
+    const savedConfig = makeConfigResponse();
+    savedConfig.sections.pan115.request_interval_ms = 3000;
+    resolvePutPan115!(jsonResponse(savedConfig));
+
+    await waitFor(() => {
+      expect(refreshBtn.disabled).toBe(false);
+      expect(saveBtn.disabled).toBe(true);
+    });
+    expect(intervalInput.value).toBe('3000');
+  });
+});

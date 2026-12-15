@@ -20,6 +20,7 @@
     pendingRestartSections: readonly string[];
     dirtyMap: DirtySectionsMap;
     saving: Partial<Record<EditableConfigSection, boolean>>;
+    refreshing?: boolean;
     sectionError: Partial<Record<EditableConfigSection, string>>;
     fieldErrors: Partial<Record<EditableConfigSection, Record<string, string>>>;
     testingIntegration: Partial<Record<IntegrationTestTarget, boolean>>;
@@ -36,6 +37,7 @@
     pendingRestartSections,
     dirtyMap,
     saving,
+    refreshing = false,
     sectionError,
     fieldErrors,
     testingIntegration,
@@ -56,6 +58,7 @@
   dirty={dirtyMap.library}
   formLabel="媒体库路径"
   saving={Boolean(saving.library)}
+  disabled={refreshing}
   sectionError={sectionError.library ?? ''}
   onSubmit={onSubmitLibrary}
   onReset={() => onResetSection('library')}
@@ -68,6 +71,7 @@
       class="s-input mono"
       class:is-invalid={Boolean(fieldErrors.library?.remote_path)}
       bind:value={drafts.library.remote_path}
+      disabled={refreshing}
       placeholder="/Media"
     />
     {#if fieldErrors.library?.remote_path}
@@ -83,6 +87,7 @@
       class="s-input mono"
       class:is-invalid={Boolean(fieldErrors.library?.local_path)}
       bind:value={drafts.library.local_path}
+      disabled={refreshing}
       placeholder="/data/strm"
     />
     {#if fieldErrors.library?.local_path}
@@ -99,6 +104,7 @@
   dirty={dirtyMap.tmdb}
   formLabel="TMDB 元数据"
   saving={Boolean(saving.tmdb)}
+  disabled={refreshing}
   sectionError={sectionError.tmdb ?? ''}
   testAction={{
     testing: Boolean(testingIntegration.tmdb),
@@ -112,6 +118,7 @@
     label="TMDB API Key"
     field={drafts.tmdb.api_key}
     error={fieldErrors.tmdb?.api_key}
+    disabled={refreshing}
     onchange={(next: SecretFieldState) => (drafts.tmdb.api_key = next)}
   />
 
@@ -129,6 +136,7 @@
   dirty={dirtyMap.openai}
   formLabel="OpenAI 标题解析"
   saving={Boolean(saving.openai)}
+  disabled={refreshing}
   sectionError={sectionError.openai ?? ''}
   testAction={{
     testing: Boolean(testingIntegration.openai),
@@ -142,6 +150,7 @@
     label="API Key"
     field={drafts.openai.api_key}
     error={fieldErrors.openai?.api_key}
+    disabled={refreshing}
     onchange={(next: SecretFieldState) => (drafts.openai.api_key = next)}
   />
 
@@ -154,6 +163,7 @@
         class="s-input mono"
         class:is-invalid={Boolean(fieldErrors.openai?.base_url)}
         bind:value={drafts.openai.base_url}
+        disabled={refreshing}
         placeholder="https://api.openai.com/v1"
       />
       {#if fieldErrors.openai?.base_url}
@@ -171,6 +181,7 @@
         class="s-input mono"
         class:is-invalid={Boolean(fieldErrors.openai?.model)}
         bind:value={drafts.openai.model}
+        disabled={refreshing}
         placeholder="gpt-4o-mini"
       />
       {#if fieldErrors.openai?.model}

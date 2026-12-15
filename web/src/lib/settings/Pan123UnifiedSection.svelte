@@ -22,6 +22,7 @@
     badge: SectionReloadBadge;
     dirty: boolean;
     saving: boolean;
+    disabled?: boolean;
     sectionError: string;
     fieldErrors: Record<string, string>;
     driveAuth: Pan123AuthStatus | null;
@@ -38,6 +39,7 @@
     badge,
     dirty,
     saving,
+    disabled = false,
     sectionError,
     fieldErrors,
     driveAuth,
@@ -52,14 +54,14 @@
   let confirmingClear = $state(false);
 
   $effect(() => {
-    if (busyAction !== null) {
+    if (busyAction !== null || disabled) {
       confirmingClear = false;
     }
   });
 
   const authMeta = $derived(driveAuth ? driveAuthStatusMeta(driveAuth.status) : null);
-  const authActionDisabled = $derived(busyAction !== null || driveAuthLoading || dirty);
-  const clearActionDisabled = $derived(busyAction !== null || driveAuthLoading);
+  const authActionDisabled = $derived(disabled || busyAction !== null || driveAuthLoading || dirty);
+  const clearActionDisabled = $derived(disabled || busyAction !== null || driveAuthLoading);
   const highlightTest = $derived(
     Boolean(
       driveAuth?.credentials_configured &&
@@ -235,85 +237,91 @@
     <form
       class="compartment compartment-form"
       aria-label="123 云盘凭据"
+      aria-busy={disabled || undefined}
       novalidate
       onsubmit={onSubmit}
     >
-      <div class="compartment-body">
-        <div class="compartment-head">
-          <div>
-            <h4 class="compartment-title">账号凭据</h4>
+      <fieldset class="s-fieldset" {disabled}>
+        <div class="compartment-body">
+          <div class="compartment-head">
+            <div>
+              <h4 class="compartment-title">账号凭据</h4>
+            </div>
+            <span class="compartment-note">仅保存至配置，不自动登录</span>
           </div>
-          <span class="compartment-note">仅保存至配置，不自动登录</span>
-        </div>
 
-        {#if sectionError}
-          <div class="banner banner-error compartment-banner">{sectionError}</div>
-        {/if}
-
-        <div class="s-field">
-          <label class="s-label" for="pan123-username">账号</label>
-          <input
-            id="pan123-username"
-            type="text"
-            class="s-input"
-            class:is-invalid={Boolean(fieldErrors.username)}
-            bind:value={draft.username}
-            placeholder="手机号或邮箱账号"
-          />
-          {#if fieldErrors.username}
-            <p class="s-error">{fieldErrors.username}</p>
+          {#if sectionError}
+            <div class="banner banner-error compartment-banner">{sectionError}</div>
           {/if}
-        </div>
 
-        <SecretField
-          id="pan123-password"
-          label="密码"
-          kind="password"
-          field={draft.password}
-          error={fieldErrors.password}
-          hint="密码严格只写不回显；仅修改账号或鉴权地址时留空即可保持原密码。"
-          onchange={(next: SecretFieldState) => (draft.password = next)}
-        />
+          <div class="s-field">
+            <label class="s-label" for="pan123-username">账号</label>
+            <input
+              id="pan123-username"
+              type="text"
+              class="s-input"
+              class:is-invalid={Boolean(fieldErrors.username)}
+              bind:value={draft.username}
+              {disabled}
+              placeholder="手机号或邮箱账号"
+            />
+            {#if fieldErrors.username}
+              <p class="s-error">{fieldErrors.username}</p>
+            {/if}
+          </div>
 
-        <div class="s-field">
-          <label class="s-label" for="pan123-auth-url">鉴权服务地址</label>
-          <input
-            id="pan123-auth-url"
-            type="url"
-            class="s-input mono"
-            class:is-invalid={Boolean(fieldErrors.auth_server_base_url)}
-            bind:value={draft.auth_server_base_url}
-            placeholder="https://api.oplist.org"
+          <SecretField
+            id="pan123-password"
+            label="密码"
+            kind="password"
+            field={draft.password}
+            error={fieldErrors.password}
+            {disabled}
+            hint="密码严格只写不回显；仅修改账号或鉴权地址时留空即可保持原密码。"
+            onchange={(next: SecretFieldState) => (draft.password = next)}
           />
-          {#if fieldErrors.auth_server_base_url}
-            <p class="s-error">{fieldErrors.auth_server_base_url}</p>
-          {/if}
-        </div>
-      </div>
 
-      <div class="s-surface-footer">
-        <div class="s-footer-right">
-          {#if dirty}
+          <div class="s-field">
+            <label class="s-label" for="pan123-auth-url">鉴权服务地址</label>
+            <input
+              id="pan123-auth-url"
+              type="url"
+              class="s-input mono"
+              class:is-invalid={Boolean(fieldErrors.auth_server_base_url)}
+              bind:value={draft.auth_server_base_url}
+              {disabled}
+              placeholder="https://api.oplist.org"
+            />
+            {#if fieldErrors.auth_server_base_url}
+              <p class="s-error">{fieldErrors.auth_server_base_url}</p>
+            {/if}
+          </div>
+        </div>
+
+        <div class="s-surface-footer">
+          <div class="s-footer-right">
+            {#if dirty}
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm"
+                disabled={disabled || saving}
+                onclick={onReset}
+              >
+                <RotateCcw size={14} />
+                <span>放弃修改</span>
+              </button>
+            {/if}
             <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              disabled={saving}
-              onclick={onReset}
+              type="submit"
+              class={dirty ? 'btn btn-primary btn-sm' : 'btn s-btn-muted btn-sm'}
+              disabled={disabled || !dirty || saving}
             >
-              <RotateCcw size={14} />
-              <span>放弃修改</span>
+              <Save size={14} />
+              <span>{saving ? '保存中...' : '保存更改'}</span>
             </button>
-          {/if}
-          <button
-            type="submit"
-            class={dirty ? 'btn btn-primary btn-sm' : 'btn s-btn-muted btn-sm'}
-            disabled={!dirty || saving}
-          >
-            <Save size={14} />
-            <span>{saving ? '保存中...' : '保存更改'}</span>
-          </button>
+          </div>
         </div>
-      </div>
+      </fieldset>
     </form>
   </div>
 </section>

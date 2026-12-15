@@ -22,6 +22,7 @@
     pendingRestartSections: readonly string[];
     dirtyMap: DirtySectionsMap;
     saving: Partial<Record<EditableConfigSection, boolean>>;
+    refreshing?: boolean;
     sectionError: Partial<Record<EditableConfigSection, string>>;
     fieldErrors: Partial<Record<EditableConfigSection, Record<string, string>>>;
     testingIntegration: Partial<Record<IntegrationTestTarget, boolean>>;
@@ -39,6 +40,7 @@
     pendingRestartSections,
     dirtyMap,
     saving,
+    refreshing = false,
     sectionError,
     fieldErrors,
     testingIntegration,
@@ -60,6 +62,7 @@
   restartPending={pendingRestartSections.includes('media_server')}
   formLabel="Media Server"
   saving={Boolean(saving.media_server)}
+  disabled={refreshing}
   sectionError={sectionError.media_server ?? ''}
   onSubmit={onSubmitMediaServer}
   onReset={() => onResetSection('media_server')}
@@ -73,6 +76,7 @@
         class="s-input mono"
         class:is-invalid={Boolean(fieldErrors.media_server?.host)}
         bind:value={drafts.media_server.host}
+        disabled={refreshing}
       />
       {#if fieldErrors.media_server?.host}
         <p class="s-error">{fieldErrors.media_server.host}</p>
@@ -89,6 +93,7 @@
         class="s-input mono tabular-nums"
         class:is-invalid={Boolean(fieldErrors.media_server?.port)}
         bind:value={drafts.media_server.port}
+        disabled={refreshing}
       />
       {#if fieldErrors.media_server?.port}
         <p class="s-error">{fieldErrors.media_server.port}</p>
@@ -104,6 +109,7 @@
       class="s-input mono"
       class:is-invalid={Boolean(fieldErrors.media_server?.advertise_base_url)}
       bind:value={drafts.media_server.advertise_base_url}
+      disabled={refreshing}
       placeholder={`留空默认使用 http://${drafts.media_server.host || '0.0.0.0'}:${drafts.media_server.port || '3100'}`}
     />
     {#if fieldErrors.media_server?.advertise_base_url}
@@ -123,6 +129,7 @@
       class="s-input mono"
       class:is-invalid={Boolean(fieldErrors.media_server?.strm_path_prefix)}
       bind:value={drafts.media_server.strm_path_prefix}
+      disabled={refreshing}
       placeholder="/d"
     />
     {#if fieldErrors.media_server?.strm_path_prefix}
@@ -139,6 +146,7 @@
   dirty={dirtyMap.emby}
   formLabel="Emby 增量通知"
   saving={Boolean(saving.emby)}
+  disabled={refreshing}
   sectionError={sectionError.emby ?? ''}
   toggle={{
     id: 'emby-enable',
@@ -161,6 +169,7 @@
       class="s-input mono"
       class:is-invalid={Boolean(fieldErrors.emby?.server_url)}
       bind:value={drafts.emby.server_url}
+      disabled={refreshing}
       placeholder="http://127.0.0.1:8096"
     />
     {#if fieldErrors.emby?.server_url}
@@ -173,6 +182,7 @@
     label="Emby API Key"
     field={drafts.emby.api_key}
     error={fieldErrors.emby?.api_key}
+    disabled={refreshing}
     hint={drafts.emby.enable ? '启用通知时必填。' : '未启用时可先预填保存并测试连通性。'}
     onchange={(next: SecretFieldState) => (drafts.emby.api_key = next)}
   />
@@ -188,6 +198,7 @@
           fieldErrors.emby?.local_prefix ?? fieldErrors.emby?.['path_mapping.local_prefix'],
         )}
         bind:value={drafts.emby.local_prefix}
+        disabled={refreshing}
         placeholder="/data/media"
       />
       {#if fieldErrors.emby?.local_prefix ?? fieldErrors.emby?.['path_mapping.local_prefix']}
@@ -207,6 +218,7 @@
           fieldErrors.emby?.emby_prefix ?? fieldErrors.emby?.['path_mapping.emby_prefix'],
         )}
         bind:value={drafts.emby.emby_prefix}
+        disabled={refreshing}
         placeholder="/media"
       />
       {#if fieldErrors.emby?.emby_prefix ?? fieldErrors.emby?.['path_mapping.emby_prefix']}
@@ -232,6 +244,7 @@
   restartPending={pendingRestartSections.includes('emby_proxy')}
   formLabel="Emby 播放代理"
   saving={Boolean(saving.emby_proxy)}
+  disabled={refreshing}
   sectionError={sectionError.emby_proxy ?? ''}
   toggle={{
     id: 'emby-proxy-enable',
@@ -251,6 +264,7 @@
         class="s-input mono"
         class:is-invalid={Boolean(fieldErrors.emby_proxy?.host)}
         bind:value={drafts.emby_proxy.host}
+        disabled={refreshing}
       />
       {#if fieldErrors.emby_proxy?.host}
         <p class="s-error">{fieldErrors.emby_proxy.host}</p>
@@ -267,6 +281,7 @@
         class="s-input mono tabular-nums"
         class:is-invalid={Boolean(fieldErrors.emby_proxy?.port)}
         bind:value={drafts.emby_proxy.port}
+        disabled={refreshing}
       />
       {#if fieldErrors.emby_proxy?.port}
         <p class="s-error">{fieldErrors.emby_proxy.port}</p>
@@ -282,6 +297,7 @@
       class="s-input mono"
       class:is-invalid={Boolean(fieldErrors.emby_proxy?.upstream_base_url)}
       bind:value={drafts.emby_proxy.upstream_base_url}
+      disabled={refreshing}
       placeholder="http://127.0.0.1:8096"
     />
     {#if fieldErrors.emby_proxy?.upstream_base_url}
@@ -294,6 +310,7 @@
     label="Emby API Key"
     field={drafts.emby_proxy.api_key}
     error={fieldErrors.emby_proxy?.api_key}
+    disabled={refreshing}
     hint="可选，用于向 Emby 上游鉴权。"
     onchange={(next: SecretFieldState) => (drafts.emby_proxy.api_key = next)}
   />

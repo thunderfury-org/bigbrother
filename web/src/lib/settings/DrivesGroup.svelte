@@ -22,6 +22,7 @@
     pendingRestartSections: readonly string[];
     dirtyMap: DirtySectionsMap;
     saving: Partial<Record<EditableConfigSection, boolean>>;
+    refreshing?: boolean;
     sectionError: Partial<Record<EditableConfigSection, string>>;
     fieldErrors: Partial<Record<EditableConfigSection, Record<string, string>>>;
     driveAuth: Pan123AuthStatus | null;
@@ -43,6 +44,7 @@
     pendingRestartSections,
     dirtyMap,
     saving,
+    refreshing = false,
     sectionError,
     fieldErrors,
     driveAuth,
@@ -65,6 +67,7 @@
   badge={sectionReloadBadge('pan123', pendingRestartSections)}
   dirty={dirtyMap.pan123}
   saving={Boolean(saving.pan123)}
+  disabled={refreshing}
   sectionError={sectionError.pan123 ?? ''}
   fieldErrors={fieldErrors.pan123 ?? {}}
   {driveAuth}
@@ -84,6 +87,7 @@
   dirty={dirtyMap.pan1}
   formLabel="123 分享社区"
   saving={Boolean(saving.pan1)}
+  disabled={refreshing}
   sectionError={sectionError.pan1 ?? ''}
   testAction={{
     testing: Boolean(testingIntegration.pan1),
@@ -100,6 +104,7 @@
       class="s-input mono"
       class:is-invalid={Boolean(fieldErrors.pan1?.base_url)}
       bind:value={drafts.pan1.base_url}
+      disabled={refreshing}
       placeholder="https://123panfx.com"
     />
     {#if fieldErrors.pan1?.base_url}
@@ -112,6 +117,7 @@
     label="会话 Cookie"
     field={drafts.pan1.cookie}
     error={fieldErrors.pan1?.cookie}
+    disabled={refreshing}
     hint="用于访问需要登录或回复可见的帖子；留空保持不变。"
     onchange={(next: SecretFieldState) => (drafts.pan1.cookie = next)}
   />
@@ -124,6 +130,7 @@
       class="s-input"
       class:is-invalid={Boolean(fieldErrors.pan1?.reply_message)}
       bind:value={drafts.pan1.reply_message}
+      disabled={refreshing}
       placeholder="感谢分享，太棒了！"
     />
     {#if fieldErrors.pan1?.reply_message}
@@ -145,6 +152,7 @@
   dirty={dirtyMap.pan115}
   formLabel="115 分享解析"
   saving={Boolean(saving.pan115)}
+  disabled={refreshing}
   sectionError={sectionError.pan115 ?? ''}
   onSubmit={onSubmitPan115}
   onReset={() => onResetSection('pan115')}
@@ -159,6 +167,7 @@
       class="s-input mono tabular-nums"
       class:is-invalid={Boolean(fieldErrors.pan115?.request_interval_ms)}
       bind:value={drafts.pan115.request_interval_ms}
+      disabled={refreshing}
     />
     {#if fieldErrors.pan115?.request_interval_ms}
       <p class="s-error">{fieldErrors.pan115.request_interval_ms}</p>

@@ -179,6 +179,20 @@
   box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.2);
 }
 
+.s-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.s-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  min-inline-size: 0;
+  width: 100%;
+}
+
 .s-row-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
