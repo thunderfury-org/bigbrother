@@ -1,67 +1,87 @@
 <script lang="ts">
+  import ArrowDown from '@lucide/svelte/icons/arrow-down';
+  import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Save from '@lucide/svelte/icons/save';
   import Trash2 from '@lucide/svelte/icons/trash-2';
-  import type { Pan123AuthStatus } from '../api';
-  import SecretField from '../SecretField.svelte';
-  import Skeleton from '../Skeleton.svelte';
   import {
     driveAuthActionLabel,
     driveAuthStatusMeta,
+    driveProviderLabel,
     formatDriveTimestamp,
-    type SectionReloadBadge,
-    type SecretFieldState,
-    type SettingsDrafts,
+    type DriveAuthSlot,
+    type DriveDraft,
   } from '../settingsState';
+  import Skeleton from '../Skeleton.svelte';
+  import DriveProviderFields from './DriveProviderFields.svelte';
   import './settings.css';
 
   interface Props {
-    draft: SettingsDrafts['drives'];
-    badge: SectionReloadBadge;
+    draft: DriveDraft;
+    index: number;
+    total: number;
     dirty: boolean;
+    anyDriveDirty: boolean;
     saving: boolean;
+    deleting: boolean;
+    reordering: boolean;
     disabled?: boolean;
     sectionError: string;
     fieldErrors: Record<string, string>;
-    driveAuth: Pan123AuthStatus | null;
-    driveAuthLoading: boolean;
-    driveAuthError: string;
-    busyAction: 'test' | 'reauthorize' | 'clear' | null;
+    authSlot?: DriveAuthSlot;
     onAuthAction: (action: 'test' | 'reauthorize' | 'clear') => void;
+    onMove: (direction: 'up' | 'down') => void;
+    onDelete: () => void;
     onSubmit: (e: SubmitEvent) => void;
     onReset: () => void;
   }
 
   let {
     draft = $bindable(),
-    badge,
+    index,
+    total,
     dirty,
+    anyDriveDirty,
     saving,
+    deleting,
+    reordering,
     disabled = false,
     sectionError,
     fieldErrors,
-    driveAuth,
-    driveAuthLoading,
-    driveAuthError,
-    busyAction,
+    authSlot,
     onAuthAction,
+    onMove,
+    onDelete,
     onSubmit,
     onReset,
   }: Props = $props();
 
   let confirmingClear = $state(false);
+  let confirmingDelete = $state(false);
+
+  const busyAction = $derived(authSlot?.busyAction ?? null);
+  const authLoading = $derived(authSlot?.loading ?? false);
+  const driveAuth = $derived(authSlot?.status ?? null);
+  const driveAuthError = $derived(authSlot?.error ?? '');
+  const authUnsupported = $derived(authSlot?.unsupported ?? false);
 
   $effect(() => {
     if (busyAction !== null || disabled) {
       confirmingClear = false;
     }
+    if (deleting || disabled || saving) {
+      confirmingDelete = false;
+    }
   });
 
+  const driveLabel = $derived(draft.name.trim() || draft.drive_id);
   const authMeta = $derived(driveAuth ? driveAuthStatusMeta(driveAuth.status) : null);
-  const authActionDisabled = $derived(disabled || busyAction !== null || driveAuthLoading || dirty);
-  const clearActionDisabled = $derived(disabled || busyAction !== null || driveAuthLoading);
+  const controlsDisabled = $derived(disabled || saving || deleting || reordering);
+  const reorderLocked = $derived(controlsDisabled || anyDriveDirty);
+  const authActionDisabled = $derived(controlsDisabled || busyAction !== null || authLoading || dirty);
+  const clearActionDisabled = $derived(controlsDisabled || busyAction !== null || authLoading);
   const highlightTest = $derived(
     Boolean(
       driveAuth?.credentials_configured &&
@@ -71,59 +91,135 @@
   );
 </script>
 
-<section id="section-drives" class="s-band">
-  <div class="s-meta">
-    <div class="s-meta-title-row">
-      <h3 class="s-meta-title">123 云盘</h3>
+<div
+  class="s-surface drive-card"
+  class:is-highlighted={dirty}
+  data-testid={`drive-card-${draft.drive_id}`}
+>
+  <header class="drive-card-header">
+    <div class="drive-card-identity">
+      <div class="drive-card-title-row">
+        <span class="drive-rank mono tabular-nums">#{index + 1}</span>
+        <h4 class="drive-card-name">{driveLabel}</h4>
+        <span class="s-pill">{driveProviderLabel(draft.provider)}</span>
+        <code class="s-pill mono">{draft.drive_id}</code>
+        <span class="s-pill" class:is-live={draft.enabled} class:is-readonly={!draft.enabled}>
+          {draft.enabled ? '已启用' : '已停用'}
+        </span>
+        {#if authMeta}
+          <span
+            class="s-pill"
+            class:is-live={authMeta.tone === 'ok'}
+            class:is-warn={authMeta.tone === 'warn'}
+            class:is-danger={authMeta.tone === 'danger'}
+            class:is-readonly={authMeta.tone === 'muted'}
+          >
+            <span class="s-pill-dot" aria-hidden="true"></span>
+            <span>{authMeta.label}</span>
+          </span>
+        {/if}
+        {#if dirty}
+          <span class="s-pill is-dirty">未保存</span>
+        {/if}
+      </div>
     </div>
-    <div class="s-meta-badges">
-      <span
-        class="s-pill"
-        class:is-live={badge.kind === 'live'}
-        class:is-warn={badge.kind === 'restart'}
+
+    <div class="drive-card-actions">
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm"
+        disabled={reorderLocked || index === 0}
+        title={anyDriveDirty ? '请先保存或放弃未保存更改后再调整顺序' : '上移优先级'}
+        aria-label="上移优先级"
+        onclick={() => onMove('up')}
       >
-        {badge.label}
-      </span>
-      {#if dirty}
-        <span class="s-pill is-dirty">未保存</span>
+        <ArrowUp size={13} />
+        <span>上移</span>
+      </button>
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm"
+        disabled={reorderLocked || index >= total - 1}
+        title={anyDriveDirty ? '请先保存或放弃未保存更改后再调整顺序' : '下移优先级'}
+        aria-label="下移优先级"
+        onclick={() => onMove('down')}
+      >
+        <ArrowDown size={13} />
+        <span>下移</span>
+      </button>
+
+      {#if confirmingDelete}
+        <button
+          type="button"
+          class="btn btn-danger btn-sm"
+          disabled={controlsDisabled}
+          onclick={() => {
+            confirmingDelete = false;
+            onDelete();
+          }}
+        >
+          <Trash2 size={13} />
+          <span>{deleting ? '删除中...' : '确认删除'}</span>
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          disabled={controlsDisabled}
+          onclick={() => (confirmingDelete = false)}
+        >
+          取消
+        </button>
+      {:else}
+        <button
+          type="button"
+          class="btn btn-danger-ghost btn-sm"
+          disabled={controlsDisabled}
+          aria-label="删除网盘"
+          onclick={() => (confirmingDelete = true)}
+        >
+          <Trash2 size={13} />
+          <span>删除</span>
+        </button>
       {/if}
     </div>
-    <p class="s-meta-desc">
-      配置默认 123 云盘（<code class="mono">{draft.drive_id}</code>）的远端根目录、账号凭据与会话授权。变更账号或鉴权地址会自动清除该云盘的旧授权与目录缓存。
-    </p>
-  </div>
+  </header>
 
-  <div class="s-surface" class:is-highlighted={dirty}>
-    <article class="compartment" aria-label="123 云盘授权状态">
-      <div class="compartment-head-stack">
-        <div class="compartment-title-row">
-          <h4 class="compartment-title">访问授权</h4>
-          {#if authMeta}
-            <span
-              class="s-pill"
-              class:is-live={authMeta.tone === 'ok'}
-              class:is-warn={authMeta.tone === 'warn'}
-              class:is-danger={authMeta.tone === 'danger'}
-              class:is-readonly={authMeta.tone === 'muted'}
-            >
-              <span class="s-pill-dot" aria-hidden="true"></span>
-              <span>{authMeta.label}</span>
-            </span>
-          {/if}
-        </div>
-        <p class="compartment-sub">管理当前会话令牌、续期状态与目录访问验证（令牌永不回显）。</p>
+  <article class="compartment" aria-label={`${driveLabel} 授权状态`}>
+    <div class="compartment-head-stack">
+      <div class="compartment-title-row">
+        <h5 class="compartment-title">访问授权</h5>
+        {#if authMeta}
+          <span
+            class="s-pill"
+            class:is-live={authMeta.tone === 'ok'}
+            class:is-warn={authMeta.tone === 'warn'}
+            class:is-danger={authMeta.tone === 'danger'}
+            class:is-readonly={authMeta.tone === 'muted'}
+          >
+            <span class="s-pill-dot" aria-hidden="true"></span>
+            <span>{authMeta.label}</span>
+          </span>
+        {/if}
       </div>
+      <p class="compartment-sub">管理该网盘的会话令牌、续期状态与连通性验证（令牌永不回显）。</p>
+    </div>
 
+    {#if authLoading && !driveAuth && !authUnsupported}
+      <div class="s-skeleton-stack">
+        <Skeleton width="100%" height="3rem" />
+        <Skeleton width="100%" height="2.25rem" />
+      </div>
+    {:else if authUnsupported}
+      <!-- Interim ADR-0006 (#221/#222): pan115/quark DriveAuthSession probes land in follow-up adapters; keep notice honest until then. -->
+      <div class="auth-guidance">
+        当前网盘类型尚未接入在线授权探测；凭据已保存至配置，待对应网盘服务适配接入后可在此验证授权状态。
+      </div>
+    {:else}
       {#if driveAuthError && !driveAuth?.last_check?.error}
         <div class="banner banner-error compartment-banner" role="alert">{driveAuthError}</div>
       {/if}
 
-      {#if driveAuthLoading && !driveAuth}
-        <div class="s-skeleton-stack">
-          <Skeleton width="100%" height="3.25rem" />
-          <Skeleton width="100%" height="2.5rem" />
-        </div>
-      {:else if driveAuth}
+      {#if driveAuth}
         <dl class="telemetry-grid">
           <div class="telemetry-cell">
             <dt>令牌过期时间</dt>
@@ -166,7 +262,7 @@
           </div>
         {:else if !driveAuth.credentials_configured}
           <div class="auth-guidance">
-            请先在下方填写并保存 123 云盘账号与密码，再执行连接测试或授权。
+            请先在下方填写并保存网盘凭据，再执行连接测试或授权。
           </div>
         {/if}
       {/if}
@@ -232,128 +328,113 @@
       {#if dirty}
         <p class="s-dirty-lock-hint">凭据有未保存更改，请先保存后再测试或重新授权</p>
       {/if}
-    </article>
+    {/if}
+  </article>
 
-    <form
-      class="compartment compartment-form"
-      aria-label="123 云盘凭据"
-      aria-busy={disabled || undefined}
-      novalidate
-      onsubmit={onSubmit}
-    >
-      <fieldset class="s-fieldset" {disabled}>
-        <div class="compartment-body">
-          <div class="compartment-head">
-            <div>
-              <h4 class="compartment-title">账号凭据</h4>
-            </div>
-            <span class="compartment-note">仅保存至配置，不自动登录</span>
-          </div>
-
-          {#if sectionError}
-            <div class="banner banner-error compartment-banner">{sectionError}</div>
-          {/if}
-
-          <div class="s-row-2">
-            <div class="s-field">
-              <label class="s-label" for="pan123-remote-path">远端目录路径</label>
-              <input
-                id="pan123-remote-path"
-                type="text"
-                class="s-input mono"
-                class:is-invalid={Boolean(fieldErrors.remote_path)}
-                bind:value={draft.remote_path}
-                {disabled}
-                placeholder="/Media"
-              />
-              {#if fieldErrors.remote_path}
-                <p class="s-error">{fieldErrors.remote_path}</p>
-              {/if}
-            </div>
-
-            <div class="s-field" style="justify-content: flex-end;">
-              <label class="s-checkbox">
-                <input type="checkbox" bind:checked={draft.enabled} {disabled} />
-                <span>启用该云盘</span>
-              </label>
-            </div>
-          </div>
-
-          <div class="s-field">
-            <label class="s-label" for="pan123-username">账号</label>
-            <input
-              id="pan123-username"
-              type="text"
-              class="s-input"
-              class:is-invalid={Boolean(fieldErrors.username)}
-              bind:value={draft.username}
-              {disabled}
-              placeholder="手机号或邮箱账号"
-            />
-            {#if fieldErrors.username}
-              <p class="s-error">{fieldErrors.username}</p>
-            {/if}
-          </div>
-
-          <SecretField
-            id="pan123-password"
-            label="密码"
-            kind="password"
-            field={draft.password}
-            error={fieldErrors.password}
-            {disabled}
-            hint="密码严格只写不回显；仅修改账号或鉴权地址时留空即可保持原密码。"
-            onchange={(next: SecretFieldState) => (draft.password = next)}
-          />
-
-          <div class="s-field">
-            <label class="s-label" for="pan123-auth-url">鉴权服务地址</label>
-            <input
-              id="pan123-auth-url"
-              type="url"
-              class="s-input mono"
-              class:is-invalid={Boolean(fieldErrors.auth_server_base_url)}
-              bind:value={draft.auth_server_base_url}
-              {disabled}
-              placeholder="https://api.oplist.org"
-            />
-            {#if fieldErrors.auth_server_base_url}
-              <p class="s-error">{fieldErrors.auth_server_base_url}</p>
-            {/if}
-          </div>
+  <form
+    class="compartment compartment-form"
+    aria-label={`${driveLabel} 凭据`}
+    aria-busy={disabled || saving || undefined}
+    novalidate
+    onsubmit={onSubmit}
+  >
+    <fieldset class="s-fieldset" disabled={disabled || deleting || reordering}>
+      <div class="compartment-body">
+        <div class="compartment-head">
+          <h5 class="compartment-title">目录与凭据</h5>
+          <span class="compartment-note">变更鉴权信息将自动刷新该网盘缓存</span>
         </div>
 
-        <div class="s-surface-footer">
-          <div class="s-footer-right">
-            {#if dirty}
-              <button
-                type="button"
-                class="btn btn-ghost btn-sm"
-                disabled={disabled || saving}
-                onclick={onReset}
-              >
-                <RotateCcw size={14} />
-                <span>放弃修改</span>
-              </button>
-            {/if}
+        {#if sectionError}
+          <div class="banner banner-error compartment-banner">{sectionError}</div>
+        {/if}
+
+        <DriveProviderFields
+          bind:draft
+          {fieldErrors}
+          disabled={disabled || deleting || reordering}
+          idPrefix={`drive-${draft.drive_id}`}
+          isCreate={false}
+        />
+      </div>
+
+      <div class="s-surface-footer">
+        <div class="s-footer-right">
+          {#if dirty}
             <button
-              type="submit"
-              class={dirty ? 'btn btn-primary btn-sm' : 'btn s-btn-muted btn-sm'}
-              disabled={disabled || !dirty || saving}
+              type="button"
+              class="btn btn-ghost btn-sm"
+              disabled={disabled || saving}
+              onclick={onReset}
             >
-              <Save size={14} />
-              <span>{saving ? '保存中...' : '保存更改'}</span>
+              <RotateCcw size={14} />
+              <span>放弃修改</span>
             </button>
-          </div>
+          {/if}
+          <button
+            type="submit"
+            class={dirty ? 'btn btn-primary btn-sm' : 'btn s-btn-muted btn-sm'}
+            disabled={disabled || !dirty || saving}
+          >
+            <Save size={14} />
+            <span>{saving ? '保存中...' : '保存更改'}</span>
+          </button>
         </div>
-      </fieldset>
-    </form>
-  </div>
-</section>
+      </div>
+    </fieldset>
+  </form>
+</div>
 
 <style>
+  .drive-card-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+    padding: 16px 20px;
+    background: rgba(10, 14, 20, 0.45);
+    border-bottom: 1px solid var(--color-bb-line);
+  }
+
+  .drive-card-identity {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .drive-card-title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+
+  .drive-rank {
+    font-size: 12px;
+    font-weight: 700;
+    color: #34d399;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.25);
+  }
+
+  .drive-card-name {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 650;
+    color: #ffffff;
+  }
+
+  .drive-card-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
   .compartment {
-    padding: 20px;
+    padding: 18px 20px;
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -366,7 +447,7 @@
   }
 
   .compartment-body {
-    padding: 20px;
+    padding: 18px 20px;
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -527,9 +608,10 @@
   }
 
   @media (max-width: 640px) {
+    .drive-card-header,
     .compartment,
     .compartment-body {
-      padding: 16px;
+      padding: 14px 16px;
     }
 
     .telemetry-grid {

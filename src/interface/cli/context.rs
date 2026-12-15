@@ -204,6 +204,7 @@ struct LibrarySnapshot {
 
 impl LibrarySnapshot {
     fn to_registered_drive(&self, entry: &DriveRuntimeEntry) -> RegisteredDrive {
+        // Interim ADR-0006 (#221/#222): Pan115 and Quark LibraryGateway adapters land in #221/#222.
         let gateway: LibraryGatewayHandle = match &entry.pan123_gateway {
             Some(gw) => Arc::new(gw.clone()),
             None => Arc::new(UnimplementedLibraryGateway {
@@ -859,6 +860,7 @@ impl DriveAuthGateway for RuntimeDriveAuthGateway {
                     Arc::new(move || runtime.clear_drive_dir_cache(&owned_drive_id)),
                 )))
             }
+            // Interim ADR-0006 (#221/#222): Pan115 and Quark DriveAuthSession probes land in #221/#222.
             None => Err(AppError::InvalidParameter(format!(
                 "drive '{drive_id}' provider '{}' does not support OAuth auth session",
                 entry.config.provider
