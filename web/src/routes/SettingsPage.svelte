@@ -15,40 +15,53 @@
   import {
     clearDriveAuthCache,
     createDrive,
+    deleteDrive,
     getConfig,
     getDriveAuthStatus,
     reauthorizeDriveAuth,
+    reorderDrives,
     testDriveAuth,
     testIntegrationConnection,
     updateConfigSection,
     updateDrive,
     type ConfigResponse,
     type ConfigSectionUpdateMap,
+    type DriveAuthStatus,
+    type DriveConfigView,
     type EditableConfigSection,
     type IntegrationCheckResult,
     type IntegrationTestTarget,
-    type Pan123AuthStatus,
   } from '../lib/api';
   import {
     SETTINGS_GROUPS,
     buildAllDrafts,
+    buildDrivePatchFromDraft,
     buildSectionDraft,
+    computeDirtyDrives,
     computeDirtySections,
     computeGroupIndicator,
     computeReadinessItems,
+    createEmptyDriveDraft,
     createInitialDrafts,
-    driveAuthBanner,
+    driveAuthSummaryBanner,
+    driveDraftFromView,
     hasAnyDirtySection,
     integrationDisplayName,
+    isCreateDriveDraftDirty,
     isIntegrationTestableSection,
+    moveDriveOrder,
     parseConfigApiError,
     parseDriveAuthApiError,
     parseIntegrationCheckError,
     parseSettingsGroupParam,
     pendingRestartLabel,
     saveSectionToast,
-    selectPrimaryPan123Drive,
+    sortDrivesForDisplay,
     toSecretUpdate,
+    validateNewDriveId,
+    type DriveAuthMap,
+    type DriveAuthSlot,
+    type DriveDraft,
     type GroupIndicator,
     type SettingsDrafts,
     type SettingsGroupId,
@@ -75,31 +88,47 @@
   let sectionError = $state<Partial<Record<EditableConfigSection, string>>>({});
   let fieldErrors = $state<Partial<Record<EditableConfigSection, Record<string, string>>>>({});
 
-  let driveAuth = $state<Pan123AuthStatus | null>(null);
-  let driveAuthLoading = $state(false);
-  let driveAuthError = $state('');
-  let driveAuthBusyAction = $state<'test' | 'reauthorize' | 'clear' | null>(null);
+  let driveAuthMap = $state<DriveAuthMap>({});
+  let savingDrives = $state<Record<string, boolean>>({});
+  let driveErrors = $state<Record<string, string>>({});
+  let driveFieldErrors = $state<Record<string, Record<string, string>>>({});
+  let deletingDriveId = $state<string | null>(null);
+  let reorderingDrives = $state(false);
+
+  let createDriveDraft = $state<DriveDraft | null>(null);
+  let creatingDrive = $state(false);
+  let createDriveError = $state('');
+  let createDriveFieldErrors = $state<Record<string, string>>({});
 
   let testingIntegration = $state<Partial<Record<IntegrationTestTarget, boolean>>>({});
   let integrationResults = $state<Partial<Record<IntegrationTestTarget, IntegrationCheckResult>>>({});
 
   const pendingRestartSections = $derived(config?.pending_restart_sections ?? []);
   const pendingRestartLabels = $derived(pendingRestartSections.map(pendingRestartLabel));
-  const authAttentionBanner = $derived(driveAuthBanner(driveAuth));
-  const dirtyMap = $derived(computeDirtySections(config, drafts));
-  const hasUnsavedChanges = $derived(hasAnyDirtySection(dirtyMap));
-  const anySaving = $derived(Object.values(saving).some(Boolean));
-  const refreshing = $derived(loading && config !== null);
-  const activePan123DriveId = $derived(
-    config ? (selectPrimaryPan123Drive(config.sections.drives)?.id ?? null) : null,
+  const authAttentionBanner = $derived(
+    config ? driveAuthSummaryBanner(config.sections.drives, driveAuthMap) : null,
   );
+  const dirtyDrives = $derived(computeDirtyDrives(config, drafts.drives));
+  const createDriveDirty = $derived(
+    createDriveDraft !== null && isCreateDriveDraftDirty(createDriveDraft),
+  );
+  const dirtyMap = $derived(computeDirtySections(config, drafts, createDriveDirty));
+  const hasUnsavedChanges = $derived(hasAnyDirtySection(dirtyMap));
+  const anySaving = $derived(
+    Object.values(saving).some(Boolean) ||
+      Object.values(savingDrives).some(Boolean) ||
+      creatingDrive ||
+      reorderingDrives ||
+      deletingDriveId !== null,
+  );
+  const refreshing = $derived(loading && config !== null);
 
-  const readinessItems = $derived(config ? computeReadinessItems(config, driveAuth) : []);
+  const readinessItems = $derived(config ? computeReadinessItems(config, driveAuthMap) : []);
   const groupIndicators = $derived<Record<SettingsGroupId, GroupIndicator | null>>({
-    drives: computeGroupIndicator('drives', config, driveAuth, dirtyMap),
-    library: computeGroupIndicator('library', config, driveAuth, dirtyMap),
-    messaging: computeGroupIndicator('messaging', config, driveAuth, dirtyMap),
-    playback: computeGroupIndicator('playback', config, driveAuth, dirtyMap),
+    drives: computeGroupIndicator('drives', config, driveAuthMap, dirtyMap),
+    library: computeGroupIndicator('library', config, driveAuthMap, dirtyMap),
+    messaging: computeGroupIndicator('messaging', config, driveAuthMap, dirtyMap),
+    playback: computeGroupIndicator('playback', config, driveAuthMap, dirtyMap),
   });
   const currentGroup = $derived(
     SETTINGS_GROUPS.find((g) => g.id === activeGroup) ?? SETTINGS_GROUPS[0],
@@ -110,6 +139,15 @@
     fieldErrors = { ...fieldErrors, [section]: {} };
   }
 
+  function clearDriveErrors(driveId: string) {
+    const nextErr = { ...driveErrors };
+    delete nextErr[driveId];
+    driveErrors = nextErr;
+    const nextField = { ...driveFieldErrors };
+    delete nextField[driveId];
+    driveFieldErrors = nextField;
+  }
+
   function syncSectionDraft<K extends EditableConfigSection>(section: K, data: ConfigResponse) {
     drafts = {
       ...drafts,
@@ -118,10 +156,32 @@
     clearErrors(section);
   }
 
+  function syncDrivesFromConfig(data: ConfigResponse, preserveOtherDirty: boolean) {
+    const currentDirty = preserveOtherDirty ? computeDirtyDrives(config, drafts.drives) : {};
+    const existingDraftById = new Map(drafts.drives.map((d) => [d.drive_id, d]));
+    const serverDrives = sortDrivesForDisplay(data.sections.drives);
+    const merged = serverDrives.map((view) => {
+      if (preserveOtherDirty && currentDirty[view.id]) {
+        const preserved = existingDraftById.get(view.id);
+        if (preserved) return preserved;
+      }
+      return driveDraftFromView(view);
+    });
+    drafts = {
+      ...drafts,
+      drives: merged,
+    };
+  }
+
   function syncAllDrafts(data: ConfigResponse) {
     drafts = buildAllDrafts(data);
     sectionError = {};
     fieldErrors = {};
+    driveErrors = {};
+    driveFieldErrors = {};
+    createDriveDraft = null;
+    createDriveError = '';
+    createDriveFieldErrors = {};
   }
 
   async function selectGroup(group: SettingsGroupId, anchorId?: string) {
@@ -148,31 +208,52 @@
     }
   }
 
-  const UNCONFIGURED_DRIVE_AUTH: Pan123AuthStatus = {
-    credentials_configured: false,
-    status: 'unconfigured',
-    expires_at: null,
-    has_refresh_token: false,
-    last_check: null,
-  };
-
-  async function loadDriveAuthStatus(driveId: string | null = activePan123DriveId) {
-    if (!driveId) {
-      driveAuthError = '';
-      driveAuth = UNCONFIGURED_DRIVE_AUTH;
-      driveAuthLoading = false;
-      return;
-    }
-    driveAuthLoading = true;
-    driveAuthError = '';
+  async function fetchDriveAuthSlot(driveId: string, existing?: DriveAuthSlot): Promise<DriveAuthSlot> {
     try {
-      driveAuth = await getDriveAuthStatus(driveId);
+      const status = await getDriveAuthStatus(driveId);
+      return {
+        loading: false,
+        status,
+        error: '',
+        unsupported: false,
+        busyAction: existing?.busyAction ?? null,
+      };
     } catch (err) {
       const parsed = parseDriveAuthApiError(err);
-      driveAuthError = parsed.message;
-    } finally {
-      driveAuthLoading = false;
+      return {
+        loading: false,
+        status: parsed.driveAuth ?? existing?.status ?? null,
+        error: parsed.unsupported ? '' : parsed.message,
+        unsupported: parsed.unsupported,
+        busyAction: existing?.busyAction ?? null,
+      };
     }
+  }
+
+  async function loadAllDriveAuthStatuses(drives: readonly DriveConfigView[]) {
+    const entries = await Promise.all(
+      drives.map(async (drive) => [drive.id, await fetchDriveAuthSlot(drive.id)] as const),
+    );
+    driveAuthMap = Object.fromEntries(entries);
+  }
+
+  async function loadSingleDriveAuthStatus(driveId: string) {
+    const prev = driveAuthMap[driveId];
+    driveAuthMap = {
+      ...driveAuthMap,
+      [driveId]: {
+        loading: true,
+        status: prev?.status ?? null,
+        error: '',
+        unsupported: prev?.unsupported ?? false,
+        busyAction: prev?.busyAction ?? null,
+      },
+    };
+    const next = await fetchDriveAuthSlot(driveId, prev);
+    driveAuthMap = {
+      ...driveAuthMap,
+      [driveId]: next,
+    };
   }
 
   async function loadConfig() {
@@ -191,8 +272,7 @@
         toasts.error(`加载配置失败: ${parsed.summary}`);
         return;
       }
-      const loadedDriveId = selectPrimaryPan123Drive(loadedConfig.sections.drives)?.id ?? null;
-      await loadDriveAuthStatus(loadedDriveId);
+      await loadAllDriveAuthStatuses(loadedConfig.sections.drives);
       config = loadedConfig;
       syncAllDrafts(loadedConfig);
     } finally {
@@ -224,43 +304,82 @@
     }
   }
 
-  async function runDriveAuthAction(action: 'test' | 'reauthorize' | 'clear') {
-    const driveId = activePan123DriveId;
-    if (!driveId || loading || driveAuthBusyAction || driveAuthLoading) return;
-    if (action !== 'clear' && dirtyMap.drives) return;
-    driveAuthBusyAction = action;
-    driveAuthError = '';
+  function driveDisplayName(driveId: string): string {
+    const found = config?.sections.drives.find((d) => d.id === driveId);
+    return found?.name || driveId;
+  }
+
+  async function runDriveAuthAction(driveId: string, action: 'test' | 'reauthorize' | 'clear') {
+    const slot = driveAuthMap[driveId];
+    if (loading || slot?.busyAction || slot?.loading || slot?.unsupported) return;
+    if (action !== 'clear' && dirtyDrives[driveId]) return;
+
+    driveAuthMap = {
+      ...driveAuthMap,
+      [driveId]: {
+        loading: false,
+        status: slot?.status ?? null,
+        error: '',
+        unsupported: false,
+        busyAction: action,
+      },
+    };
+
+    const label = driveDisplayName(driveId);
     try {
-      let next: Pan123AuthStatus;
+      let next: DriveAuthStatus;
       if (action === 'test') {
         next = await testDriveAuth(driveId);
-        driveAuth = next;
-        toasts.success(next.last_check?.message || '123 云盘连接测试通过');
+        toasts.success(next.last_check?.message || `${label} 连接测试通过`);
       } else if (action === 'reauthorize') {
         next = await reauthorizeDriveAuth(driveId);
-        driveAuth = next;
-        toasts.success(next.last_check?.message || '123 云盘重新授权成功');
+        toasts.success(next.last_check?.message || `${label} 重新授权成功`);
       } else {
         next = await clearDriveAuthCache(driveId);
-        driveAuth = next;
-        toasts.success('已清除 123 云盘令牌与目录缓存（账号凭据已保留）');
+        toasts.success(`已清除「${label}」令牌与目录缓存（账号凭据已保留）`);
       }
+      driveAuthMap = {
+        ...driveAuthMap,
+        [driveId]: {
+          loading: false,
+          status: next,
+          error: '',
+          unsupported: false,
+          busyAction: null,
+        },
+      };
     } catch (err) {
       const parsed = parseDriveAuthApiError(err);
-      if (parsed.driveAuth) {
-        driveAuth = parsed.driveAuth;
-      }
-      driveAuthError = parsed.message;
-      const label =
+      driveAuthMap = {
+        ...driveAuthMap,
+        [driveId]: {
+          loading: false,
+          status: parsed.driveAuth ?? slot?.status ?? null,
+          error: parsed.unsupported ? '' : parsed.message,
+          unsupported: parsed.unsupported,
+          busyAction: null,
+        },
+      };
+      const actionLabel =
         action === 'test'
           ? '测试连接失败'
           : action === 'reauthorize'
             ? '重新授权失败'
             : '清除缓存失败';
-      toasts.error(`123 云盘${label}: ${parsed.message}`);
-    } finally {
-      driveAuthBusyAction = null;
+      toasts.error(`${label} ${actionLabel}: ${parsed.message}`);
     }
+  }
+
+  function parseIntegerValue(raw: string | number, label: string): { value: number } | { error: string } {
+    const trimmed = String(raw).trim();
+    if (!/^-?\d+$/.test(trimmed)) {
+      return { error: `${label}必须是整数` };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed)) {
+      return { error: `${label}数值超出安全整数范围` };
+    }
+    return { value: parsed };
   }
 
   function parseIntegerField(
@@ -269,21 +388,13 @@
     raw: string | number,
     label: string,
   ): number | null {
-    const trimmed = String(raw).trim();
-    if (!/^-?\d+$/.test(trimmed)) {
-      const message = `${label}必须是整数`;
-      sectionError = { ...sectionError, [section]: `${field}: ${message}` };
-      fieldErrors = { ...fieldErrors, [section]: { [field]: message } };
+    const res = parseIntegerValue(raw, label);
+    if ('error' in res) {
+      sectionError = { ...sectionError, [section]: `${field}: ${res.error}` };
+      fieldErrors = { ...fieldErrors, [section]: { [field]: res.error } };
       return null;
     }
-    const parsed = Number(trimmed);
-    if (!Number.isSafeInteger(parsed)) {
-      const message = `${label}数值超出安全整数范围`;
-      sectionError = { ...sectionError, [section]: `${field}: ${message}` };
-      fieldErrors = { ...fieldErrors, [section]: { [field]: message } };
-      return null;
-    }
-    return parsed;
+    return res.value;
   }
 
   async function saveSection<K extends EditableConfigSection>(
@@ -304,10 +415,7 @@
       } else {
         toasts.success(toast.message);
       }
-      if (section === 'drives') {
-        const nextDriveId = selectPrimaryPan123Drive(updated.sections.drives)?.id ?? null;
-        await loadDriveAuthStatus(nextDriveId);
-      } else if (isIntegrationTestableSection(section)) {
+      if (isIntegrationTestableSection(section)) {
         const nextResults = { ...integrationResults };
         delete nextResults[section];
         integrationResults = nextResults;
@@ -352,48 +460,150 @@
     syncSectionDraft(section, config);
   }
 
-  function submitPan123(event: SubmitEvent) {
-    event.preventDefault();
-    if (loading || saving.drives) return;
-    const label = '123 云盘';
-    const payload = {
-      id: drafts.drives.drive_id,
-      name: drafts.drives.name,
-      provider: 'pan123' as const,
-      enabled: drafts.drives.enabled,
-      priority: drafts.drives.priority,
-      remote_path: drafts.drives.remote_path,
-      username: drafts.drives.username,
-      password: toSecretUpdate(drafts.drives.password, false),
-      auth_server_base_url: drafts.drives.auth_server_base_url,
+  function resetDrive(driveId: string) {
+    if (loading || !config) return;
+    const serverDrive = config.sections.drives.find((d) => d.id === driveId);
+    if (!serverDrive) return;
+    drafts = {
+      ...drafts,
+      drives: drafts.drives.map((d) => (d.drive_id === driveId ? driveDraftFromView(serverDrive) : d)),
     };
-    saving = { ...saving, drives: true };
-    clearErrors('drives');
-    void (drafts.drives.exists
-      ? updateDrive(drafts.drives.drive_id, payload)
-      : createDrive(payload)
-    )
-      .then(async (updated) => {
-        config = updated;
-        syncSectionDraft('drives', updated);
-        const toast = saveSectionToast('drives', label, updated.pending_restart_sections);
-        if (toast.kind === 'warning') {
-          toasts.warning(toast.message);
-        } else {
-          toasts.success(toast.message);
-        }
-        const nextDriveId = selectPrimaryPan123Drive(updated.sections.drives)?.id ?? null;
-        await loadDriveAuthStatus(nextDriveId);
-      })
-      .catch((err) => {
-        const parsed = parseConfigApiError(err);
-        sectionError = { ...sectionError, drives: parsed.summary };
-        fieldErrors = { ...fieldErrors, drives: parsed.fieldErrors };
-        toasts.error(`保存「${label}」失败: ${parsed.summary}`);
-      })
-      .finally(() => {
-        saving = { ...saving, drives: false };
-      });
+    clearDriveErrors(driveId);
+  }
+
+  async function submitDrive(driveId: string, event: SubmitEvent) {
+    event.preventDefault();
+    if (loading || savingDrives[driveId] || reorderingDrives || deletingDriveId) return;
+    const draft = drafts.drives.find((d) => d.drive_id === driveId);
+    if (!draft) return;
+
+    const priorityRes = parseIntegerValue(draft.priority, '优先级');
+    if ('error' in priorityRes) {
+      driveErrors = { ...driveErrors, [driveId]: priorityRes.error };
+      driveFieldErrors = { ...driveFieldErrors, [driveId]: { priority: priorityRes.error } };
+      return;
+    }
+
+    const label = draft.name.trim() || driveId;
+    const payload = buildDrivePatchFromDraft(draft, false, priorityRes.value);
+    savingDrives = { ...savingDrives, [driveId]: true };
+    clearDriveErrors(driveId);
+    try {
+      const updated = await updateDrive(driveId, payload);
+      config = updated;
+      syncDrivesFromConfig(updated, true);
+      const toast = saveSectionToast('drives', label, updated.pending_restart_sections);
+      if (toast.kind === 'warning') {
+        toasts.warning(toast.message);
+      } else {
+        toasts.success(toast.message);
+      }
+      await loadSingleDriveAuthStatus(driveId);
+    } catch (err) {
+      const parsed = parseConfigApiError(err);
+      driveErrors = { ...driveErrors, [driveId]: parsed.summary };
+      driveFieldErrors = { ...driveFieldErrors, [driveId]: parsed.fieldErrors };
+      toasts.error(`保存「${label}」失败: ${parsed.summary}`);
+    } finally {
+      const nextSaving = { ...savingDrives };
+      delete nextSaving[driveId];
+      savingDrives = nextSaving;
+    }
+  }
+
+  function openCreateDrive() {
+    if (loading || refreshing || reorderingDrives) return;
+    const existing = config?.sections.drives ?? [];
+    createDriveDraft = createEmptyDriveDraft('pan123', existing);
+    createDriveError = '';
+    createDriveFieldErrors = {};
+  }
+
+  function cancelCreateDrive() {
+    if (creatingDrive) return;
+    createDriveDraft = null;
+    createDriveError = '';
+    createDriveFieldErrors = {};
+  }
+
+  async function submitCreateDrive(event: SubmitEvent) {
+    event.preventDefault();
+    if (!createDriveDraft || loading || creatingDrive) return;
+    const draft = createDriveDraft;
+    const existingIds = config?.sections.drives.map((d) => d.id) ?? [];
+    const idError = validateNewDriveId(draft.drive_id, existingIds);
+    const priorityRes = parseIntegerValue(draft.priority, '优先级');
+    if (idError || 'error' in priorityRes) {
+      const nextFields: Record<string, string> = {};
+      if (idError) nextFields.id = idError;
+      if ('error' in priorityRes) nextFields.priority = priorityRes.error;
+      createDriveFieldErrors = nextFields;
+      createDriveError = idError || ('error' in priorityRes ? priorityRes.error : '');
+      return;
+    }
+
+    const createdId = draft.drive_id.trim();
+    const label = draft.name.trim() || createdId;
+    const payload = buildDrivePatchFromDraft(draft, true, priorityRes.value);
+    creatingDrive = true;
+    createDriveError = '';
+    createDriveFieldErrors = {};
+    try {
+      const updated = await createDrive(payload);
+      config = updated;
+      createDriveDraft = null;
+      syncDrivesFromConfig(updated, true);
+      toasts.success(`已添加网盘「${label}」，已立即生效`);
+      await loadSingleDriveAuthStatus(createdId);
+    } catch (err) {
+      const parsed = parseConfigApiError(err);
+      createDriveError = parsed.summary;
+      createDriveFieldErrors = parsed.fieldErrors;
+      toasts.error(`添加网盘失败: ${parsed.summary}`);
+    } finally {
+      creatingDrive = false;
+    }
+  }
+
+  async function handleDeleteDrive(driveId: string) {
+    if (loading || deletingDriveId || reorderingDrives || savingDrives[driveId]) return;
+    const label = driveDisplayName(driveId);
+    deletingDriveId = driveId;
+    clearDriveErrors(driveId);
+    try {
+      const updated = await deleteDrive(driveId);
+      config = updated;
+      const nextAuth = { ...driveAuthMap };
+      delete nextAuth[driveId];
+      driveAuthMap = nextAuth;
+      syncDrivesFromConfig(updated, true);
+      toasts.success(`已删除网盘「${label}」`);
+    } catch (err) {
+      const parsed = parseConfigApiError(err);
+      driveErrors = { ...driveErrors, [driveId]: parsed.summary };
+      toasts.error(`删除「${label}」失败: ${parsed.summary}`);
+    } finally {
+      deletingDriveId = null;
+    }
+  }
+
+  async function handleMoveDrive(index: number, direction: 'up' | 'down') {
+    if (loading || reorderingDrives || dirtyMap.drives || !config) return;
+    const orderedIds = drafts.drives.map((d) => d.drive_id);
+    const nextIds = moveDriveOrder(orderedIds, index, direction);
+    if (!nextIds) return;
+    reorderingDrives = true;
+    try {
+      const updated = await reorderDrives(nextIds);
+      config = updated;
+      syncDrivesFromConfig(updated, false);
+      toasts.success('已更新网盘优先级顺序');
+    } catch (err) {
+      const parsed = parseConfigApiError(err);
+      toasts.error(`调整排序失败: ${parsed.summary}`);
+    } finally {
+      reorderingDrives = false;
+    }
   }
 
   function submitPan1(event: SubmitEvent) {
@@ -635,20 +845,33 @@
               bind:drafts
               {pendingRestartSections}
               {dirtyMap}
+              {dirtyDrives}
               {saving}
+              {savingDrives}
+              {deletingDriveId}
+              {reorderingDrives}
               {refreshing}
               {sectionError}
               {fieldErrors}
-              {driveAuth}
-              {driveAuthLoading}
-              {driveAuthError}
-              {driveAuthBusyAction}
+              {driveErrors}
+              {driveFieldErrors}
+              {driveAuthMap}
+              bind:createDriveDraft
+              {creatingDrive}
+              {createDriveError}
+              {createDriveFieldErrors}
               {testingIntegration}
               {integrationResults}
-              onDriveAuthAction={(action) => void runDriveAuthAction(action)}
+              onOpenCreateDrive={openCreateDrive}
+              onCancelCreateDrive={cancelCreateDrive}
+              onSubmitCreateDrive={submitCreateDrive}
+              onDriveAuthAction={(driveId, action) => void runDriveAuthAction(driveId, action)}
+              onMoveDrive={(idx, dir) => void handleMoveDrive(idx, dir)}
+              onDeleteDrive={(driveId) => void handleDeleteDrive(driveId)}
+              onSubmitDrive={(driveId, e) => void submitDrive(driveId, e)}
+              onResetDrive={resetDrive}
               onRunTest={(target) => void runIntegrationTest(target)}
               onResetSection={resetSection}
-              onSubmitPan123={submitPan123}
               onSubmitPan1={submitPan1}
               onSubmitPan115={submitPan115}
             />

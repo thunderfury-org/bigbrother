@@ -3,13 +3,14 @@ import {
   type ConfigResponse,
   type DriveAuthActionKind,
   type DriveAuthorizationState,
+  type DriveAuthStatus,
   type DriveConfigView,
+  type DrivePatch,
+  type DriveProviderKind,
   type EditableConfigSection,
   type IntegrationCheckResult,
   type IntegrationProbeDetails,
   type IntegrationTestTarget,
-  type Pan123AuthStatus,
-  type Pan123DriveConfigView,
   type SecretStatus,
   type SecretUpdate,
 } from './api';
@@ -19,6 +20,8 @@ export type SettingsGroupId = 'drives' | 'library' | 'messaging' | 'playback';
 export type SettingsTabId = SettingsGroupId;
 export type ConfigSectionName = EditableConfigSection | 'console';
 export type SectionReloadKind = 'live' | 'restart' | 'readonly';
+
+export const DEFAULT_AUTH_SERVER_BASE_URL = 'https://api.oplist.org';
 
 export interface SettingsGroupMeta {
   id: SettingsGroupId;
@@ -32,8 +35,8 @@ export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
   {
     id: 'drives',
     label: '网盘与来源',
-    sublabel: '123 云盘、分享社区、115',
-    description: '管理媒体库主网盘、分享社区与公开链接解析',
+    sublabel: '123 云盘、115、夸克、分享社区',
+    description: '管理多网盘媒体库与优先级、分享社区及公开链接解析',
     sections: ['drives', 'pan1', 'pan115'],
   },
   {
@@ -84,22 +87,96 @@ const HOT_RELOAD_SECTIONS: ReadonlySet<ConfigSectionName> = new Set<ConfigSectio
   'library',
 ]);
 
-export function selectPrimaryPan123Drive(
-  drives: readonly DriveConfigView[],
-): Pan123DriveConfigView | null {
-  const indexed = drives
+export function driveProviderLabel(provider: DriveProviderKind): string {
+  switch (provider) {
+    case 'pan123':
+      return '123 云盘';
+    case 'pan115':
+      return '115 网盘';
+    case 'quark':
+      return '夸克网盘';
+  }
+}
+
+export function sortDrivesForDisplay<T extends { priority: number }>(drives: readonly T[]): T[] {
+  return drives
     .map((drive, index) => ({ drive, index }))
-    .filter((entry): entry is { drive: Pan123DriveConfigView; index: number } => {
-      return entry.drive.provider === 'pan123';
-    });
-  if (indexed.length === 0) {
+    .sort((a, b) => b.drive.priority - a.drive.priority || a.index - b.index)
+    .map((entry) => entry.drive);
+}
+
+export function moveDriveOrder(
+  orderedIds: readonly string[],
+  index: number,
+  direction: 'up' | 'down',
+): string[] | null {
+  const target = direction === 'up' ? index - 1 : index + 1;
+  if (index < 0 || index >= orderedIds.length || target < 0 || target >= orderedIds.length) {
     return null;
   }
-  const pool = indexed.some((entry) => entry.drive.enabled)
-    ? indexed.filter((entry) => entry.drive.enabled)
-    : indexed;
-  pool.sort((a, b) => b.drive.priority - a.drive.priority || a.index - b.index);
-  return pool[0].drive;
+  const next = [...orderedIds];
+  const [moved] = next.splice(index, 1);
+  next.splice(target, 0, moved);
+  return next;
+}
+
+export function suggestDriveId(
+  provider: DriveProviderKind,
+  existingIds: readonly string[],
+): string {
+  const taken = new Set(existingIds.map((id) => id.trim()));
+  const base = `${provider}-main`;
+  if (!taken.has(base)) {
+    return base;
+  }
+  let suffix = 2;
+  while (taken.has(`${provider}-${suffix}`)) {
+    suffix += 1;
+  }
+  return `${provider}-${suffix}`;
+}
+
+export function suggestDriveName(
+  provider: DriveProviderKind,
+  existingDrives: readonly { provider: DriveProviderKind }[],
+): string {
+  const base = driveProviderLabel(provider);
+  const count = existingDrives.filter((d) => d.provider === provider).length;
+  return count === 0 ? base : `${base} ${count + 1}`;
+}
+
+export function suggestNextDrivePriority(existingDrives: readonly { priority: number }[]): number {
+  if (existingDrives.length === 0) {
+    return 100;
+  }
+  const minPriority = Math.min(...existingDrives.map((d) => d.priority));
+  if (minPriority > 100) {
+    return minPriority - 100;
+  }
+  if (minPriority > 10) {
+    return minPriority - 10;
+  }
+  return minPriority - 1;
+}
+
+export function validateNewDriveId(
+  rawId: string,
+  existingIds: readonly string[],
+): string | null {
+  const id = rawId.trim();
+  if (!id) {
+    return '网盘 ID 不能为空';
+  }
+  if (id.length > 64 || !/^[A-Za-z0-9_-]+$/.test(id)) {
+    return '网盘 ID 须为 1..=64 位字母、数字、下划线或连字符';
+  }
+  if (id === 'reorder') {
+    return '网盘 ID 不能为保留字 reorder';
+  }
+  if (existingIds.includes(id)) {
+    return `网盘 ID "${id}" 已存在`;
+  }
+  return null;
 }
 
 export interface SecretFieldState {
@@ -213,17 +290,142 @@ export function secretStatusBadgeParts(
 export interface DriveDraft {
   drive_id: string;
   exists: boolean;
+  provider: DriveProviderKind;
   name: string;
   enabled: boolean;
-  priority: number;
+  priority: string;
   remote_path: string;
   username: string;
   password: SecretFieldState;
   auth_server_base_url: string;
+  client_id: string;
+  refresh_token: SecretFieldState;
+  cookie: SecretFieldState;
+}
+
+const UNCONFIGURED_SECRET: SecretStatus = { configured: false, preview: null };
+
+export function driveDraftFromView(drive: DriveConfigView): DriveDraft {
+  const base = {
+    drive_id: drive.id,
+    exists: true,
+    provider: drive.provider,
+    name: drive.name,
+    enabled: drive.enabled,
+    priority: String(drive.priority),
+    remote_path: drive.remote_path,
+  };
+  switch (drive.provider) {
+    case 'pan123':
+      return {
+        ...base,
+        username: drive.username,
+        password: createSecretFieldState(drive.password),
+        auth_server_base_url: drive.auth_server_base_url,
+        client_id: '',
+        refresh_token: createSecretFieldState(UNCONFIGURED_SECRET),
+        cookie: createSecretFieldState(UNCONFIGURED_SECRET),
+      };
+    case 'pan115':
+      return {
+        ...base,
+        username: '',
+        password: createSecretFieldState(UNCONFIGURED_SECRET),
+        auth_server_base_url: drive.auth_server_base_url,
+        client_id: drive.client_id,
+        refresh_token: createSecretFieldState(drive.refresh_token),
+        cookie: createSecretFieldState(UNCONFIGURED_SECRET),
+      };
+    case 'quark':
+      return {
+        ...base,
+        username: '',
+        password: createSecretFieldState(UNCONFIGURED_SECRET),
+        auth_server_base_url: DEFAULT_AUTH_SERVER_BASE_URL,
+        client_id: '',
+        refresh_token: createSecretFieldState(UNCONFIGURED_SECRET),
+        cookie: createSecretFieldState(drive.cookie),
+      };
+  }
+}
+
+export function createEmptyDriveDraft(
+  provider: DriveProviderKind,
+  existingDrives: readonly { id: string; provider: DriveProviderKind; priority: number }[],
+): DriveDraft {
+  return {
+    drive_id: suggestDriveId(
+      provider,
+      existingDrives.map((d) => d.id),
+    ),
+    exists: false,
+    provider,
+    name: suggestDriveName(provider, existingDrives),
+    enabled: true,
+    priority: String(suggestNextDrivePriority(existingDrives)),
+    remote_path: '',
+    username: '',
+    password: createSecretFieldState(UNCONFIGURED_SECRET),
+    auth_server_base_url: DEFAULT_AUTH_SERVER_BASE_URL,
+    client_id: '',
+    refresh_token: createSecretFieldState(UNCONFIGURED_SECRET),
+    cookie: createSecretFieldState(UNCONFIGURED_SECRET),
+  };
+}
+
+export function isCreateDriveDraftDirty(draft: DriveDraft): boolean {
+  return (
+    draft.remote_path.trim().length > 0 ||
+    draft.username.trim().length > 0 ||
+    draft.client_id.trim().length > 0 ||
+    isSecretFieldDirty(draft.password, false) ||
+    isSecretFieldDirty(draft.refresh_token, true) ||
+    isSecretFieldDirty(draft.cookie, true)
+  );
+}
+
+export function buildDrivePatchFromDraft(
+  draft: DriveDraft,
+  includeId: boolean,
+  parsedPriority?: number,
+): DrivePatch {
+  const priorityTrimmed = String(draft.priority).trim();
+  const priority =
+    parsedPriority ?? (/^-?\d+$/.test(priorityTrimmed) ? Number(priorityTrimmed) : 100);
+  const base: DrivePatch = {
+    ...(includeId ? { id: draft.drive_id.trim() } : {}),
+    name: draft.name,
+    provider: draft.provider,
+    enabled: draft.enabled,
+    priority,
+    remote_path: draft.remote_path,
+  };
+
+  switch (draft.provider) {
+    case 'pan123':
+      return {
+        ...base,
+        username: draft.username,
+        password: toSecretUpdate(draft.password, false),
+        auth_server_base_url: draft.auth_server_base_url,
+      };
+    case 'pan115':
+      return {
+        ...base,
+        auth_server_base_url: draft.auth_server_base_url,
+        client_id: draft.client_id,
+        refresh_token: toSecretUpdate(draft.refresh_token, true),
+      };
+    case 'quark':
+      return {
+        ...base,
+        cookie: toSecretUpdate(draft.cookie, true),
+      };
+  }
 }
 
 export interface SettingsDrafts {
-  drives: DriveDraft;
+  drives: DriveDraft[];
   pan1: {
     base_url: string;
     cookie: SecretFieldState;
@@ -270,21 +472,9 @@ export interface SettingsDrafts {
   };
 }
 
-const UNCONFIGURED_SECRET: SecretStatus = { configured: false, preview: null };
-
 export function createInitialDrafts(): SettingsDrafts {
   return {
-    drives: {
-      drive_id: 'pan123-main',
-      exists: false,
-      name: '123 云盘',
-      enabled: false,
-      priority: 100,
-      remote_path: '',
-      username: '',
-      password: createSecretFieldState(UNCONFIGURED_SECRET),
-      auth_server_base_url: 'https://api.oplist.org',
-    },
+    drives: [],
     pan1: {
       base_url: 'https://123panfx.com',
       cookie: createSecretFieldState(UNCONFIGURED_SECRET),
@@ -338,33 +528,8 @@ export function buildSectionDraft<K extends EditableConfigSection>(
 ): SettingsDrafts[K] {
   const s = data.sections;
   switch (section) {
-    case 'drives': {
-      const primary = selectPrimaryPan123Drive(s.drives);
-      if (primary) {
-        return {
-          drive_id: primary.id,
-          exists: true,
-          name: primary.name,
-          enabled: primary.enabled,
-          priority: primary.priority,
-          remote_path: primary.remote_path,
-          username: primary.username,
-          password: createSecretFieldState(primary.password),
-          auth_server_base_url: primary.auth_server_base_url,
-        } as SettingsDrafts[K];
-      }
-      return {
-        drive_id: 'pan123-main',
-        exists: false,
-        name: '123 云盘',
-        enabled: true,
-        priority: 100,
-        remote_path: '',
-        username: '',
-        password: createSecretFieldState(UNCONFIGURED_SECRET),
-        auth_server_base_url: 'https://api.oplist.org',
-      } as SettingsDrafts[K];
-    }
+    case 'drives':
+      return sortDrivesForDisplay(s.drives).map(driveDraftFromView) as SettingsDrafts[K];
     case 'pan1':
       return {
         base_url: s.pan1.base_url,
@@ -436,6 +601,48 @@ export function buildAllDrafts(data: ConfigResponse): SettingsDrafts {
   };
 }
 
+export function isDriveDraftDirty(drive: DriveConfigView, draft: DriveDraft): boolean {
+  const trimStr = (val: string | number | null | undefined) => String(val ?? '').trim();
+  if (
+    draft.name !== drive.name ||
+    draft.enabled !== drive.enabled ||
+    trimStr(draft.priority) !== String(drive.priority) ||
+    draft.remote_path !== drive.remote_path
+  ) {
+    return true;
+  }
+  switch (drive.provider) {
+    case 'pan123':
+      return (
+        draft.username !== drive.username ||
+        draft.auth_server_base_url !== drive.auth_server_base_url ||
+        isSecretFieldDirty(draft.password, false)
+      );
+    case 'pan115':
+      return (
+        draft.auth_server_base_url !== drive.auth_server_base_url ||
+        draft.client_id !== drive.client_id ||
+        isSecretFieldDirty(draft.refresh_token, true)
+      );
+    case 'quark':
+      return isSecretFieldDirty(draft.cookie, true);
+  }
+}
+
+export function computeDirtyDrives(
+  config: ConfigResponse | null,
+  driveDrafts: readonly DriveDraft[],
+): Record<string, boolean> {
+  if (!config) return {};
+  const byId = new Map(config.sections.drives.map((d) => [d.id, d]));
+  const result: Record<string, boolean> = {};
+  for (const draft of driveDrafts) {
+    const serverDrive = byId.get(draft.drive_id);
+    result[draft.drive_id] = serverDrive ? isDriveDraftDirty(serverDrive, draft) : true;
+  }
+  return result;
+}
+
 export type DirtySectionsMap = Record<EditableConfigSection, boolean>;
 
 const CLEAN_DIRTY_SECTIONS: DirtySectionsMap = {
@@ -454,23 +661,15 @@ const CLEAN_DIRTY_SECTIONS: DirtySectionsMap = {
 export function computeDirtySections(
   config: ConfigResponse | null,
   drafts: SettingsDrafts,
+  createDriveDirty = false,
 ): DirtySectionsMap {
   if (!config) {
     return { ...CLEAN_DIRTY_SECTIONS };
   }
   const s = config.sections;
   const trimStr = (val: string | number | null | undefined) => String(val ?? '').trim();
-  const primaryPan123 = selectPrimaryPan123Drive(s.drives);
-  const drivesDirty = primaryPan123
-    ? drafts.drives.name !== primaryPan123.name ||
-      drafts.drives.enabled !== primaryPan123.enabled ||
-      drafts.drives.remote_path !== primaryPan123.remote_path ||
-      drafts.drives.username !== primaryPan123.username ||
-      drafts.drives.auth_server_base_url !== primaryPan123.auth_server_base_url ||
-      isSecretFieldDirty(drafts.drives.password, false)
-    : drafts.drives.remote_path.trim().length > 0 ||
-      drafts.drives.username.trim().length > 0 ||
-      isSecretFieldDirty(drafts.drives.password, false);
+  const dirtyDrives = computeDirtyDrives(config, drafts.drives);
+  const drivesDirty = createDriveDirty || Object.values(dirtyDrives).some(Boolean);
 
   return {
     drives: drivesDirty,
@@ -683,8 +882,29 @@ export function driveAuthActionLabel(action: DriveAuthActionKind): string {
   return action === 'test' ? '测试连接' : '重新授权';
 }
 
-export function driveAuthNeedsAttention(auth: Pan123AuthStatus | null): boolean {
+export function driveAuthNeedsAttention(auth: DriveAuthStatus | null): boolean {
   return auth !== null && (auth.status === 'unauthorized' || auth.status === 'expired');
+}
+
+export interface DriveAuthSlot {
+  loading: boolean;
+  status: DriveAuthStatus | null;
+  error: string;
+  unsupported: boolean;
+  busyAction: 'test' | 'reauthorize' | 'clear' | null;
+}
+
+export type DriveAuthMap = Record<string, DriveAuthSlot>;
+
+export function hasDriveCredentialsConfigured(drive: DriveConfigView): boolean {
+  switch (drive.provider) {
+    case 'pan123':
+      return drive.username.trim().length > 0 && drive.password.configured;
+    case 'pan115':
+      return drive.client_id.trim().length > 0 && drive.refresh_token.configured;
+    case 'quark':
+      return drive.cookie.configured;
+  }
 }
 
 export interface DriveAuthBannerInfo {
@@ -693,33 +913,36 @@ export interface DriveAuthBannerInfo {
   detail: string;
 }
 
-export function driveAuthBanner(auth: Pan123AuthStatus | null): DriveAuthBannerInfo | null {
-  if (!auth) {
-    return null;
+export function driveAuthSummaryBanner(
+  drives: readonly DriveConfigView[],
+  authMap: DriveAuthMap,
+): DriveAuthBannerInfo | null {
+  const enabled = sortDrivesForDisplay(drives).filter((d) => d.enabled);
+  const expired = enabled.filter((d) => authMap[d.id]?.status?.status === 'expired');
+  if (expired.length > 0) {
+    const names = expired.map((d) => d.name || d.id).join('、');
+    return {
+      tone: 'danger',
+      title: `${expired.length} 个网盘访问令牌已过期：${names}`,
+      detail: '请前往对应网盘卡片点击「测试连接」尝试自动续期，或点击「重新授权」刷新令牌。',
+    };
   }
-  switch (auth.status) {
-    case 'unconfigured':
-    case 'authorized':
-      return null;
-    case 'unauthorized':
-      return {
-        tone: 'warn',
-        title: '123 云盘尚未完成授权',
-        detail: '账号凭据已保存，但当前未持有有效访问令牌。请执行测试连接或重新授权。',
-      };
-    case 'expired':
-      return {
-        tone: 'danger',
-        title: '123 云盘访问令牌已过期',
-        detail: '可点击测试连接尝试自动续期，或点击重新授权重新获取令牌。',
-      };
+  const unauthorized = enabled.filter((d) => authMap[d.id]?.status?.status === 'unauthorized');
+  if (unauthorized.length > 0) {
+    const names = unauthorized.map((d) => d.name || d.id).join('、');
+    return {
+      tone: 'warn',
+      title: `${unauthorized.length} 个网盘尚未完成授权：${names}`,
+      detail: '凭据已保存，但当前未持有有效访问令牌。请前往对应网盘卡片完成连接测试或授权。',
+    };
   }
+  return null;
 }
 
 export type ReadinessTone = 'ok' | 'warn' | 'danger' | 'muted' | 'optional';
 
 export interface ReadinessItem {
-  id: 'pan123' | 'library' | 'tmdb' | 'telegram';
+  id: 'drives' | 'library' | 'tmdb' | 'telegram';
   label: string;
   statusLabel: string;
   tone: ReadinessTone;
@@ -730,29 +953,62 @@ export interface ReadinessItem {
 
 export function computeReadinessItems(
   config: ConfigResponse,
-  driveAuth: Pan123AuthStatus | null,
+  driveAuthMap: DriveAuthMap,
 ): ReadinessItem[] {
-  let pan123Tone: ReadinessTone = 'muted';
-  let pan123Status = '待配置';
+  const drives = config.sections.drives;
+  const enabledDrives = drives.filter((d) => d.enabled);
 
-  if (driveAuth) {
-    switch (driveAuth.status) {
-      case 'authorized':
-        pan123Tone = 'ok';
-        pan123Status = '已授权';
-        break;
-      case 'expired':
-        pan123Tone = 'danger';
-        pan123Status = '已过期';
-        break;
-      case 'unauthorized':
-        pan123Tone = 'warn';
-        pan123Status = '待授权';
-        break;
-      case 'unconfigured':
-        pan123Tone = 'muted';
-        pan123Status = '待配置';
-        break;
+  let drivesTone: ReadinessTone = 'muted';
+  let drivesStatus = '待配置';
+
+  if (drives.length === 0) {
+    drivesTone = 'muted';
+    drivesStatus = '待配置';
+  } else if (enabledDrives.length === 0) {
+    drivesTone = 'muted';
+    drivesStatus = '未启用';
+  } else {
+    let expiredCount = 0;
+    let unauthorizedCount = 0;
+    let readyCount = 0;
+    let unconfiguredCount = 0;
+
+    for (const drive of enabledDrives) {
+      const slot = driveAuthMap[drive.id];
+      const authStatus = slot?.status?.status;
+      if (authStatus === 'expired') {
+        expiredCount += 1;
+      } else if (authStatus === 'unauthorized') {
+        unauthorizedCount += 1;
+      } else if (authStatus === 'authorized') {
+        readyCount += 1;
+      // Interim ADR-0006 (#221/#222): when pan115/quark lack live DriveAuthSession probes, fall back to saved credential check.
+      } else if (authStatus === 'unconfigured') {
+        unconfiguredCount += 1;
+      } else if (hasDriveCredentialsConfigured(drive)) {
+        readyCount += 1;
+      } else {
+        unconfiguredCount += 1;
+      }
+    }
+
+    if (expiredCount > 0) {
+      drivesTone = 'danger';
+      drivesStatus = `${expiredCount} 个已过期`;
+    } else if (unauthorizedCount > 0) {
+      drivesTone = 'warn';
+      drivesStatus = `${unauthorizedCount} 个待授权`;
+    } else if (unconfiguredCount > 0) {
+      drivesTone = readyCount > 0 ? 'warn' : 'muted';
+      drivesStatus =
+        readyCount > 0 ? `${readyCount}/${enabledDrives.length} 已就绪` : '待配置';
+    } else if (enabledDrives.length === 1) {
+      const onlySlot = driveAuthMap[enabledDrives[0].id];
+      drivesTone = 'ok';
+      drivesStatus = onlySlot?.status?.status === 'authorized' ? '已授权' : '已就绪';
+    } else {
+      drivesTone = 'ok';
+      drivesStatus = `${enabledDrives.length} 个已就绪`;
     }
   }
 
@@ -762,10 +1018,10 @@ export function computeReadinessItems(
 
   return [
     {
-      id: 'pan123',
-      label: '123 云盘',
-      statusLabel: pan123Status,
-      tone: pan123Tone,
+      id: 'drives',
+      label: '媒体网盘',
+      statusLabel: drivesStatus,
+      tone: drivesTone,
       required: true,
       group: 'drives',
       anchorId: 'section-drives',
@@ -808,17 +1064,24 @@ export interface GroupIndicator {
 export function computeGroupIndicator(
   groupId: SettingsGroupId,
   config: ConfigResponse | null,
-  driveAuth: Pan123AuthStatus | null,
+  driveAuthMap: DriveAuthMap,
   dirtyMap: Partial<Record<EditableConfigSection, boolean>>,
 ): GroupIndicator | null {
-  if (groupId === 'drives' && driveAuth?.status === 'expired') {
-    return { tone: 'danger', title: '123 云盘令牌已过期' };
+  const enabledDrives = config ? config.sections.drives.filter((d) => d.enabled) : [];
+  if (
+    groupId === 'drives' &&
+    enabledDrives.some((d) => driveAuthMap[d.id]?.status?.status === 'expired')
+  ) {
+    return { tone: 'danger', title: '存在网盘令牌已过期' };
   }
   if (dirtySectionsInGroup(groupId, dirtyMap).length > 0) {
     return { tone: 'dirty', title: '存在未保存更改' };
   }
-  if (groupId === 'drives' && driveAuth?.status === 'unauthorized') {
-    return { tone: 'warn', title: '123 云盘尚未授权' };
+  if (
+    groupId === 'drives' &&
+    enabledDrives.some((d) => driveAuthMap[d.id]?.status?.status === 'unauthorized')
+  ) {
+    return { tone: 'warn', title: '存在网盘尚未授权' };
   }
   if (
     config &&
@@ -831,7 +1094,8 @@ export function computeGroupIndicator(
 
 export interface ParsedDriveAuthError {
   message: string;
-  driveAuth: Pan123AuthStatus | null;
+  driveAuth: DriveAuthStatus | null;
+  unsupported: boolean;
 }
 
 export function parseDriveAuthApiError(err: unknown): ParsedDriveAuthError {
@@ -839,32 +1103,35 @@ export function parseDriveAuthApiError(err: unknown): ParsedDriveAuthError {
     return {
       message: err instanceof Error ? err.message : String(err),
       driveAuth: null,
+      unsupported: false,
     };
   }
 
+  let message = err.body || `HTTP ${err.status}`;
+  let driveAuth: DriveAuthStatus | null = null;
   try {
     const parsed = JSON.parse(err.body) as {
       error?: unknown;
       drive_auth?: unknown;
     };
-    const driveAuth =
+    driveAuth =
       parsed.drive_auth &&
       typeof parsed.drive_auth === 'object' &&
       'status' in parsed.drive_auth &&
       'credentials_configured' in parsed.drive_auth
-        ? (parsed.drive_auth as Pan123AuthStatus)
+        ? (parsed.drive_auth as DriveAuthStatus)
         : null;
-    const message =
-      typeof parsed.error === 'string' && parsed.error.trim().length > 0
-        ? parsed.error
-        : err.body || `HTTP ${err.status}`;
-    return { message, driveAuth };
+    if (typeof parsed.error === 'string' && parsed.error.trim().length > 0) {
+      message = parsed.error;
+    }
   } catch {
-    return {
-      message: err.body || `HTTP ${err.status}`,
-      driveAuth: null,
-    };
+    // plain text error body
   }
+
+  // Interim ADR-0006 (#221/#222): backend returns 400 until pan115/quark DriveAuthSession implementations land.
+  const unsupported =
+    err.status === 400 && message.includes('does not support OAuth auth session');
+  return { message, driveAuth, unsupported };
 }
 
 export function formatDriveTimestamp(iso: string | null): string {

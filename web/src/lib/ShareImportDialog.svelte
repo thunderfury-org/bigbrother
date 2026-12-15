@@ -148,6 +148,7 @@
           <form class="share-form" onsubmit={(event) => { event.preventDefault(); void submit(); }}>
             <label class="field">
               <span class="field-label">分享链接</span>
+              <!-- Interim ADR-0006 (#222): Quark share link recognition lands in #222; keep placeholder honest to currently supported providers. -->
               <input
                 class="input"
                 bind:value={url}

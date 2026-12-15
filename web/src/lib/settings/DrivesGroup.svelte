@@ -3,17 +3,18 @@
     EditableConfigSection,
     IntegrationCheckResult,
     IntegrationTestTarget,
-    Pan123AuthStatus,
   } from '../api';
   import IntegrationCheckFeedback from '../IntegrationCheckFeedback.svelte';
   import SecretField from '../SecretField.svelte';
   import {
     sectionReloadBadge,
     type DirtySectionsMap,
+    type DriveAuthMap,
+    type DriveDraft,
     type SecretFieldState,
     type SettingsDrafts,
   } from '../settingsState';
-  import Pan123UnifiedSection from './Pan123UnifiedSection.svelte';
+  import DrivesSection from './DrivesSection.svelte';
   import SettingsSectionBand from './SettingsSectionBand.svelte';
   import './settings.css';
 
@@ -21,20 +22,33 @@
     drafts: SettingsDrafts;
     pendingRestartSections: readonly string[];
     dirtyMap: DirtySectionsMap;
+    dirtyDrives: Record<string, boolean>;
     saving: Partial<Record<EditableConfigSection, boolean>>;
+    savingDrives: Record<string, boolean>;
+    deletingDriveId: string | null;
+    reorderingDrives: boolean;
     refreshing?: boolean;
     sectionError: Partial<Record<EditableConfigSection, string>>;
     fieldErrors: Partial<Record<EditableConfigSection, Record<string, string>>>;
-    driveAuth: Pan123AuthStatus | null;
-    driveAuthLoading: boolean;
-    driveAuthError: string;
-    driveAuthBusyAction: 'test' | 'reauthorize' | 'clear' | null;
+    driveErrors: Record<string, string>;
+    driveFieldErrors: Record<string, Record<string, string>>;
+    driveAuthMap: DriveAuthMap;
+    createDriveDraft: DriveDraft | null;
+    creatingDrive: boolean;
+    createDriveError: string;
+    createDriveFieldErrors: Record<string, string>;
     testingIntegration: Partial<Record<IntegrationTestTarget, boolean>>;
     integrationResults: Partial<Record<IntegrationTestTarget, IntegrationCheckResult>>;
-    onDriveAuthAction: (action: 'test' | 'reauthorize' | 'clear') => void;
+    onOpenCreateDrive: () => void;
+    onCancelCreateDrive: () => void;
+    onSubmitCreateDrive: (e: SubmitEvent) => void;
+    onDriveAuthAction: (driveId: string, action: 'test' | 'reauthorize' | 'clear') => void;
+    onMoveDrive: (index: number, direction: 'up' | 'down') => void;
+    onDeleteDrive: (driveId: string) => void;
+    onSubmitDrive: (driveId: string, e: SubmitEvent) => void;
+    onResetDrive: (driveId: string) => void;
     onRunTest: (target: IntegrationTestTarget) => void;
     onResetSection: (section: EditableConfigSection) => void;
-    onSubmitPan123: (e: SubmitEvent) => void;
     onSubmitPan1: (e: SubmitEvent) => void;
     onSubmitPan115: (e: SubmitEvent) => void;
   }
@@ -43,40 +57,62 @@
     drafts = $bindable(),
     pendingRestartSections,
     dirtyMap,
+    dirtyDrives,
     saving,
+    savingDrives,
+    deletingDriveId,
+    reorderingDrives,
     refreshing = false,
     sectionError,
     fieldErrors,
-    driveAuth,
-    driveAuthLoading,
-    driveAuthError,
-    driveAuthBusyAction,
+    driveErrors,
+    driveFieldErrors,
+    driveAuthMap,
+    createDriveDraft = $bindable(),
+    creatingDrive,
+    createDriveError,
+    createDriveFieldErrors,
     testingIntegration,
     integrationResults,
+    onOpenCreateDrive,
+    onCancelCreateDrive,
+    onSubmitCreateDrive,
     onDriveAuthAction,
+    onMoveDrive,
+    onDeleteDrive,
+    onSubmitDrive,
+    onResetDrive,
     onRunTest,
     onResetSection,
-    onSubmitPan123,
     onSubmitPan1,
     onSubmitPan115,
   }: Props = $props();
 </script>
 
-<Pan123UnifiedSection
-  bind:draft={drafts.drives}
+<DrivesSection
+  bind:driveDrafts={drafts.drives}
   badge={sectionReloadBadge('drives', pendingRestartSections)}
-  dirty={dirtyMap.drives}
-  saving={Boolean(saving.drives)}
+  anyDriveDirty={dirtyMap.drives}
+  {dirtyDrives}
+  {savingDrives}
+  {deletingDriveId}
+  {reorderingDrives}
   disabled={refreshing}
-  sectionError={sectionError.drives ?? ''}
-  fieldErrors={fieldErrors.drives ?? {}}
-  {driveAuth}
-  {driveAuthLoading}
-  {driveAuthError}
-  busyAction={driveAuthBusyAction}
+  {driveErrors}
+  {driveFieldErrors}
+  {driveAuthMap}
+  bind:createDraft={createDriveDraft}
+  {creatingDrive}
+  createError={createDriveError}
+  createFieldErrors={createDriveFieldErrors}
+  onOpenCreate={onOpenCreateDrive}
+  onCancelCreate={onCancelCreateDrive}
+  onSubmitCreate={onSubmitCreateDrive}
   onAuthAction={onDriveAuthAction}
-  onSubmit={onSubmitPan123}
-  onReset={() => onResetSection('drives')}
+  {onMoveDrive}
+  {onDeleteDrive}
+  {onSubmitDrive}
+  {onResetDrive}
 />
 
 <SettingsSectionBand
