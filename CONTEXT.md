@@ -66,16 +66,28 @@ A user-registered TMDB target (a movie or a whole TV series) that acts as the so
 _Avoid_: follow, watch, auto-tracking (these imply active fetching, which this system does not do); keyword (which this concept replaces).
 
 **Library Drive**:
-The cloud drive where BigBrother writes imported media, manages the library directory tree, and resolves playback download URLs (currently Pan123), as distinct from share-only sources (such as Pan115).
+A configured cloud drive instance (Pan123, Pan115, or Quark; multiple accounts per provider allowed) where BigBrother writes imported media, manages a library directory tree, and resolves playback download URLs.
 _Avoid_: target pan, storage backend
 
 **Drive Credential**:
-Operator-supplied long-lived identity input used to obtain authorization for the **Library Drive**.
+Operator-supplied long-lived identity input used to obtain authorization for a **Library Drive**.
 _Avoid_: token, auth cache, login state
 
 **Drive Authorization**:
-A short-lived, refreshable access grant obtained from a **Drive Credential** that can expire, be reissued, or be cleared independently; configuring a **Drive Credential** does not mean a valid **Drive Authorization** exists.
+A short-lived, refreshable access grant obtained from a **Drive Credential** for a specific **Library Drive** that can expire, be reissued, or be cleared independently; configuring a **Drive Credential** does not mean a valid **Drive Authorization** exists.
 _Avoid_: credential, login config, cache
+
+**Media Library**:
+The unified catalog of organized movies, TV shows, seasons, episodes, and their playback files managed across all configured **Library Drives**, distinct from the raw upstream observations in the **File Index**.
+_Avoid_: file index, drive mirror, cache
+
+**Library File**:
+One logical video or subtitle entry belonging to a movie or TV episode in the **Media Library**, exposed to Emby as a single stable playback entry.
+_Avoid_: remote file, replica set, raw file
+
+**Drive File**:
+A physical file or directory stored on a specific **Library Drive**, identified within that drive's own namespace and bound to at most one active **Library File**.
+_Avoid_: library entry, file fingerprint, global file_id
 
 **Community Source**:
 An external forum or thread catalog (such as the 123 sharing community) accessed with an operator session cookie to unlock hidden share links; it is neither a cloud drive nor a **Supported Share Link** provider.
@@ -99,10 +111,14 @@ _Avoid_: pan1 drive, cloud drive
 - A **Source Tag** may appear inside a raw media filename but is not part of any parsed title candidate
 - A channel-post **Media Source** is imported only if both its description text matches some **Subscription** title AND its resolved `tmdb_id` is covered by a **Subscription**
 - A direct-message **Media Source** is imported regardless of **Subscriptions**
-- BigBrother has one **Library Drive** used for media import, directory management, and playback URL resolution
-- A **Drive Credential** is used to establish or renew a **Drive Authorization** for the **Library Drive**
+- BigBrother may have multiple **Library Drives** (across Pan123, Pan115, and Quark, including multiple instances of the same provider), all contributing to one unified **Media Library**
+- Each **Library Drive** has its own **Drive Credential** and **Drive Authorization**
+- A **Drive Credential** is used to establish or renew a **Drive Authorization** for its **Library Drive**
 - A **Drive Authorization** may be valid, expired, or absent independently of whether a **Drive Credential** is configured
-- Changing the identity of a **Drive Credential** invalidates any previously obtained **Drive Authorization**
+- Changing the identity of a **Drive Credential** invalidates any previously obtained **Drive Authorization** for that **Library Drive**
+- The **Media Library** is distinct from the **File Index**: the **File Index** records raw upstream file observations, whereas the **Media Library** records organized media and their active **Drive Files**
+- Each **Library File** binds to exactly one active **Drive File** so Emby sees consistent media metadata per playback entry
+- A movie or TV episode keeps one best **Library File** across all **Library Drives**; upgrading to a better file on another **Library Drive** replaces the active binding
 - A **Community Source** may yield one or more **Supported Share Links** after unlocking a thread, but is not itself a **Library Drive** or share-link provider
 
 ## Example dialogue
@@ -119,6 +135,12 @@ _Avoid_: pan1 drive, cloud drive
 > **Dev:** "Should we group the 123 sharing forum cookie under drive authentication alongside Pan123?"
 > **Domain expert:** "No. Pan123 is our **Library Drive**. The 123 sharing forum is a **Community Source** whose session cookie unlocks threads to reveal **Supported Share Links**."
 
+> **Dev:** "A movie exists on both Pan115 (10 GB) and Pan123 (25 GB) after someone manually copied files in a drive client. Should both **Drive Files** attach to the same **Library File** so playback can fail over between them?"
+> **Domain expert:** "No. Each **Library File** binds to exactly one active **Drive File** (here, the larger 25 GB file) so Emby never sees conflicting media metadata behind one playback entry. Both **Drive Files** remain recorded in their drive inventories, and sync never deletes manually placed remote files."
+
+> **Dev:** "Should we store organized movie and episode entries inside the **File Index** tables?"
+> **Domain expert:** "No. The **File Index** only stores raw **File Fingerprints** observed in upstream shares and exports. Organized movies, episodes, **Library Files**, and **Drive Files** belong to the **Media Library**."
+
 ## Flagged ambiguities
 
 - "无效链接" was ambiguous between **Unsupported Link** and **Import Failure** — resolved: unsupported provider URLs are ignored during source extraction, while failures on supported sources remain visible to the user.
@@ -128,4 +150,6 @@ _Avoid_: pan1 drive, cloud drive
 - "`DSNP` 这类词" was ambiguous between title text and source metadata — resolved: treat it as a **Source Tag**, not as a title candidate or release group.
 - "网盘认证" was ambiguous between configured account input and active access state — resolved: separate **Drive Credential** (long-lived operator input) from **Drive Authorization** (short-lived, refreshable, clearable access grant).
 - "`pan1` 社区" was ambiguous with cloud drive providers — resolved: treat it as a **Community Source** that unlocks threads to reveal **Supported Share Links**, not a cloud drive.
-- Supported share-link providers after removing `pan189` — resolved: **Supported Share Links** cover Pan123 and Pan115; Pan189 is no longer supported (see `docs/adr/0005-remove-pan189-support.md`).
+- Supported share-link providers after removing `pan189` and adding Quark — resolved: **Supported Share Links** cover Pan123, Pan115, and Quark; Pan189 remains removed (see `docs/adr/0005-remove-pan189-support.md` and `docs/adr/0006-multi-drive-library-and-local-media-db.md`).
+- "媒体库数据" vs "文件索引" — resolved: **Media Library** tracks organized movies, TV shows, seasons, episodes, **Library Files**, and **Drive Files** across **Library Drives**, whereas **File Index** only tracks raw upstream **File Fingerprints** observed in shares and exports.
+- "多网盘单条媒体 1:N 副本" vs "1:1 绑定" — resolved: each **Library File** binds strictly 1:1 to one active **Drive File** because Emby caches `MediaInfo` and playback position per `.strm` entry and providers expose incompatible hashes (MD5 vs SHA1).
