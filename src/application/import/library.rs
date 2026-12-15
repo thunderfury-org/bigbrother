@@ -1,19 +1,27 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use tracing::info;
 
 use crate::application::ports::{DriveDirInput, LibraryFileWithDriveRecord, RegisteredDrive};
-use crate::domain::import::inner::MediaFile;
-use crate::domain::import::policy::{
-    group_video_and_subtitle_files, should_skip_existing_video_size,
-};
+use crate::domain::import::policy::should_skip_existing_video_size;
 use crate::domain::library::LibraryFileRole;
 use crate::domain::library::path_mapping::normalize_remote_path;
-use crate::domain::media::Metadata;
-use crate::domain::share::{FileHash, RawFile};
-use crate::error::AppResult;
+use crate::domain::share::FileHash;
+use crate::error::{AppError, AppResult};
 
-use super::TransferWorkflow;
+use super::{ImportRouteContext, TransferWorkflow};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TransferMethod {
+    ShareSave,
+    Upload,
+}
+
+#[derive(Clone)]
+pub(super) struct CandidateDriveAttempt {
+    pub drive: RegisteredDrive,
+    pub method: TransferMethod,
+}
 
 pub(super) fn join_remote_dir(drive_remote_root: &str, rel_dir_path: &str) -> String {
     let clean_root = normalize_remote_path(drive_remote_root);
@@ -52,38 +60,52 @@ pub(super) fn has_equal_or_larger_video(
     )
 }
 
-pub(super) fn existing_records_to_legacy_files(
-    records: &[LibraryFileWithDriveRecord],
-) -> (Vec<MediaFile>, HashMap<String, String>) {
-    let mut raw_files = Vec::new();
-    let mut file_ids_by_name = HashMap::new();
-    for rec in records {
-        file_ids_by_name.insert(
-            rec.library_file.file_name.clone(),
-            rec.drive_file.remote_file_id.clone(),
-        );
-        raw_files.push((
-            Metadata::parse(&rec.library_file.file_name),
-            RawFile {
-                id: rec.drive_file.remote_file_id.parse::<i64>().ok(),
-                name: rec.library_file.file_name.clone(),
-                hash: rec
-                    .library_file
-                    .hash
-                    .clone()
-                    .unwrap_or_else(|| FileHash::Md5(String::new())),
-                size: rec.library_file.size,
-                path: String::new(),
-            },
-        ));
-    }
-    (
-        group_video_and_subtitle_files(raw_files, Vec::new()),
-        file_ids_by_name,
-    )
-}
-
 impl TransferWorkflow {
+    pub(super) fn candidate_drives_for_route(
+        &self,
+        route: &ImportRouteContext,
+        video_hash: &FileHash,
+    ) -> AppResult<Vec<CandidateDriveAttempt>> {
+        let mut enabled = self.drive_registry.list_enabled_drives();
+        if enabled.is_empty() {
+            return Err(AppError::InvalidParameter(
+                "no enabled library drive configured".into(),
+            ));
+        }
+        enabled.sort_by_key(|a| std::cmp::Reverse(a.priority));
+
+        let mut attempts = Vec::with_capacity(enabled.len());
+        let mut tried_drive_ids = HashSet::new();
+
+        if let Some(share_provider) = route.share_provider {
+            for drive in &enabled {
+                if drive.provider == share_provider
+                    && drive.capabilities.supports_same_provider_share_save
+                {
+                    tried_drive_ids.insert(drive.drive_id.clone());
+                    attempts.push(CandidateDriveAttempt {
+                        drive: drive.clone(),
+                        method: TransferMethod::ShareSave,
+                    });
+                }
+            }
+        }
+
+        for drive in enabled {
+            if tried_drive_ids.contains(&drive.drive_id) {
+                continue;
+            }
+            if drive.capabilities.supports_hash(video_hash) {
+                attempts.push(CandidateDriveAttempt {
+                    drive,
+                    method: TransferMethod::Upload,
+                });
+            }
+        }
+
+        Ok(attempts)
+    }
+
     pub(super) async fn resolve_or_ensure_drive_dir(
         &self,
         drive: &RegisteredDrive,

@@ -9,7 +9,7 @@ use crate::domain::{
     media::MediaType,
 };
 
-use super::{ImportedMedia, TransferWorkflow};
+use super::{ImportRouteContext, ImportedMedia, TransferWorkflow};
 use crate::{error::AppResult, log_time};
 
 impl TransferWorkflow {
@@ -17,6 +17,7 @@ impl TransferWorkflow {
         &self,
         detail: &TvDetail,
         files: &BTreeMap<u32, BTreeMap<u32, Vec<&MediaFile>>>,
+        route: &ImportRouteContext,
     ) -> AppResult<Vec<ImportedMedia>> {
         let (_drive_guards, _media_guard) = self
             .acquire_import_media_locks(MediaType::Tv, detail.id)
@@ -30,7 +31,7 @@ impl TransferWorkflow {
         let mut results = Vec::new();
         for (season_number, season_files) in files {
             results.push(
-                self.transfer_season(detail, season_number, season_files, &tv_rel_dir)
+                self.transfer_season(detail, season_number, season_files, &tv_rel_dir, route)
                     .await?,
             );
         }

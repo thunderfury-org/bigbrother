@@ -100,14 +100,11 @@ struct FakeLibraryGateway {
 #[derive(Default)]
 struct FakeLibraryState {
     dir_ids_by_path: HashMap<String, String>,
-    dir_ids_by_parent: HashMap<String, HashMap<String, String>>,
     files_by_dir_id: HashMap<String, Vec<LibraryFile>>,
     mkdir_paths: Vec<String>,
-    mkdir_dirs: Vec<(String, String)>,
     fast_uploads: Vec<(String, String, String, u64)>,
     trashed_file_ids: Vec<Vec<String>>,
     fail_mkdir_path: bool,
-    fail_mkdir_dir: bool,
     md5_upload_returns_none: bool,
     upload_none_for: HashSet<String>,
     fail_uploads_for: HashSet<String>,
@@ -175,30 +172,6 @@ impl LibraryGateway for FakeLibraryGateway {
             .mkdir_paths
             .push(path.to_string());
         Ok("1".to_string())
-    }
-    async fn list_library_dir_ids(
-        &self,
-        dir_id: &str,
-    ) -> AppResult<std::collections::HashMap<String, String>> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .dir_ids_by_parent
-            .get(dir_id)
-            .cloned()
-            .unwrap_or_default())
-    }
-    async fn mkdir_library_dir(&self, parent_dir_id: &str, folder_name: &str) -> AppResult<String> {
-        if self.state.lock().unwrap().fail_mkdir_dir {
-            return Err(AppError::ExternalService("mkdir dir failed".into(), false));
-        }
-        self.state
-            .lock()
-            .unwrap()
-            .mkdir_dirs
-            .push((parent_dir_id.to_owned(), folder_name.to_string()));
-        Ok("10".to_string())
     }
     async fn trash_library_files(&self, file_ids: &[String]) -> AppResult<()> {
         self.state
@@ -562,28 +535,38 @@ async fn import_from_raw_files_writes_strm_and_records_upload() {
         }] if title == "Inception" && year == "2010" && *size == 1234 && !has_failed
     ));
 
-    let state = gateway.state.lock().unwrap();
-    assert_eq!(
-        state.mkdir_paths,
-        vec!["/remote/电影/欧美/Inception (2010) {tmdb-27205}".to_string()]
-    );
-    assert_eq!(
-        state.fast_uploads,
-        vec![(
-            "1".to_string(),
-            "Inception.2010.1080p.mkv".to_string(),
-            "0123456789abcdef0123456789abcdef".to_string(),
-            1234
-        )]
-    );
-    drop(state);
+    {
+        let state = gateway.state.lock().unwrap();
+        assert_eq!(
+            state.mkdir_paths,
+            vec!["/remote/电影/欧美/Inception (2010) {tmdb-27205}".to_string()]
+        );
+        assert_eq!(
+            state.fast_uploads,
+            vec![(
+                "1".to_string(),
+                "Inception.2010.1080p.mkv".to_string(),
+                "0123456789abcdef0123456789abcdef".to_string(),
+                1234
+            )]
+        );
+    }
 
+    let records = service
+        .media_library
+        .find_media_library_files(MediaType::Movie, 27205, None, None)
+        .await
+        .unwrap();
+    assert_eq!(records.len(), 1);
     let strm_path =
         local_dir.join("电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.1080p.strm");
     let strm_content = fs::read_to_string(&strm_path).unwrap();
     assert_eq!(
         strm_content,
-        "http://localhost/d/remote/电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.1080p.mkv?file_id=42"
+        format!(
+            "http://localhost/d/电影/欧美/Inception (2010) {{tmdb-27205}}/Inception.2010.1080p.mkv?media_file_id={}",
+            records[0].library_file.id
+        )
     );
 
     let _ = fs::remove_dir_all(local_dir);
@@ -643,43 +626,62 @@ async fn import_from_raw_files_groups_tv_episodes_and_writes_season_strms() {
     assert!(missing_episodes.is_empty(), "{missing_episodes:?}");
     assert_eq!(total_size, 2003);
 
-    let state = gateway.state.lock().unwrap();
-    assert_eq!(
-        state.mkdir_paths,
-        vec!["/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01".to_string()]
-    );
-    assert!(state.mkdir_dirs.is_empty());
-    let mut uploads = state.fast_uploads.clone();
-    uploads.sort_by(|left, right| left.1.cmp(&right.1));
-    assert_eq!(
-        uploads,
-        vec![
-            (
-                "1".to_string(),
-                "Breaking Bad.2008.S01E01.1080p.mkv".to_string(),
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-                1001
-            ),
-            (
-                "1".to_string(),
-                "Breaking Bad.2008.S01E02.1080p.mkv".to_string(),
-                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
-                1002
-            )
-        ]
-    );
-    drop(state);
+    {
+        let state = gateway.state.lock().unwrap();
+        assert_eq!(
+            state.mkdir_paths,
+            vec!["/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01".to_string()]
+        );
+        let mut uploads = state.fast_uploads.clone();
+        uploads.sort_by(|left, right| left.1.cmp(&right.1));
+        assert_eq!(
+            uploads,
+            vec![
+                (
+                    "1".to_string(),
+                    "Breaking Bad.2008.S01E01.1080p.mkv".to_string(),
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+                    1001
+                ),
+                (
+                    "1".to_string(),
+                    "Breaking Bad.2008.S01E02.1080p.mkv".to_string(),
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
+                    1002
+                )
+            ]
+        );
+    }
+
+    let ep1_records = service
+        .media_library
+        .find_media_library_files(MediaType::Tv, 1396, Some(1), Some(1))
+        .await
+        .unwrap();
+    let ep2_records = service
+        .media_library
+        .find_media_library_files(MediaType::Tv, 1396, Some(1), Some(2))
+        .await
+        .unwrap();
+    assert_eq!(ep1_records.len(), 1);
+    assert_eq!(ep2_records.len(), 1);
 
     let season_dir = local_dir.join("电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01");
     let ep1 = fs::read_to_string(season_dir.join("Breaking Bad.2008.S01E01.1080p.strm")).unwrap();
     let ep2 = fs::read_to_string(season_dir.join("Breaking Bad.2008.S01E02.1080p.strm")).unwrap();
     assert_eq!(
         ep1,
-        "http://localhost/d/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01/Breaking Bad.2008.S01E01.1080p.mkv?file_id=42"
+        format!(
+            "http://localhost/d/电视剧/欧美/Breaking Bad (2008) {{tmdb-1396}}/Season 01/Breaking Bad.2008.S01E01.1080p.mkv?media_file_id={}",
+            ep1_records[0].library_file.id
+        )
     );
     assert_eq!(
         ep2,
-        "http://localhost/d/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01/Breaking Bad.2008.S01E02.1080p.mkv?file_id=42"
+        format!(
+            "http://localhost/d/电视剧/欧美/Breaking Bad (2008) {{tmdb-1396}}/Season 01/Breaking Bad.2008.S01E02.1080p.mkv?media_file_id={}",
+            ep2_records[0].library_file.id
+        )
     );
 
     let _ = fs::remove_dir_all(local_dir);
@@ -1039,7 +1041,6 @@ async fn import_from_raw_files_skips_existing_tv_episode_when_existing_is_not_sm
 
     let state = gateway.state.lock().unwrap();
     assert!(state.mkdir_paths.is_empty());
-    assert!(state.mkdir_dirs.is_empty());
     assert!(state.fast_uploads.is_empty());
     assert!(state.trashed_file_ids.is_empty());
     drop(state);
@@ -1100,7 +1101,6 @@ async fn import_from_raw_files_overwrites_existing_tv_episode_when_incoming_is_l
 
     let state = gateway.state.lock().unwrap();
     assert!(state.mkdir_paths.is_empty());
-    assert!(state.mkdir_dirs.is_empty());
     assert_eq!(
         state.fast_uploads,
         vec![(

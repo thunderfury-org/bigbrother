@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -45,16 +44,6 @@ impl LibraryGateway for NoopGateway {
         Ok(None)
     }
     async fn ensure_dir(&self, _path: &str) -> AppResult<String> {
-        Ok("0".to_owned())
-    }
-    async fn list_library_dir_ids(&self, _dir_id: &str) -> AppResult<HashMap<String, String>> {
-        Ok(HashMap::new())
-    }
-    async fn mkdir_library_dir(
-        &self,
-        _parent_dir_id: &str,
-        _folder_name: &str,
-    ) -> AppResult<String> {
         Ok("0".to_owned())
     }
     async fn trash_library_files(&self, _file_ids: &[String]) -> AppResult<()> {

@@ -791,7 +791,6 @@ where
     Ok(old_df)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub async fn mark_drive_file_orphaned<C: ConnectionTrait>(
     db: &C,
     drive_file_id: i64,

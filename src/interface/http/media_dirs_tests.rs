@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -49,18 +48,6 @@ impl LibraryGateway for FakeLibraryGateway {
     }
 
     async fn ensure_dir(&self, _path: &str) -> AppResult<String> {
-        unimplemented!()
-    }
-
-    async fn list_library_dir_ids(&self, _dir_id: &str) -> AppResult<HashMap<String, String>> {
-        unimplemented!()
-    }
-
-    async fn mkdir_library_dir(
-        &self,
-        _parent_dir_id: &str,
-        _folder_name: &str,
-    ) -> AppResult<String> {
         unimplemented!()
     }
 

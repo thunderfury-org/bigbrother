@@ -65,18 +65,6 @@ impl LibraryGateway for FakeLibraryGateway {
         Ok(format!("dir:{path}"))
     }
 
-    async fn list_library_dir_ids(&self, _dir_id: &str) -> AppResult<HashMap<String, String>> {
-        Ok(HashMap::new())
-    }
-
-    async fn mkdir_library_dir(
-        &self,
-        _parent_dir_id: &str,
-        _folder_name: &str,
-    ) -> AppResult<String> {
-        Ok("new-dir".to_owned())
-    }
-
     async fn trash_library_files(&self, file_ids: &[String]) -> AppResult<()> {
         if let Some(err) = &self.fail_trash {
             return Err(AppError::Internal(err.clone()));

@@ -5,7 +5,6 @@ use crate::{
     domain::media::Metadata,
     domain::share::{FileHash, RawFile},
 };
-use std::collections::HashMap;
 
 fn create_media_file(name: &str, size: u64) -> MediaFile {
     MediaFile {
@@ -183,75 +182,12 @@ fn renamed_subtitle_file_name_tracks_video_rename() {
 }
 
 #[test]
-fn build_local_cleanup_paths_includes_strm_and_subtitles() {
-    let mut media = create_media_file("Show.S01E01.mkv", 100);
-    media.subtitles = vec![
-        create_subtitle("Show.S01E01.zh.srt"),
-        create_subtitle("Show.S01E01.en.ass"),
-    ];
-
-    let paths = build_local_cleanup_paths("/local/show", &media);
-
+fn join_rel_path_handles_root_and_subdir() {
     assert_eq!(
-        paths,
-        vec![
-            "/local/show/Show.S01E01.strm".to_string(),
-            "/local/show/Show.S01E01.zh.srt".to_string(),
-            "/local/show/Show.S01E01.en.ass".to_string(),
-        ]
+        join_rel_path("/电影/Inception", "movie.mkv"),
+        "电影/Inception/movie.mkv"
     );
-}
-
-#[test]
-fn files_pending_cleanup_returns_only_replaced_files() {
-    let kept = create_media_file("kept.mkv", 100);
-    let replaced = create_media_file("replaced.mkv", 90);
-    let existing = vec![kept, replaced];
-
-    let files = files_pending_cleanup(Some(&existing), Some("kept.mkv"));
-
-    assert_eq!(files.len(), 1);
-    assert_eq!(files[0].video.name, "replaced.mkv");
-}
-
-#[test]
-fn files_pending_cleanup_returns_empty_without_inputs() {
-    let existing = vec![create_media_file("kept.mkv", 100)];
-
-    assert!(files_pending_cleanup(None, Some("kept.mkv")).is_empty());
-    assert!(files_pending_cleanup(Some(&existing), None).is_empty());
-}
-
-#[test]
-fn collect_library_file_ids_includes_video_and_subtitles() {
-    let mut media = create_media_file("Show.S01E01.mkv", 100);
-    media.video.id = Some(11);
-    media.subtitles = vec![
-        RawFile {
-            id: Some(21),
-            ..create_subtitle("Show.S01E01.zh.srt")
-        },
-        RawFile {
-            id: None,
-            ..create_subtitle("Show.S01E01.en.ass")
-        },
-    ];
-    let existing_ids = HashMap::from([
-        ("Show.S01E01.mkv".to_string(), "11".to_string()),
-        ("Show.S01E01.zh.srt".to_string(), "21".to_string()),
-    ]);
-
-    let ids = collect_library_file_ids(&[&media], &existing_ids);
-
-    assert_eq!(ids, vec!["11".to_string(), "21".to_string()]);
-}
-
-#[test]
-fn remote_child_path_joins_parent_and_name() {
-    assert_eq!(
-        remote_child_path("/remote/show", "episode01.mkv"),
-        "/remote/show/episode01.mkv"
-    );
+    assert_eq!(join_rel_path("", "movie.mkv"), "movie.mkv");
 }
 
 #[test]

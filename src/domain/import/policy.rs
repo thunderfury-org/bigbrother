@@ -204,6 +204,7 @@ pub(crate) fn need_overwrite_existing_files(
         .all(|file| file.video.size < media_file.video.size)
 }
 
+#[cfg(test)]
 pub(crate) fn collect_replaced_media_files<'a>(
     existing_files: &'a [MediaFile],
     saved_filename: &Option<String>,

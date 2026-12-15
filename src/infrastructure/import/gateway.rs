@@ -475,36 +475,6 @@ impl LibraryGateway for PanLibraryGateway {
             .ok_or_else(|| AppError::Internal("ensure_dir must create missing directories".into()))
     }
 
-    async fn list_library_dir_ids(&self, dir_id: &str) -> AppResult<HashMap<String, String>> {
-        let dir_num = parse_pan123_id(dir_id, "dir_id")?;
-        let dirs = self
-            .pan123
-            .list_dir_ids(dir_num)
-            .await?
-            .into_iter()
-            .map(|(name, id)| (name, id.to_string()))
-            .collect::<HashMap<_, _>>();
-        self.dir_cache
-            .write()
-            .await
-            .put_children(dir_id, dirs.clone());
-        Ok(dirs)
-    }
-
-    async fn mkdir_library_dir(&self, parent_dir_id: &str, folder_name: &str) -> AppResult<String> {
-        let parent_num = parse_pan123_id(parent_dir_id, "parent_dir_id")?;
-        let id = self
-            .pan123
-            .mkdir(parent_num, folder_name)
-            .await?
-            .to_string();
-        self.dir_cache
-            .write()
-            .await
-            .put_child(parent_dir_id, folder_name, &id);
-        Ok(id)
-    }
-
     async fn trash_library_files(&self, file_ids: &[String]) -> AppResult<()> {
         let numeric_ids = file_ids
             .iter()

@@ -1,23 +1,34 @@
-use crate::application::ports::RegisteredDrive;
-use crate::domain::share::FileHash;
-use crate::error::{AppError, AppResult};
 use tracing::error;
+
+use crate::application::import::ImportRouteContext;
+use crate::application::import::library::TransferMethod;
+use crate::application::ports::{RegisteredDrive, ShareSaveFileRequest};
+use crate::domain::share::RawFile;
+use crate::error::{AppError, AppResult};
 
 use super::TransferWorkflow;
 
 impl TransferWorkflow {
-    pub(super) async fn transfer_raw_file_with_retry(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn transfer_raw_file_with_retry_method(
         &self,
         drive: &RegisteredDrive,
         remote_dir: &str,
         parent_dir_id: &mut String,
         file_name: &str,
-        size: u64,
-        hash: &FileHash,
+        raw_file: &RawFile,
+        method: TransferMethod,
+        route: &ImportRouteContext,
     ) -> AppResult<Option<String>> {
-        let first = drive
-            .gateway
-            .upload(parent_dir_id.as_str(), file_name, hash, size)
+        let first = self
+            .execute_raw_file_transfer(
+                drive,
+                parent_dir_id.as_str(),
+                file_name,
+                raw_file,
+                method,
+                route,
+            )
             .await;
 
         let result = match first {
@@ -25,10 +36,15 @@ impl TransferWorkflow {
                 *parent_dir_id = self
                     .heal_stale_drive_dir(drive, remote_dir, parent_dir_id.as_str())
                     .await?;
-                drive
-                    .gateway
-                    .upload(parent_dir_id.as_str(), file_name, hash, size)
-                    .await
+                self.execute_raw_file_transfer(
+                    drive,
+                    parent_dir_id.as_str(),
+                    file_name,
+                    raw_file,
+                    method,
+                    route,
+                )
+                .await
             }
             other => other,
         };
@@ -36,5 +52,37 @@ impl TransferWorkflow {
         result.inspect_err(|error| {
             error!("Failed to transfer file {}, error: {}", file_name, error);
         })
+    }
+
+    async fn execute_raw_file_transfer(
+        &self,
+        drive: &RegisteredDrive,
+        parent_dir_id: &str,
+        file_name: &str,
+        raw_file: &RawFile,
+        method: TransferMethod,
+        route: &ImportRouteContext,
+    ) -> AppResult<Option<String>> {
+        match method {
+            TransferMethod::ShareSave => {
+                drive
+                    .gateway
+                    .save_from_share(&ShareSaveFileRequest {
+                        share_url: route.share_url.clone().unwrap_or_default(),
+                        source_file_id: raw_file.id.map(|id| id.to_string()),
+                        target_parent_dir_id: parent_dir_id.to_owned(),
+                        target_file_name: file_name.to_owned(),
+                        hash: raw_file.hash.clone(),
+                        size: raw_file.size,
+                    })
+                    .await
+            }
+            TransferMethod::Upload => {
+                drive
+                    .gateway
+                    .upload(parent_dir_id, file_name, &raw_file.hash, raw_file.size)
+                    .await
+            }
+        }
     }
 }

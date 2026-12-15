@@ -90,18 +90,6 @@ impl LibraryGateway for UnimplementedLibraryGateway {
         Err(AppError::InvalidParameter(self.message.clone()))
     }
 
-    async fn list_library_dir_ids(&self, _dir_id: &str) -> AppResult<HashMap<String, String>> {
-        Err(AppError::InvalidParameter(self.message.clone()))
-    }
-
-    async fn mkdir_library_dir(
-        &self,
-        _parent_dir_id: &str,
-        _folder_name: &str,
-    ) -> AppResult<String> {
-        Err(AppError::InvalidParameter(self.message.clone()))
-    }
-
     async fn trash_library_files(&self, _file_ids: &[String]) -> AppResult<()> {
         Err(AppError::InvalidParameter(self.message.clone()))
     }
@@ -147,20 +135,6 @@ impl LibraryGateway for RuntimeLibraryGateway {
         match self {
             Self::Pan123(gw) => gw.ensure_dir(path).await,
             Self::Unconfigured(gw) => gw.ensure_dir(path).await,
-        }
-    }
-
-    async fn list_library_dir_ids(&self, dir_id: &str) -> AppResult<HashMap<String, String>> {
-        match self {
-            Self::Pan123(gw) => gw.list_library_dir_ids(dir_id).await,
-            Self::Unconfigured(gw) => gw.list_library_dir_ids(dir_id).await,
-        }
-    }
-
-    async fn mkdir_library_dir(&self, parent_dir_id: &str, folder_name: &str) -> AppResult<String> {
-        match self {
-            Self::Pan123(gw) => gw.mkdir_library_dir(parent_dir_id, folder_name).await,
-            Self::Unconfigured(gw) => gw.mkdir_library_dir(parent_dir_id, folder_name).await,
         }
     }
 

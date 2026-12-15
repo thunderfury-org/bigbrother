@@ -485,6 +485,7 @@ impl Client {
         Ok(files)
     }
 
+    #[cfg(test)]
     pub async fn list_dir_ids(&self, file_id: i64) -> RequestResult<HashMap<String, i64>> {
         let files = self.list(file_id).await?;
         let dir_ids = files

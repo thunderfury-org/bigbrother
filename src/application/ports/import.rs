@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use crate::{
     domain::{
@@ -24,8 +24,6 @@ pub trait LibraryGateway: Send + Sync {
     async fn list_library_files(&self, dir_id: &str) -> AppResult<Vec<LibraryFile>>;
     async fn get_library_dir_id_by_path(&self, path: &str) -> AppResult<Option<String>>;
     async fn ensure_dir(&self, path: &str) -> AppResult<String>;
-    async fn list_library_dir_ids(&self, dir_id: &str) -> AppResult<HashMap<String, String>>;
-    async fn mkdir_library_dir(&self, parent_dir_id: &str, folder_name: &str) -> AppResult<String>;
     async fn trash_library_files(&self, file_ids: &[String]) -> AppResult<()>;
     async fn upload(
         &self,

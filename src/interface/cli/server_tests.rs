@@ -6349,3 +6349,1199 @@ library:
     open_api.verify().await;
     shutdown_test_server(trigger_tx, server_task).await;
 }
+
+#[tokio::test]
+async fn e2e_multi_drive_import_routing_priority_db_dedup_and_local_id_playback() {
+    use std::sync::atomic::AtomicI64;
+    use wiremock::{
+        Mock, MockServer, Request, ResponseTemplate,
+        matchers::{header, method, path, query_param, query_param_is_missing},
+    };
+
+    use crate::{
+        application::ports::{FileIndexRecordInput, FileIndexRepository, MediaLibraryRepository},
+        domain::media::MediaType,
+        infrastructure::repo::{
+            file_index::SeaOrmFileIndexRepository, media_library::SeaOrmMediaLibraryRepository,
+        },
+    };
+
+    let data_dir = TempServerDataDir::new();
+    seed_valid_pan123_token(&data_dir, "pan123-high", "token-high");
+    seed_valid_pan123_token(&data_dir, "pan123-low", "token-low");
+
+    let open_api = MockServer::start().await;
+    let tmdb_mock = MockServer::start().await;
+    let emby_mock = MockServer::start().await;
+    let console_port = free_port();
+    let media_port = free_port();
+    let local_dir = data_dir.path().join("local");
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+  strm_path_prefix: "/strm"
+telegram:
+  bot_token: ""
+  user_id: 0
+tmdb:
+  api_key: "tmdb-k"
+drives:
+  - id: "pan123-disabled"
+    name: "禁用盘"
+    provider: pan123
+    enabled: false
+    priority: 999
+    remote_path: "/lib-disabled"
+    username: "off"
+    password: "pw"
+  - id: "pan123-high"
+    name: "高优先级盘"
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: "/lib-high"
+    username: "alice"
+    password: "pw"
+  - id: "pan123-low"
+    name: "低优先级盘"
+    provider: pan123
+    enabled: true
+    priority: 50
+    remote_path: "/lib-low"
+    username: "bob"
+    password: "pw"
+emby:
+  enable: true
+  server_url: "{}"
+  api_key: "emby-k"
+  path_mapping:
+    local_prefix: "{}"
+    emby_prefix: "/emby"
+library:
+  local_path: "{}"
+"#,
+        emby_mock.uri(),
+        local_dir.display(),
+        local_dir.display()
+    ));
+
+    // Share responses: m1 (2000), equal (2000), smaller (1500)
+    Mock::given(method("GET"))
+        .and(path("/api/share/get"))
+        .respond_with(|req: &Request| {
+            let key = req
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "ShareKey")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let (size, etag) = match key.as_str() {
+                "m1" => (2000u64, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+                "equal" => (2000u64, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+                "smaller" => (1500u64, "cccccccccccccccccccccccccccccccc"),
+                _ => (1000u64, "dddddddddddddddddddddddddddddddd"),
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": {
+                    "Next": "-1",
+                    "InfoList": [{
+                        "fileId": 100,
+                        "filename": "Inception.2010.mkv",
+                        "type": 0,
+                        "size": size,
+                        "etag": etag,
+                        "parentFileId": 0,
+                        "trashed": 0
+                    }]
+                }
+            }))
+        })
+        .mount(&open_api)
+        .await;
+
+    // TMDB mocks for Inception (27205) and Interstellar (157336)
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .and(query_param("query", "Inception"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{"id": 27205, "title": "Inception", "original_title": "Inception", "release_date": "2010-07-16"}]
+        })))
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/27205"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 27205,
+            "title": "Inception",
+            "origin_country": ["US"],
+            "release_date": "2010-07-16"
+        })))
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .and(query_param("query", "Interstellar"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{"id": 157336, "title": "Interstellar", "original_title": "Interstellar", "release_date": "2014-11-05"}]
+        })))
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/157336"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 157336,
+            "title": "Interstellar",
+            "origin_country": ["US"],
+            "release_date": "2014-11-05"
+        })))
+        .mount(&tmdb_mock)
+        .await;
+
+    let high_list_calls = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .and(header("Authorization", "Bearer token-high"))
+        .respond_with({
+            let high_list_calls = high_list_calls.clone();
+            move |_req: &Request| {
+                high_list_calls.fetch_add(1, Ordering::SeqCst);
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "code": 0,
+                    "message": "ok",
+                    "data": { "lastFileId": -1, "fileList": [] }
+                }))
+            }
+        })
+        .mount(&open_api)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .and(header("Authorization", "Bearer token-low"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "lastFileId": -1, "fileList": [] }
+        })))
+        .mount(&open_api)
+        .await;
+
+    let next_dir_id = Arc::new(AtomicI64::new(5000));
+    Mock::given(method("POST"))
+        .and(path("/upload/v1/file/mkdir"))
+        .respond_with(move |_req: &Request| {
+            let id = next_dir_id.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "dirID": id }
+            }))
+        })
+        .mount(&open_api)
+        .await;
+
+    // Share-link MD5 upload routes ONLY to pan123-high
+    Mock::given(method("POST"))
+        .and(path("/upload/v2/file/create"))
+        .and(header("Authorization", "Bearer token-high"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "Reuse": true, "fileID": 9101 }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/upload/v2/file/create"))
+        .and(header("Authorization", "Bearer token-low"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&open_api)
+        .await;
+
+    // Hash-only SHA1 import tries pan123-high first, misses rapid upload (Reuse: false), and falls back to pan123-low
+    Mock::given(method("POST"))
+        .and(path("/upload/v2/file/sha1_reuse"))
+        .and(header("Authorization", "Bearer token-high"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "Reuse": false }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/upload/v2/file/sha1_reuse"))
+        .and(header("Authorization", "Bearer token-low"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "Reuse": true, "fileID": 9201 }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/file/download_info"))
+        .and(query_param("fileId", "9101"))
+        .and(header("Authorization", "Bearer token-high"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "downloadUrl": "https://cdn.high.example/9101.mkv" }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/file/download_info"))
+        .and(query_param("fileId", "9201"))
+        .and(header("Authorization", "Bearer token-low"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "downloadUrl": "https://cdn.low.example/9201.mkv" }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+
+    let emby_updates = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    Mock::given(method("POST"))
+        .and(path("/emby/Library/Media/Updated"))
+        .respond_with({
+            let emby_updates = emby_updates.clone();
+            move |req: &Request| {
+                let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                if let Some(arr) = body["Updates"].as_array() {
+                    emby_updates.lock().unwrap().extend(arr.clone());
+                }
+                ResponseTemplate::new(204)
+            }
+        })
+        .mount(&emby_mock)
+        .await;
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(open_api.uri()),
+            tmdb_base_url: Some(tmdb_mock.uri()),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+    wait_for_tcp_ready(&format!("127.0.0.1:{media_port}")).await;
+
+    // 1. Share import routes to highest-priority enabled drive pan123-high
+    let r1 = client
+        .post(format!("{console_base}/api/shares/import"))
+        .json(&serde_json::json!({ "url": "https://www.123684.com/s/m1?pwd=123" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), reqwest::StatusCode::OK);
+    let list_calls_after_m1 = high_list_calls.load(Ordering::SeqCst);
+    assert!(list_calls_after_m1 > 0);
+
+    // 2. DB-first dedup: equal & smaller sizes skip with ZERO remote directory-listing calls
+    for key in ["equal", "smaller"] {
+        let r = client
+            .post(format!("{console_base}/api/shares/import"))
+            .json(&serde_json::json!({
+                "url": format!("https://www.123684.com/s/{key}?pwd=123")
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), reqwest::StatusCode::OK);
+    }
+    assert_eq!(
+        high_list_calls.load(Ordering::SeqCst),
+        list_calls_after_m1,
+        "DB-first dedup must make zero remote directory-listing calls"
+    );
+
+    // 3. Hash-only (File Index) SHA1 import routes pan123-high -> falls back to pan123-low
+    let db_dir_str = data_dir.path().join("db").to_str().unwrap().to_owned();
+    let db = super::super::connect_db(&db_dir_str).await.unwrap();
+    let file_index_repo = SeaOrmFileIndexRepository::new(db.clone());
+    file_index_repo
+        .record_files(&[FileIndexRecordInput {
+            size: 3000,
+            hash_type: "sha1".to_owned(),
+            hash_value: "1111111111111111111111111111111111111111".to_owned(),
+            file_name: "Interstellar.2014.mkv".to_owned(),
+            file_path: "/Movies".to_owned(),
+            description: Some("Interstellar 2014".to_owned()),
+        }])
+        .await
+        .unwrap();
+    let search_json: serde_json::Value = client
+        .get(format!("{console_base}/api/files?q=Interstellar"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let indexed_id = search_json["items"][0]["id"].as_i64().unwrap();
+    let file_import_resp = client
+        .post(format!("{console_base}/api/files/import"))
+        .json(&serde_json::json!({ "ids": [indexed_id] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(file_import_resp.status(), reqwest::StatusCode::OK);
+
+    // Verify DB bindings, .strm ?media_file_id= URLs, Emby Created updates, and HTTP playback
+    let lib_repo = SeaOrmMediaLibraryRepository::new(db);
+    let inc_records = lib_repo
+        .find_media_library_files(MediaType::Movie, 27205, None, None)
+        .await
+        .unwrap();
+    assert_eq!(inc_records.len(), 1);
+    assert_eq!(inc_records[0].drive_file.drive_id, "pan123-high");
+    assert_eq!(inc_records[0].drive_file.remote_file_id, "9101");
+
+    let int_records = lib_repo
+        .find_media_library_files(MediaType::Movie, 157336, None, None)
+        .await
+        .unwrap();
+    assert_eq!(int_records.len(), 1);
+    assert_eq!(int_records[0].drive_file.drive_id, "pan123-low");
+    assert_eq!(int_records[0].drive_file.remote_file_id, "9201");
+
+    let inc_strm = fs::read_to_string(
+        local_dir.join("电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.strm"),
+    )
+    .unwrap();
+    let int_strm = fs::read_to_string(
+        local_dir.join("电影/欧美/Interstellar (2014) {tmdb-157336}/Interstellar.2014.strm"),
+    )
+    .unwrap();
+    assert!(
+        inc_strm.contains(&format!(
+            "?media_file_id={}",
+            inc_records[0].library_file.id
+        )),
+        "expected ?media_file_id in Inception .strm: {inc_strm}"
+    );
+    assert!(
+        int_strm.contains(&format!(
+            "?media_file_id={}",
+            int_records[0].library_file.id
+        )),
+        "expected ?media_file_id in Interstellar .strm: {int_strm}"
+    );
+
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let play_inc = no_redirect.get(&inc_strm).send().await.unwrap();
+    assert_eq!(play_inc.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(
+        play_inc
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "https://cdn.high.example/9101.mkv"
+    );
+    let play_int = no_redirect.get(&int_strm).send().await.unwrap();
+    assert_eq!(play_int.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(
+        play_int
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "https://cdn.low.example/9201.mkv"
+    );
+
+    {
+        let updates = emby_updates.lock().unwrap();
+        assert!(updates.iter().any(|u| {
+            u["UpdateType"] == "Created"
+                && u["Path"] == "/emby/电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.strm"
+        }));
+        assert!(updates.iter().any(|u| {
+            u["UpdateType"] == "Created"
+                && u["Path"]
+                    == "/emby/电影/欧美/Interstellar (2014) {tmdb-157336}/Interstellar.2014.strm"
+        }));
+    }
+
+    open_api.verify().await;
+    shutdown_test_server(trigger_tx, server_task).await;
+}
+
+#[tokio::test]
+async fn e2e_import_stale_parent_dir_heals_cache_and_retries_once() {
+    use wiremock::{
+        Mock, MockServer, Request, ResponseTemplate,
+        matchers::{body_partial_json, header, method, path, query_param},
+    };
+
+    use crate::{
+        application::ports::{DriveDirInput, MediaLibraryRepository},
+        domain::media::MediaType,
+        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
+    };
+
+    let data_dir = TempServerDataDir::new();
+    seed_valid_pan123_token(&data_dir, "pan123-a", "token-a");
+
+    let open_api = MockServer::start().await;
+    let tmdb_mock = MockServer::start().await;
+    let emby_mock = MockServer::start().await;
+    let console_port = free_port();
+    let media_port = free_port();
+    let local_dir = data_dir.path().join("local");
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+  strm_path_prefix: "/strm"
+telegram:
+  bot_token: ""
+  user_id: 0
+tmdb:
+  api_key: "tmdb-k"
+drives:
+  - id: "pan123-a"
+    name: "主盘 A"
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: "/lib-a"
+    username: "alice"
+    password: "pw"
+emby:
+  enable: true
+  server_url: "{}"
+  api_key: "emby-k"
+  path_mapping:
+    local_prefix: "{}"
+    emby_prefix: "/emby"
+library:
+  local_path: "{}"
+"#,
+        emby_mock.uri(),
+        local_dir.display(),
+        local_dir.display()
+    ));
+
+    // Pre-seed stale cached dir id 999 in SQLite before starting server
+    let stale_remote_dir = "/lib-a/电影/欧美/Interstellar (2014) {tmdb-157336}";
+    let db_dir_str = data_dir.path().join("db").to_str().unwrap().to_owned();
+    let seed_db = super::super::connect_db(&db_dir_str).await.unwrap();
+    let seed_repo = SeaOrmMediaLibraryRepository::new(seed_db.clone());
+    seed_repo
+        .upsert_drive_dirs(
+            "pan123-a",
+            &[DriveDirInput {
+                remote_file_id: "999".to_owned(),
+                parent_remote_file_id: None,
+                file_name: "Interstellar (2014) {tmdb-157336}".to_owned(),
+                remote_path: stale_remote_dir.to_owned(),
+            }],
+        )
+        .await
+        .unwrap();
+    drop(seed_repo);
+    let _ = seed_db.close().await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/share/get"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": {
+                "Next": "-1",
+                "InfoList": [{
+                    "fileId": 55,
+                    "filename": "Interstellar.2014.mkv",
+                    "type": 0,
+                    "size": 4096,
+                    "etag": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                    "parentFileId": 0,
+                    "trashed": 0
+                }]
+            }
+        })))
+        .mount(&open_api)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .and(query_param("query", "Interstellar"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{"id": 157336, "title": "Interstellar", "original_title": "Interstellar", "release_date": "2014-11-05"}]
+        })))
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/157336"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 157336,
+            "title": "Interstellar",
+            "origin_country": ["US"],
+            "release_date": "2014-11-05"
+        })))
+        .mount(&tmdb_mock)
+        .await;
+
+    // 1. Upload to stale dir 999 returns pan123 code 5066 (AppError::NotFound)
+    Mock::given(method("POST"))
+        .and(path("/upload/v2/file/create"))
+        .and(header("Authorization", "Bearer token-a"))
+        .and(body_partial_json(
+            serde_json::json!({ "parentFileID": 999 }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 5066,
+            "message": "parent dir deleted",
+            "data": null
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+
+    // 2. Healing ensures directory chain -> returns fresh dirID 7001
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param("parentFileId", "0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": {
+                "lastFileId": -1,
+                "fileList": [
+                    {"fileId": 10, "filename": "lib-a", "type": 1, "size": 0, "etag": "e10", "parentFileId": 0, "trashed": 0}
+                ]
+            }
+        })))
+        .mount(&open_api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param("parentFileId", "10"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": {
+                "lastFileId": -1,
+                "fileList": [
+                    {"fileId": 11, "filename": "电影", "type": 1, "size": 0, "etag": "e11", "parentFileId": 10, "trashed": 0}
+                ]
+            }
+        })))
+        .mount(&open_api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param("parentFileId", "11"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": {
+                "lastFileId": -1,
+                "fileList": [
+                    {"fileId": 12, "filename": "欧美", "type": 1, "size": 0, "etag": "e12", "parentFileId": 11, "trashed": 0}
+                ]
+            }
+        })))
+        .mount(&open_api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param("parentFileId", "12"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "lastFileId": -1, "fileList": [] }
+        })))
+        .mount(&open_api)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/upload/v1/file/mkdir"))
+        .respond_with(|req: &Request| {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            assert_eq!(body["parentID"], 12);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "dirID": 7001 }
+            }))
+        })
+        .expect(1)
+        .mount(&open_api)
+        .await;
+
+    // 3. Single retry against fresh dirID 7001 succeeds with fileID 8002
+    Mock::given(method("POST"))
+        .and(path("/upload/v2/file/create"))
+        .and(header("Authorization", "Bearer token-a"))
+        .and(body_partial_json(
+            serde_json::json!({ "parentFileID": 7001 }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "Reuse": true, "fileID": 8002 }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/emby/Library/Media/Updated"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&emby_mock)
+        .await;
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(open_api.uri()),
+            tmdb_base_url: Some(tmdb_mock.uri()),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+
+    let resp = client
+        .post(format!("{console_base}/api/shares/import"))
+        .json(&serde_json::json!({ "url": "https://www.123684.com/s/stale1?pwd=123" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+    let db = super::super::connect_db(&db_dir_str).await.unwrap();
+    let repo = SeaOrmMediaLibraryRepository::new(db);
+    assert_eq!(
+        repo.resolve_drive_dir_id("pan123-a", stale_remote_dir)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("7001")
+    );
+    let records = repo
+        .find_media_library_files(MediaType::Movie, 157336, None, None)
+        .await
+        .unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].drive_file.remote_file_id, "8002");
+
+    let strm_path =
+        local_dir.join("电影/欧美/Interstellar (2014) {tmdb-157336}/Interstellar.2014.strm");
+    assert!(
+        fs::read_to_string(&strm_path)
+            .unwrap()
+            .contains(&format!("?media_file_id={}", records[0].library_file.id))
+    );
+
+    emby_mock.verify().await;
+    open_api.verify().await;
+    shutdown_test_server(trigger_tx, server_task).await;
+}
+
+#[tokio::test]
+async fn e2e_cross_drive_upgrade_trashes_old_marks_orphaned_on_failure_and_serializes_concurrent_tmdb()
+ {
+    use std::sync::atomic::AtomicI64;
+    use wiremock::{
+        Mock, MockServer, Request, ResponseTemplate,
+        matchers::{body_partial_json, header, method, path, query_param, query_param_is_missing},
+    };
+
+    use crate::{
+        application::ports::MediaLibraryRepository,
+        domain::{library::LibraryFileRole, media::MediaType},
+        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
+    };
+
+    let data_dir = TempServerDataDir::new();
+    seed_valid_pan123_token(&data_dir, "pan123-a", "token-a");
+    seed_valid_pan123_token(&data_dir, "pan123-b", "token-b");
+
+    let open_api = MockServer::start().await;
+    let subtitle_cdn = MockServer::start().await;
+    let tmdb_mock = MockServer::start().await;
+    let emby_mock = MockServer::start().await;
+    let console_port = free_port();
+    let media_port = free_port();
+    let local_dir = data_dir.path().join("local");
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+  strm_path_prefix: "/strm"
+telegram:
+  bot_token: ""
+  user_id: 0
+tmdb:
+  api_key: "tmdb-k"
+drives:
+  - id: "pan123-a"
+    name: "盘 A"
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: "/lib-a"
+    username: "alice"
+    password: "pw"
+  - id: "pan123-b"
+    name: "盘 B"
+    provider: pan123
+    enabled: true
+    priority: 50
+    remote_path: "/lib-b"
+    username: "bob"
+    password: "pw"
+emby:
+  enable: true
+  server_url: "{}"
+  api_key: "emby-k"
+  path_mapping:
+    local_prefix: "{}"
+    emby_prefix: "/emby"
+library:
+  local_path: "{}"
+"#,
+        emby_mock.uri(),
+        local_dir.display(),
+        local_dir.display()
+    ));
+
+    // Share payloads:
+    // - inc1: Inception 1000 + zh.srt
+    // - inc2: Inception 5000 (no subtitle)
+    // - inc3: Inception 9000 (no subtitle)
+    // - mat_small: Matrix 2000
+    // - mat_large: Matrix 4000
+    Mock::given(method("GET"))
+        .and(path("/api/share/get"))
+        .respond_with(|req: &Request| {
+            let key = req
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "ShareKey")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let items = match key.as_str() {
+                "inc1" => vec![
+                    serde_json::json!({
+                        "fileId": 10, "filename": "Inception.2010.mkv", "type": 0,
+                        "size": 1000, "etag": "11111111111111111111111111111111",
+                        "parentFileId": 0, "trashed": 0
+                    }),
+                    serde_json::json!({
+                        "fileId": 11, "filename": "Inception.2010.zh.srt", "type": 0,
+                        "size": 25, "etag": "22222222222222222222222222222222",
+                        "parentFileId": 0, "trashed": 0
+                    }),
+                ],
+                "inc2" => vec![serde_json::json!({
+                    "fileId": 20, "filename": "Inception.2010.mkv", "type": 0,
+                    "size": 5000, "etag": "33333333333333333333333333333333",
+                    "parentFileId": 0, "trashed": 0
+                })],
+                "inc3" => vec![serde_json::json!({
+                    "fileId": 30, "filename": "Inception.2010.mkv", "type": 0,
+                    "size": 9000, "etag": "44444444444444444444444444444444",
+                    "parentFileId": 0, "trashed": 0
+                })],
+                "mat_small" => vec![serde_json::json!({
+                    "fileId": 40, "filename": "The.Matrix.1999.mkv", "type": 0,
+                    "size": 2000, "etag": "55555555555555555555555555555555",
+                    "parentFileId": 0, "trashed": 0
+                })],
+                _ => vec![serde_json::json!({
+                    "fileId": 50, "filename": "The.Matrix.1999.mkv", "type": 0,
+                    "size": 4000, "etag": "66666666666666666666666666666666",
+                    "parentFileId": 0, "trashed": 0
+                })],
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "Next": "-1", "InfoList": items }
+            }))
+        })
+        .mount(&open_api)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .and(query_param("query", "Inception"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{"id": 27205, "title": "Inception", "original_title": "Inception", "release_date": "2010-07-16"}]
+        })))
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/27205"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 27205,
+            "title": "Inception",
+            "origin_country": ["US"],
+            "release_date": "2010-07-16"
+        })))
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/search/movie"))
+        .and(query_param("query", "The Matrix"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": [{"id": 603, "title": "The Matrix", "original_title": "The Matrix", "release_date": "1999-03-30"}]
+        })))
+        .mount(&tmdb_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/movie/603"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 603,
+            "title": "The Matrix",
+            "origin_country": ["US"],
+            "release_date": "1999-03-30"
+        })))
+        .mount(&tmdb_mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "lastFileId": -1, "fileList": [] }
+        })))
+        .mount(&open_api)
+        .await;
+
+    let next_dir_id = Arc::new(AtomicI64::new(6000));
+    Mock::given(method("POST"))
+        .and(path("/upload/v1/file/mkdir"))
+        .respond_with(move |_req: &Request| {
+            let id = next_dir_id.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "dirID": id }
+            }))
+        })
+        .mount(&open_api)
+        .await;
+
+    // Upload mocks per drive & size
+    Mock::given(method("POST"))
+        .and(path("/upload/v2/file/create"))
+        .and(header("Authorization", "Bearer token-a"))
+        .and(body_partial_json(serde_json::json!({ "size": 1000 })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0, "message": "ok", "data": { "Reuse": true, "fileID": 9101 }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/upload/v2/file/create"))
+        .and(header("Authorization", "Bearer token-a"))
+        .and(body_partial_json(serde_json::json!({ "size": 25 })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0, "message": "ok", "data": { "Reuse": true, "fileID": 9102 }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/upload/v2/file/create"))
+        .and(header("Authorization", "Bearer token-b"))
+        .and(body_partial_json(serde_json::json!({ "size": 5000 })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0, "message": "ok", "data": { "Reuse": true, "fileID": 9201 }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/upload/v2/file/create"))
+        .and(header("Authorization", "Bearer token-a"))
+        .and(body_partial_json(serde_json::json!({ "size": 9000 })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0, "message": "ok", "data": { "Reuse": true, "fileID": 9103 }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+
+    // Matrix concurrent upload mocks (2000 & 4000) with slight delay to expose any missing lock
+    let next_mat_id = Arc::new(AtomicI64::new(9300));
+    Mock::given(method("POST"))
+        .and(path("/upload/v2/file/create"))
+        .and(header("Authorization", "Bearer token-a"))
+        .and(body_partial_json(
+            serde_json::json!({ "filename": "The Matrix.1999.mkv" }),
+        ))
+        .respond_with(move |_req: &Request| {
+            let id = next_mat_id.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(80))
+                .set_body_json(serde_json::json!({
+                    "code": 0, "message": "ok", "data": { "Reuse": true, "fileID": id }
+                }))
+        })
+        .mount(&open_api)
+        .await;
+
+    // Subtitle download for inc1
+    Mock::given(method("GET"))
+        .and(path("/api/v1/file/download_info"))
+        .and(query_param("fileId", "9102"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "downloadUrl": format!("{}/sub/9102.srt", subtitle_cdn.uri()) }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/sub/9102.srt"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("1\n00:00:01\n"))
+        .expect(1)
+        .mount(&subtitle_cdn)
+        .await;
+
+    // Trash on pan123-a succeeds and receives old video (9101) + subtitle (9102)
+    let trashed_a_ids = Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
+    Mock::given(method("POST"))
+        .and(path("/api/v1/file/trash"))
+        .and(header("Authorization", "Bearer token-a"))
+        .respond_with({
+            let trashed_a_ids = trashed_a_ids.clone();
+            move |req: &Request| {
+                let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                if let Some(arr) = body["fileIDs"].as_array() {
+                    trashed_a_ids
+                        .lock()
+                        .unwrap()
+                        .extend(arr.iter().filter_map(|v| v.as_i64()));
+                }
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "code": 0, "message": "ok", "data": null
+                }))
+            }
+        })
+        .mount(&open_api)
+        .await;
+
+    // Trash on pan123-b returns an API error to test orphan flagging without rolling back new import
+    Mock::given(method("POST"))
+        .and(path("/api/v1/file/trash"))
+        .and(header("Authorization", "Bearer token-b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 40001, "message": "remote trash error", "data": null
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+
+    let emby_updates = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    Mock::given(method("POST"))
+        .and(path("/emby/Library/Media/Updated"))
+        .respond_with({
+            let emby_updates = emby_updates.clone();
+            move |req: &Request| {
+                let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                if let Some(arr) = body["Updates"].as_array() {
+                    emby_updates.lock().unwrap().extend(arr.clone());
+                }
+                ResponseTemplate::new(204)
+            }
+        })
+        .mount(&emby_mock)
+        .await;
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(open_api.uri()),
+            tmdb_base_url: Some(tmdb_mock.uri()),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+
+    // Step 1: Import inc1 (size 1000 + .zh.srt) onto pan123-a
+    let r1 = client
+        .post(format!("{console_base}/api/shares/import"))
+        .json(&serde_json::json!({ "url": "https://www.123684.com/s/inc1?pwd=123" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), reqwest::StatusCode::OK);
+    let inc_dir = local_dir.join("电影/欧美/Inception (2010) {tmdb-27205}");
+    let inc_strm = inc_dir.join("Inception.2010.strm");
+    let inc_sub = inc_dir.join("Inception.2010.zh.srt");
+    assert!(inc_strm.exists());
+    assert_eq!(fs::read_to_string(&inc_sub).unwrap(), "1\n00:00:01\n");
+
+    // Step 2: Reorder so pan123-b is primary -> upgrade inc2 (size 5000, no sub)
+    let reorder1 = client
+        .put(format!("{console_base}/api/drives/reorder"))
+        .json(&serde_json::json!({ "drive_ids": ["pan123-b", "pan123-a"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reorder1.status(), reqwest::StatusCode::OK);
+
+    let r2 = client
+        .post(format!("{console_base}/api/shares/import"))
+        .json(&serde_json::json!({ "url": "https://www.123684.com/s/inc2?pwd=123" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), reqwest::StatusCode::OK);
+
+    // Old .zh.srt deleted locally & trashed remotely on pan123-a (9101 + 9102)
+    assert!(
+        !inc_sub.exists(),
+        "obsolete local subtitle should be removed"
+    );
+    {
+        let mut ids = trashed_a_ids.lock().unwrap().clone();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![9101, 9102]);
+    }
+    {
+        let updates = emby_updates.lock().unwrap();
+        assert!(updates.iter().any(|u| {
+            u["UpdateType"] == "Deleted"
+                && u["Path"]
+                    == "/emby/电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.zh.srt"
+        }));
+    }
+
+    // Step 3: Reorder back so pan123-a is primary -> upgrade inc3 (size 9000); pan123-b trash fails 500
+    let reorder2 = client
+        .put(format!("{console_base}/api/drives/reorder"))
+        .json(&serde_json::json!({ "drive_ids": ["pan123-a", "pan123-b"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reorder2.status(), reqwest::StatusCode::OK);
+
+    let r3 = client
+        .post(format!("{console_base}/api/shares/import"))
+        .json(&serde_json::json!({ "url": "https://www.123684.com/s/inc3?pwd=123" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), reqwest::StatusCode::OK);
+
+    let db_dir_str = data_dir.path().join("db").to_str().unwrap().to_owned();
+    let db = super::super::connect_db(&db_dir_str).await.unwrap();
+    let repo = SeaOrmMediaLibraryRepository::new(db);
+
+    let inc_records = repo
+        .find_media_library_files(MediaType::Movie, 27205, None, None)
+        .await
+        .unwrap();
+    assert_eq!(inc_records.len(), 1);
+    assert_eq!(
+        inc_records[0].library_file.file_role,
+        LibraryFileRole::Video
+    );
+    assert_eq!(inc_records[0].library_file.size, 9000);
+    assert_eq!(inc_records[0].drive_file.drive_id, "pan123-a");
+    assert_eq!(inc_records[0].drive_file.remote_file_id, "9103");
+    assert!(fs::read_to_string(&inc_strm).unwrap().contains(&format!(
+        "?media_file_id={}",
+        inc_records[0].library_file.id
+    )));
+
+    // Old pan123-a files (9101, 9102) were deleted from DB; pan123-b (9201) is flagged orphaned
+    let drive_a_files = repo.list_drive_files_by_drive("pan123-a").await.unwrap();
+    assert!(
+        !drive_a_files
+            .iter()
+            .any(|f| f.remote_file_id == "9101" || f.remote_file_id == "9102")
+    );
+    let drive_b_files = repo.list_drive_files_by_drive("pan123-b").await.unwrap();
+    let orphaned_9201 = drive_b_files
+        .iter()
+        .find(|f| f.remote_file_id == "9201")
+        .expect("replaced drive_file 9201 on pan123-b must be retained as orphaned");
+    assert!(orphaned_9201.is_orphaned);
+    assert!(orphaned_9201.orphaned_reason.is_some());
+
+    // Step 4: Concurrent same-TMDB imports (The Matrix 2000 & 4000) serialize cleanly -> winner size 4000
+    let (mat_a, mat_b) = tokio::join!(
+        client
+            .post(format!("{console_base}/api/shares/import"))
+            .json(&serde_json::json!({ "url": "https://www.123684.com/s/mat_small?pwd=123" }))
+            .send(),
+        client
+            .post(format!("{console_base}/api/shares/import"))
+            .json(&serde_json::json!({ "url": "https://www.123684.com/s/mat_large?pwd=123" }))
+            .send()
+    );
+    assert_eq!(mat_a.unwrap().status(), reqwest::StatusCode::OK);
+    assert_eq!(mat_b.unwrap().status(), reqwest::StatusCode::OK);
+
+    let mat_records = repo
+        .find_media_library_files(MediaType::Movie, 603, None, None)
+        .await
+        .unwrap();
+    assert_eq!(mat_records.len(), 1);
+    assert_eq!(mat_records[0].library_file.size, 4000);
+    let mat_strm = fs::read_to_string(
+        local_dir.join("电影/欧美/The Matrix (1999) {tmdb-603}/The Matrix.1999.strm"),
+    )
+    .unwrap();
+    assert!(mat_strm.contains(&format!(
+        "?media_file_id={}",
+        mat_records[0].library_file.id
+    )));
+
+    subtitle_cdn.verify().await;
+    open_api.verify().await;
+    shutdown_test_server(trigger_tx, server_task).await;
+}

@@ -264,7 +264,6 @@ pub trait MediaLibraryRepository: Send + Sync {
         new_drive_file_id: i64,
     ) -> AppResult<Option<DriveFileRecord>>;
 
-    #[cfg_attr(not(test), allow(dead_code))]
     async fn mark_drive_file_orphaned(&self, drive_file_id: i64, reason: &str) -> AppResult<()>;
 
     #[cfg_attr(not(test), allow(dead_code))]

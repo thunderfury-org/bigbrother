@@ -1,3 +1,7 @@
+use crate::application::import::library::has_equal_or_larger_video;
+use crate::application::import::transfer_save::ImportTargetMedia;
+use crate::application::ports::MediaItemUpsert;
+use crate::domain::library::import_paths::{CATEGORY_MOVIE, get_subcategory};
 use crate::domain::{
     import::{
         MovieDetail,
@@ -9,10 +13,7 @@ use crate::domain::{
 };
 use tracing::info;
 
-use super::{ImportedMedia, TransferWorkflow};
-use crate::application::import::library::{
-    existing_records_to_legacy_files, has_equal_or_larger_video, join_remote_dir,
-};
+use super::{ImportRouteContext, ImportedMedia, TransferWorkflow};
 use crate::{error::AppResult, log_time};
 
 impl TransferWorkflow {
@@ -20,6 +21,7 @@ impl TransferWorkflow {
         &self,
         detail: &MovieDetail,
         media_files: &[&MediaFile],
+        route: &ImportRouteContext,
     ) -> AppResult<Option<ImportedMedia>> {
         let (_drive_guards, _media_guard) = self
             .acquire_import_media_locks(MediaType::Movie, detail.id)
@@ -42,44 +44,47 @@ impl TransferWorkflow {
             return Ok(None);
         }
 
-        let drive = self.primary_drive()?;
+        let candidates = self.candidate_drives_for_route(route, &media_file.video.hash)?;
         let rel_dir = get_movie_path_in_library("", detail)
             .trim_start_matches('/')
             .to_owned();
-        let movie_path = join_remote_dir(&drive.remote_path, &rel_dir);
-        let movie_dir_id = self
-            .resolve_or_ensure_drive_dir(&drive, &movie_path)
-            .await?;
-        let (existing_files, existing_file_ids) =
-            existing_records_to_legacy_files(&existing_records);
+        let year = get_year_from_date(detail.release_date.as_str());
+        let target = ImportTargetMedia {
+            media_item: MediaItemUpsert {
+                media_type: MediaType::Movie,
+                tmdb_id: detail.id,
+                title: detail.title.clone(),
+                original_title: (!detail.original_title.trim().is_empty())
+                    .then(|| detail.original_title.clone()),
+                year: (!year.trim().is_empty()).then(|| year.to_owned()),
+                category: Some(CATEGORY_MOVIE.to_owned()),
+                subcategory: Some(get_subcategory(&detail.origin_country).to_owned()),
+                library_dir_rel_path: rel_dir.clone(),
+            },
+            episode: None,
+        };
 
-        let name_prefix = format!(
-            "{}.{}.",
-            detail.title,
-            get_year_from_date(detail.release_date.as_str()),
-        );
-        let saved_filename = self
+        let name_prefix = format!("{}.{}.", detail.title, year);
+        let saved = self
             .transfer_media_file(
-                &drive,
-                &movie_path,
-                &movie_dir_id,
+                &candidates,
+                &target,
+                &rel_dir,
                 name_prefix.as_str(),
                 media_file,
+                route,
             )
             .await?;
-        self.cleanup_replaced_movie_files(
-            movie_path.as_str(),
-            &existing_files,
-            &existing_file_ids,
-            &saved_filename,
-        )
-        .await?;
+        if let Some(saved) = &saved {
+            self.cleanup_replaced_media_files(&existing_records, saved)
+                .await?;
+        }
         Ok(Some(ImportedMedia::Movie {
             title: detail.title.to_owned(),
-            year: get_year_from_date(detail.release_date.as_str()).to_owned(),
+            year: year.to_owned(),
             size: media_file.video.size,
             cost: start_time.elapsed(),
-            has_failed: saved_filename.is_none(),
+            has_failed: saved.is_none(),
         }))
     }
 }

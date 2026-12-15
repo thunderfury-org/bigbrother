@@ -17,9 +17,10 @@ use crate::{
         library_locks::LibraryLockCoordinator,
         ports::{
             CommitLibraryFileInput, DriveDirInput, DriveFileUpsert, DriveRegistry,
-            EpisodeSlotInput, LibraryFileMetadataInput, LibraryGateway, MediaItemUpsert,
+            EpisodeSlotInput, LibraryFileMetadataInput, LibraryGateway, LibraryMediaUpdate,
+            LibraryMediaUpdateKind, LibraryUpdateNotifierHandle, MediaItemUpsert,
             MediaLibraryRepository, NoopLibraryUpdateNotifier, RegisteredDrive,
-            ShareSaveFileRequest,
+            ShareSaveFileRequest, library_update::test_support::RecordingLibraryUpdateNotifier,
         },
     },
     domain::{
@@ -28,7 +29,7 @@ use crate::{
             LibraryFile, MovieDetail, Season, TvDetail,
             inner::{Media, MediaFile},
         },
-        library::LibraryFileRole,
+        library::{LibraryFileRole, StrmTarget, parse_strm_target},
         media::{MediaType, Metadata},
         share::{FileHash, RawFile},
     },
@@ -108,14 +109,12 @@ struct FakeGatewayState {
     fail_trash: Option<String>,
     dir_ids_by_path: HashMap<String, String>,
     next_dir_id: u64,
-    next_file_id: u64,
     upload_none_names: HashSet<String>,
     save_share_none_names: HashSet<String>,
     fail_upload_not_found_remaining_for_dir: HashMap<String, usize>,
     upload_delay: Duration,
     ensure_dir_calls: Vec<String>,
     list_files_calls: Vec<String>,
-    list_dir_ids_calls: Vec<String>,
     upload_calls: Vec<(String, String, FileHash, u64)>,
     save_share_calls: Vec<(String, String, String)>,
     invalidated_caches: Vec<(String, String)>,
@@ -136,7 +135,6 @@ impl Default for ConfigurableFakeGateway {
         Self {
             state: Arc::new(Mutex::new(FakeGatewayState {
                 next_dir_id: 100,
-                next_file_id: 1000,
                 ..Default::default()
             })),
             ensure_dir_gate: None,
@@ -160,9 +158,28 @@ impl ConfigurableFakeGateway {
         self
     }
 
+    fn set_save_share_none(&self, name: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .save_share_none_names
+            .insert(name.to_owned());
+    }
+
+    fn set_upload_none(&self, name: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .upload_none_names
+            .insert(name.to_owned());
+    }
+
+    fn set_fail_trash(&self, msg: Option<&str>) {
+        self.state.lock().unwrap().fail_trash = msg.map(str::to_owned);
+    }
+
     fn list_call_count(&self) -> usize {
-        let s = self.state.lock().unwrap();
-        s.list_files_calls.len() + s.list_dir_ids_calls.len()
+        self.state.lock().unwrap().list_files_calls.len()
     }
 
     fn ensure_dir_calls(&self) -> Vec<String> {
@@ -171,6 +188,18 @@ impl ConfigurableFakeGateway {
 
     fn upload_calls(&self) -> Vec<(String, String, FileHash, u64)> {
         self.state.lock().unwrap().upload_calls.clone()
+    }
+
+    fn save_share_calls(&self) -> Vec<(String, String, String)> {
+        self.state.lock().unwrap().save_share_calls.clone()
+    }
+
+    fn trashed_calls(&self) -> Vec<Vec<String>> {
+        self.state.lock().unwrap().trashed.clone()
+    }
+
+    fn downloads(&self) -> Vec<(String, String)> {
+        self.state.lock().unwrap().downloads.clone()
     }
 
     fn invalidated_caches(&self) -> Vec<(String, String)> {
@@ -235,22 +264,6 @@ impl LibraryGateway for ConfigurableFakeGateway {
         Ok(id)
     }
 
-    async fn list_library_dir_ids(&self, dir_id: &str) -> AppResult<HashMap<String, String>> {
-        let mut s = self.state.lock().unwrap();
-        s.list_dir_ids_calls.push(dir_id.to_owned());
-        if s.fail_on_list {
-            return Err(AppError::Internal(
-                "list_library_dir_ids should not be called".to_owned(),
-            ));
-        }
-        Ok(HashMap::new())
-    }
-
-    async fn mkdir_library_dir(&self, parent_dir_id: &str, folder_name: &str) -> AppResult<String> {
-        self.ensure_dir(&format!("{parent_dir_id}/{folder_name}"))
-            .await
-    }
-
     async fn trash_library_files(&self, file_ids: &[String]) -> AppResult<()> {
         let mut s = self.state.lock().unwrap();
         if let Some(err) = &s.fail_trash {
@@ -304,8 +317,9 @@ impl LibraryGateway for ConfigurableFakeGateway {
             return Ok(None);
         }
 
-        s.next_file_id += 1;
-        Ok(Some(s.next_file_id.to_string()))
+        static NEXT_FILE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1000);
+        let id = NEXT_FILE_ID.fetch_add(1, Ordering::Relaxed) + 1;
+        Ok(Some(id.to_string()))
     }
 
     async fn save_from_share(&self, request: &ShareSaveFileRequest) -> AppResult<Option<String>> {
@@ -346,8 +360,10 @@ impl LibraryGateway for ConfigurableFakeGateway {
             return Ok(None);
         }
 
-        s.next_file_id += 1;
-        Ok(Some(s.next_file_id.to_string()))
+        static NEXT_SHARE_FILE_ID: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(50_000);
+        let id = NEXT_SHARE_FILE_ID.fetch_add(1, Ordering::Relaxed) + 1;
+        Ok(Some(id.to_string()))
     }
 
     async fn download_library_file(&self, file_id: &str, local_path: &str) -> AppResult<()> {
@@ -448,6 +464,22 @@ fn build_workflow(
     locks: LibraryLockCoordinator,
     local_dir: &TempDirGuard,
 ) -> TransferWorkflow {
+    build_workflow_with_notifier(
+        registry,
+        repo,
+        locks,
+        local_dir,
+        Arc::new(NoopLibraryUpdateNotifier),
+    )
+}
+
+fn build_workflow_with_notifier(
+    registry: TestDriveRegistry,
+    repo: SeaOrmMediaLibraryRepository,
+    locks: LibraryLockCoordinator,
+    local_dir: &TempDirGuard,
+    notifier: LibraryUpdateNotifierHandle,
+) -> TransferWorkflow {
     TransferWorkflow::new(
         Arc::new(registry),
         Arc::new(repo),
@@ -458,7 +490,7 @@ fn build_workflow(
             local_dir.str_path(),
             "http://127.0.0.1:18080/d".to_owned(),
         ),
-        Arc::new(NoopLibraryUpdateNotifier),
+        notifier,
     )
 }
 
@@ -1030,4 +1062,930 @@ async fn slice3_stale_dir_not_found_invalidates_db_and_gateway_cache_and_retries
     assert!(matches!(err, AppError::NotFound(_)));
     assert_eq!(gw_cap.ensure_dir_calls(), vec![other_dir.to_owned()]);
     assert_eq!(gw_cap.upload_calls().len(), 2);
+}
+
+#[tokio::test]
+async fn slice4_share_route_prefers_matching_provider_by_priority_then_falls_back_to_hash_compatible_drives()
+ {
+    let db = connect_in_memory_test_db().await;
+    let repo = SeaOrmMediaLibraryRepository::new(db);
+    let local_dir = TempDirGuard::new();
+    let locks = LibraryLockCoordinator::new();
+
+    let gw_disabled = ConfigurableFakeGateway::default();
+    let gw_pan123_low = ConfigurableFakeGateway::default();
+    let gw_pan123_high = ConfigurableFakeGateway::default();
+    let gw_pan115 = ConfigurableFakeGateway::default();
+    let gw_quark = ConfigurableFakeGateway::default();
+
+    // Part A: pan123-high misses share save -> falls back to pan123-low (matching provider) by priority
+    gw_pan123_high.set_save_share_none("Inception.2010.mkv");
+    // Part B: both pan123 drives miss share save for Interstellar -> pan115 skipped (Sha1-only), quark handles Md5
+    gw_pan123_high.set_save_share_none("Interstellar.2014.mkv");
+    gw_pan123_low.set_save_share_none("Interstellar.2014.mkv");
+
+    let registry = TestDriveRegistry::from_drives(vec![
+        (
+            false,
+            registered_drive(
+                "pan123-disabled",
+                DriveProviderKind::Pan123,
+                500,
+                "/MediaDisabled",
+                gw_disabled.clone(),
+            ),
+        ),
+        (
+            true,
+            registered_drive(
+                "pan123-low",
+                DriveProviderKind::Pan123,
+                50,
+                "/Media123Low",
+                gw_pan123_low.clone(),
+            ),
+        ),
+        (
+            true,
+            registered_drive(
+                "pan115-sha1",
+                DriveProviderKind::Pan115,
+                180,
+                "/Media115",
+                gw_pan115.clone(),
+            ),
+        ),
+        (
+            true,
+            registered_drive(
+                "quark-md5",
+                DriveProviderKind::Quark,
+                120,
+                "/MediaQuark",
+                gw_quark.clone(),
+            ),
+        ),
+        (
+            true,
+            registered_drive(
+                "pan123-high",
+                DriveProviderKind::Pan123,
+                200,
+                "/Media123High",
+                gw_pan123_high.clone(),
+            ),
+        ),
+    ]);
+
+    let workflow = build_workflow(registry, repo, locks, &local_dir);
+
+    let mut inception = make_media_file(
+        "Inception.2010.mkv",
+        "md5",
+        "11111111111111111111111111111111",
+        2000,
+    );
+    inception.video.id = Some(901);
+    inception.subtitles.push(make_raw(
+        "Inception.2010.zh.srt",
+        "md5",
+        "22222222222222222222222222222222",
+        100,
+    ));
+
+    workflow
+        .import_groups_with_route(
+            vec![Media::Movie {
+                detail: movie_detail(27205, "Inception", "2010-07-16"),
+                files: vec![inception],
+            }],
+            Vec::new(),
+            ImportRouteContext::for_share(
+                DriveProviderKind::Pan123,
+                "https://www.123pan.com/s/abc-inception",
+            ),
+        )
+        .await
+        .unwrap();
+
+    assert!(gw_disabled.save_share_calls().is_empty());
+    assert!(gw_disabled.upload_calls().is_empty());
+    assert_eq!(gw_pan123_high.save_share_calls().len(), 1);
+    assert_eq!(gw_pan123_low.save_share_calls().len(), 2); // video + subtitle on same winning drive
+    assert!(gw_pan115.upload_calls().is_empty());
+    assert!(gw_quark.upload_calls().is_empty());
+
+    let mut interstellar = make_media_file(
+        "Interstellar.2014.mkv",
+        "md5",
+        "33333333333333333333333333333333",
+        3000,
+    );
+    interstellar.video.id = Some(902);
+    interstellar.subtitles.push(make_raw(
+        "Interstellar.2014.zh.srt",
+        "md5",
+        "44444444444444444444444444444444",
+        120,
+    ));
+
+    workflow
+        .import_groups_with_route(
+            vec![Media::Movie {
+                detail: movie_detail(157336, "Interstellar", "2014-11-05"),
+                files: vec![interstellar],
+            }],
+            Vec::new(),
+            ImportRouteContext::for_share(
+                DriveProviderKind::Pan123,
+                "https://www.123pan.com/s/def-interstellar",
+            ),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(gw_pan123_high.save_share_calls().len(), 2);
+    assert_eq!(gw_pan123_low.save_share_calls().len(), 3);
+    assert!(gw_pan115.upload_calls().is_empty());
+    assert_eq!(gw_quark.upload_calls().len(), 2); // video + subtitle fallback on Md5-capable quark
+}
+
+#[tokio::test]
+async fn slice4_hash_only_route_tries_hash_compatible_enabled_drives_in_priority_order() {
+    let db = connect_in_memory_test_db().await;
+    let repo = SeaOrmMediaLibraryRepository::new(db);
+    let local_dir = TempDirGuard::new();
+    let locks = LibraryLockCoordinator::new();
+
+    let gw_disabled = ConfigurableFakeGateway::default();
+    let gw_quark_md5_only = ConfigurableFakeGateway::default();
+    let gw_pan115_high = ConfigurableFakeGateway::default();
+    let gw_pan123_low = ConfigurableFakeGateway::default();
+
+    gw_pan115_high.set_upload_none("Breaking Bad.2008.S01E01.mkv");
+
+    let registry = TestDriveRegistry::from_drives(vec![
+        (
+            false,
+            registered_drive(
+                "pan115-disabled",
+                DriveProviderKind::Pan115,
+                999,
+                "/Disabled",
+                gw_disabled.clone(),
+            ),
+        ),
+        (
+            true,
+            registered_drive(
+                "quark-md5-top",
+                DriveProviderKind::Quark,
+                300,
+                "/Quark",
+                gw_quark_md5_only.clone(),
+            ),
+        ),
+        (
+            true,
+            registered_drive(
+                "pan115-sha1-high",
+                DriveProviderKind::Pan115,
+                250,
+                "/Pan115",
+                gw_pan115_high.clone(),
+            ),
+        ),
+        (
+            true,
+            registered_drive(
+                "pan123-both-low",
+                DriveProviderKind::Pan123,
+                100,
+                "/Pan123",
+                gw_pan123_low.clone(),
+            ),
+        ),
+    ]);
+
+    let workflow = build_workflow(registry, repo, locks, &local_dir);
+
+    let mut s1 = BTreeMap::new();
+    s1.insert(
+        1,
+        vec![make_media_file(
+            "Breaking.Bad.S01E01.mkv",
+            "sha1",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            1800,
+        )],
+    );
+    let mut seasons = BTreeMap::new();
+    seasons.insert(1, s1);
+
+    workflow
+        .import_groups_with_route(
+            vec![Media::Tv {
+                detail: tv_detail(1396, "Breaking Bad", "2008-01-20", 7),
+                files: seasons,
+            }],
+            Vec::new(),
+            ImportRouteContext::hash_only(),
+        )
+        .await
+        .unwrap();
+
+    assert!(gw_disabled.upload_calls().is_empty());
+    assert!(gw_quark_md5_only.upload_calls().is_empty());
+    assert_eq!(gw_pan115_high.upload_calls().len(), 1);
+    assert_eq!(gw_pan123_low.upload_calls().len(), 1);
+}
+
+#[tokio::test]
+async fn slice5_commits_db_bindings_writes_local_id_strm_and_downloads_subtitles() {
+    let db = connect_in_memory_test_db().await;
+    let repo = SeaOrmMediaLibraryRepository::new(db);
+    let local_dir = TempDirGuard::new();
+    let locks = LibraryLockCoordinator::new();
+    let notifier = RecordingLibraryUpdateNotifier::default();
+
+    let gw = ConfigurableFakeGateway::default();
+    let registry = TestDriveRegistry::single(registered_drive(
+        "pan123-a",
+        DriveProviderKind::Pan123,
+        100,
+        "/MediaA",
+        gw.clone(),
+    ));
+    let workflow = build_workflow_with_notifier(
+        registry,
+        repo.clone(),
+        locks,
+        &local_dir,
+        Arc::new(notifier.clone()),
+    );
+
+    let mut movie = make_media_file(
+        "Inception.2010.1080p.mkv",
+        "md5",
+        "11111111111111111111111111111111",
+        2500,
+    );
+    movie.subtitles.push(make_raw(
+        "Inception.2010.1080p.zh.srt",
+        "md5",
+        "22222222222222222222222222222222",
+        80,
+    ));
+
+    let mut ep = make_media_file(
+        "Breaking.Bad.S01E01.1080p.mkv",
+        "md5",
+        "33333333333333333333333333333333",
+        1800,
+    );
+    ep.subtitles.push(make_raw(
+        "Breaking.Bad.S01E01.1080p.en.srt",
+        "md5",
+        "44444444444444444444444444444444",
+        60,
+    ));
+    let mut s1 = BTreeMap::new();
+    s1.insert(1, vec![ep]);
+    let mut seasons = BTreeMap::new();
+    seasons.insert(1, s1);
+
+    workflow
+        .import_groups_with_route(
+            vec![
+                Media::Movie {
+                    detail: movie_detail(27205, "Inception", "2010-07-16"),
+                    files: vec![movie],
+                },
+                Media::Tv {
+                    detail: tv_detail(1396, "Breaking Bad", "2008-01-20", 7),
+                    files: seasons,
+                },
+            ],
+            Vec::new(),
+            ImportRouteContext::hash_only(),
+        )
+        .await
+        .unwrap();
+
+    let mov_records = repo
+        .find_media_library_files(MediaType::Movie, 27205, None, None)
+        .await
+        .unwrap();
+    assert_eq!(mov_records.len(), 2);
+    let mov_vid = mov_records
+        .iter()
+        .find(|r| r.library_file.file_role == LibraryFileRole::Video)
+        .unwrap();
+    let mov_sub = mov_records
+        .iter()
+        .find(|r| r.library_file.file_role == LibraryFileRole::Subtitle)
+        .unwrap();
+    assert_eq!(mov_vid.drive_file.drive_id, "pan123-a");
+    assert_eq!(
+        mov_vid.drive_file.remote_path,
+        "/MediaA/电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.1080p.mkv"
+    );
+    assert_eq!(
+        mov_vid.library_file.logical_rel_path,
+        "电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.1080p.mkv"
+    );
+    assert_eq!(mov_sub.library_file.subtitle_lang.as_deref(), Some("zh"));
+
+    let mov_strm_path = local_dir
+        .path
+        .join("电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.1080p.strm");
+    let mov_strm_body = std::fs::read_to_string(&mov_strm_path).unwrap();
+    assert_eq!(
+        parse_strm_target(&mov_strm_body),
+        Some(StrmTarget::MediaFile {
+            library_file_id: mov_vid.library_file.id
+        })
+    );
+    let mov_sub_path = local_dir
+        .path
+        .join("电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.1080p.zh.srt");
+    assert!(mov_sub_path.exists());
+
+    let tv_records = repo
+        .find_media_library_files(MediaType::Tv, 1396, Some(1), Some(1))
+        .await
+        .unwrap();
+    assert_eq!(tv_records.len(), 2);
+    let tv_vid = tv_records
+        .iter()
+        .find(|r| r.library_file.file_role == LibraryFileRole::Video)
+        .unwrap();
+    let tv_strm_path = local_dir.path.join(
+        "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01/Breaking Bad.2008.S01E01.1080p.strm",
+    );
+    let tv_strm_body = std::fs::read_to_string(&tv_strm_path).unwrap();
+    assert_eq!(
+        parse_strm_target(&tv_strm_body),
+        Some(StrmTarget::MediaFile {
+            library_file_id: tv_vid.library_file.id
+        })
+    );
+    assert_eq!(gw.downloads().len(), 2);
+
+    let updates = notifier.flat_updates();
+    assert_eq!(
+        updates,
+        vec![
+            LibraryMediaUpdate {
+                path: mov_sub_path.to_string_lossy().into_owned(),
+                kind: LibraryMediaUpdateKind::Created,
+            },
+            LibraryMediaUpdate {
+                path: mov_strm_path.to_string_lossy().into_owned(),
+                kind: LibraryMediaUpdateKind::Created,
+            },
+            LibraryMediaUpdate {
+                path: local_dir
+                    .path
+                    .join("电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01/Breaking Bad.2008.S01E01.1080p.en.srt")
+                    .to_string_lossy()
+                    .into_owned(),
+                kind: LibraryMediaUpdateKind::Created,
+            },
+            LibraryMediaUpdate {
+                path: tv_strm_path.to_string_lossy().into_owned(),
+                kind: LibraryMediaUpdateKind::Created,
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn slice5_cross_drive_upgrade_rebinds_cleans_old_strm_and_subtitles_and_trashes_old_drive() {
+    let db = connect_in_memory_test_db().await;
+    let repo = SeaOrmMediaLibraryRepository::new(db);
+    let local_dir = TempDirGuard::new();
+    let locks = LibraryLockCoordinator::new();
+    let notifier = RecordingLibraryUpdateNotifier::default();
+
+    let mov_rel_dir = "电影/欧美/Inception (2010) {tmdb-27205}";
+    let tv_season_rel_dir = "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01";
+
+    // Seed old Movie video + subtitle on drive-a, plus old TV episode video on drive-a.
+    repo.commit_library_file_binding(&CommitLibraryFileInput {
+        media_item: MediaItemUpsert {
+            media_type: MediaType::Movie,
+            tmdb_id: 27205,
+            title: "Inception".to_owned(),
+            original_title: Some("Inception".to_owned()),
+            year: Some("2010".to_owned()),
+            category: Some("电影".to_owned()),
+            subcategory: Some("欧美".to_owned()),
+            library_dir_rel_path: mov_rel_dir.to_owned(),
+        },
+        episode: None,
+        drive_file: DriveFileUpsert {
+            drive_id: "drive-a".to_owned(),
+            remote_file_id: "remote-old-mov".to_owned(),
+            parent_remote_file_id: Some("dir-old-mov".to_owned()),
+            file_name: "Inception.2010.720p.mkv".to_owned(),
+            remote_path: format!("/DriveA/{mov_rel_dir}/Inception.2010.720p.mkv"),
+            is_dir: false,
+            size: 1000,
+            hash: Some(FileHash::Md5("11111111111111111111111111111111".to_owned())),
+            provider_meta_json: None,
+        },
+        library_file: LibraryFileMetadataInput {
+            file_role: LibraryFileRole::Video,
+            subtitle_lang: None,
+            logical_rel_path: format!("{mov_rel_dir}/Inception.2010.720p.mkv"),
+            file_name: "Inception.2010.720p.mkv".to_owned(),
+            extension: ".mkv".to_owned(),
+            resolution: Some("720p".to_owned()),
+            quality: None,
+            video_codec: None,
+            audio_codec: None,
+            hdr: None,
+            release_group: None,
+        },
+    })
+    .await
+    .unwrap();
+    repo.commit_library_file_binding(&CommitLibraryFileInput {
+        media_item: MediaItemUpsert {
+            media_type: MediaType::Movie,
+            tmdb_id: 27205,
+            title: "Inception".to_owned(),
+            original_title: Some("Inception".to_owned()),
+            year: Some("2010".to_owned()),
+            category: Some("电影".to_owned()),
+            subcategory: Some("欧美".to_owned()),
+            library_dir_rel_path: mov_rel_dir.to_owned(),
+        },
+        episode: None,
+        drive_file: DriveFileUpsert {
+            drive_id: "drive-a".to_owned(),
+            remote_file_id: "remote-old-sub".to_owned(),
+            parent_remote_file_id: Some("dir-old-mov".to_owned()),
+            file_name: "Inception.2010.720p.zh.srt".to_owned(),
+            remote_path: format!("/DriveA/{mov_rel_dir}/Inception.2010.720p.zh.srt"),
+            is_dir: false,
+            size: 50,
+            hash: Some(FileHash::Md5("22222222222222222222222222222222".to_owned())),
+            provider_meta_json: None,
+        },
+        library_file: LibraryFileMetadataInput {
+            file_role: LibraryFileRole::Subtitle,
+            subtitle_lang: Some("zh".to_owned()),
+            logical_rel_path: format!("{mov_rel_dir}/Inception.2010.720p.zh.srt"),
+            file_name: "Inception.2010.720p.zh.srt".to_owned(),
+            extension: ".srt".to_owned(),
+            resolution: None,
+            quality: None,
+            video_codec: None,
+            audio_codec: None,
+            hdr: None,
+            release_group: None,
+        },
+    })
+    .await
+    .unwrap();
+    repo.commit_library_file_binding(&CommitLibraryFileInput {
+        media_item: MediaItemUpsert {
+            media_type: MediaType::Tv,
+            tmdb_id: 1396,
+            title: "Breaking Bad".to_owned(),
+            original_title: Some("Breaking Bad".to_owned()),
+            year: Some("2008".to_owned()),
+            category: Some("电视剧".to_owned()),
+            subcategory: Some("欧美".to_owned()),
+            library_dir_rel_path: "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}".to_owned(),
+        },
+        episode: Some(EpisodeSlotInput {
+            season_number: 1,
+            season_rel_path: tv_season_rel_dir.to_owned(),
+            episode_number: 1,
+            second_episode_number: None,
+        }),
+        drive_file: DriveFileUpsert {
+            drive_id: "drive-a".to_owned(),
+            remote_file_id: "remote-old-tv".to_owned(),
+            parent_remote_file_id: Some("dir-old-tv".to_owned()),
+            file_name: "Breaking Bad.2008.S01E01.720p.mkv".to_owned(),
+            remote_path: format!("/DriveA/{tv_season_rel_dir}/Breaking Bad.2008.S01E01.720p.mkv"),
+            is_dir: false,
+            size: 1000,
+            hash: Some(FileHash::Md5("33333333333333333333333333333333".to_owned())),
+            provider_meta_json: None,
+        },
+        library_file: LibraryFileMetadataInput {
+            file_role: LibraryFileRole::Video,
+            subtitle_lang: None,
+            logical_rel_path: format!("{tv_season_rel_dir}/Breaking Bad.2008.S01E01.720p.mkv"),
+            file_name: "Breaking Bad.2008.S01E01.720p.mkv".to_owned(),
+            extension: ".mkv".to_owned(),
+            resolution: Some("720p".to_owned()),
+            quality: None,
+            video_codec: None,
+            audio_codec: None,
+            hdr: None,
+            release_group: None,
+        },
+    })
+    .await
+    .unwrap();
+
+    // Seed old local .strm and old subtitle on disk
+    std::fs::create_dir_all(local_dir.path.join(mov_rel_dir)).unwrap();
+    let old_mov_strm = local_dir
+        .path
+        .join(format!("{mov_rel_dir}/Inception.2010.720p.strm"));
+    let old_mov_sub = local_dir
+        .path
+        .join(format!("{mov_rel_dir}/Inception.2010.720p.zh.srt"));
+    std::fs::write(&old_mov_strm, "old-strm").unwrap();
+    std::fs::write(&old_mov_sub, "old-sub").unwrap();
+    std::fs::create_dir_all(local_dir.path.join(tv_season_rel_dir)).unwrap();
+    let old_tv_strm = local_dir.path.join(format!(
+        "{tv_season_rel_dir}/Breaking Bad.2008.S01E01.720p.strm"
+    ));
+    std::fs::write(&old_tv_strm, "old-tv-strm").unwrap();
+
+    let gw_a = ConfigurableFakeGateway::default();
+    let gw_b = ConfigurableFakeGateway::default();
+    let registry = TestDriveRegistry::from_drives(vec![
+        (
+            true,
+            registered_drive(
+                "drive-b",
+                DriveProviderKind::Quark,
+                200,
+                "/DriveB",
+                gw_b.clone(),
+            ),
+        ),
+        (
+            true,
+            registered_drive(
+                "drive-a",
+                DriveProviderKind::Pan123,
+                50,
+                "/DriveA",
+                gw_a.clone(),
+            ),
+        ),
+    ]);
+    let workflow = build_workflow_with_notifier(
+        registry,
+        repo.clone(),
+        locks,
+        &local_dir,
+        Arc::new(notifier.clone()),
+    );
+
+    let mut movie_upgrade = make_media_file(
+        "Inception.2010.1080p.mkv",
+        "md5",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        3000,
+    );
+    movie_upgrade.subtitles.push(make_raw(
+        "Inception.2010.1080p.en.srt",
+        "md5",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        90,
+    ));
+
+    let mut s1 = BTreeMap::new();
+    s1.insert(
+        1,
+        vec![make_media_file(
+            "Breaking.Bad.S01E01.1080p.mkv",
+            "md5",
+            "cccccccccccccccccccccccccccccccc",
+            3000,
+        )],
+    );
+    let mut seasons = BTreeMap::new();
+    seasons.insert(1, s1);
+
+    workflow
+        .import_groups_with_route(
+            vec![
+                Media::Movie {
+                    detail: movie_detail(27205, "Inception", "2010-07-16"),
+                    files: vec![movie_upgrade],
+                },
+                Media::Tv {
+                    detail: tv_detail(1396, "Breaking Bad", "2008-01-20", 7),
+                    files: seasons,
+                },
+            ],
+            Vec::new(),
+            ImportRouteContext::hash_only(),
+        )
+        .await
+        .unwrap();
+
+    let mov_records = repo
+        .find_media_library_files(MediaType::Movie, 27205, None, None)
+        .await
+        .unwrap();
+    assert_eq!(mov_records.len(), 2);
+    assert!(
+        mov_records
+            .iter()
+            .all(|r| r.drive_file.drive_id == "drive-b")
+    );
+    assert!(
+        mov_records
+            .iter()
+            .any(|r| r.library_file.file_name == "Inception.2010.1080p.en.srt")
+    );
+    assert!(
+        !mov_records
+            .iter()
+            .any(|r| r.library_file.file_name == "Inception.2010.720p.zh.srt")
+    );
+
+    let tv_records = repo
+        .find_media_library_files(MediaType::Tv, 1396, Some(1), Some(1))
+        .await
+        .unwrap();
+    assert_eq!(tv_records.len(), 1);
+    assert_eq!(tv_records[0].drive_file.drive_id, "drive-b");
+
+    assert!(!old_mov_strm.exists());
+    assert!(!old_mov_sub.exists());
+    assert!(!old_tv_strm.exists());
+    assert!(
+        local_dir
+            .path
+            .join(format!("{mov_rel_dir}/Inception.2010.1080p.strm"))
+            .exists()
+    );
+    assert!(
+        local_dir
+            .path
+            .join(format!("{mov_rel_dir}/Inception.2010.1080p.en.srt"))
+            .exists()
+    );
+    assert!(
+        local_dir
+            .path
+            .join(format!(
+                "{tv_season_rel_dir}/Breaking Bad.2008.S01E01.1080p.strm"
+            ))
+            .exists()
+    );
+
+    let trashed_a: HashSet<String> = gw_a.trashed_calls().into_iter().flatten().collect();
+    assert_eq!(
+        trashed_a,
+        HashSet::from([
+            "remote-old-mov".to_owned(),
+            "remote-old-sub".to_owned(),
+            "remote-old-tv".to_owned(),
+        ])
+    );
+    assert!(gw_b.trashed_calls().is_empty());
+
+    assert!(
+        repo.find_drive_file_by_remote_id("drive-a", "remote-old-mov")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo.find_drive_file_by_remote_id("drive-a", "remote-old-sub")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo.find_drive_file_by_remote_id("drive-a", "remote-old-tv")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        repo.list_orphaned_drive_files(None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let updates = notifier.flat_updates();
+    assert!(
+        updates
+            .iter()
+            .any(|u| u.path == old_mov_strm.to_string_lossy()
+                && u.kind == LibraryMediaUpdateKind::Deleted)
+    );
+    assert!(
+        updates
+            .iter()
+            .any(|u| u.path == old_mov_sub.to_string_lossy()
+                && u.kind == LibraryMediaUpdateKind::Deleted)
+    );
+}
+
+#[tokio::test]
+async fn slice5_upgrade_marks_old_drive_file_orphaned_when_trash_fails_or_drive_missing() {
+    let db = connect_in_memory_test_db().await;
+    let repo = SeaOrmMediaLibraryRepository::new(db);
+    let local_dir = TempDirGuard::new();
+    let locks = LibraryLockCoordinator::new();
+
+    let mov_rel_dir = "电影/欧美/Inception (2010) {tmdb-27205}";
+    let tv_season_rel_dir = "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01";
+
+    // Seed old Movie on drive-a (whose trash will fail) and old TV episode on drive-removed (missing from registry)
+    repo.commit_library_file_binding(&CommitLibraryFileInput {
+        media_item: MediaItemUpsert {
+            media_type: MediaType::Movie,
+            tmdb_id: 27205,
+            title: "Inception".to_owned(),
+            original_title: Some("Inception".to_owned()),
+            year: Some("2010".to_owned()),
+            category: Some("电影".to_owned()),
+            subcategory: Some("欧美".to_owned()),
+            library_dir_rel_path: mov_rel_dir.to_owned(),
+        },
+        episode: None,
+        drive_file: DriveFileUpsert {
+            drive_id: "drive-a".to_owned(),
+            remote_file_id: "remote-old-mov".to_owned(),
+            parent_remote_file_id: Some("dir-old-mov".to_owned()),
+            file_name: "Inception.2010.720p.mkv".to_owned(),
+            remote_path: format!("/DriveA/{mov_rel_dir}/Inception.2010.720p.mkv"),
+            is_dir: false,
+            size: 1000,
+            hash: Some(FileHash::Md5("11111111111111111111111111111111".to_owned())),
+            provider_meta_json: None,
+        },
+        library_file: LibraryFileMetadataInput {
+            file_role: LibraryFileRole::Video,
+            subtitle_lang: None,
+            logical_rel_path: format!("{mov_rel_dir}/Inception.2010.720p.mkv"),
+            file_name: "Inception.2010.720p.mkv".to_owned(),
+            extension: ".mkv".to_owned(),
+            resolution: Some("720p".to_owned()),
+            quality: None,
+            video_codec: None,
+            audio_codec: None,
+            hdr: None,
+            release_group: None,
+        },
+    })
+    .await
+    .unwrap();
+    repo.commit_library_file_binding(&CommitLibraryFileInput {
+        media_item: MediaItemUpsert {
+            media_type: MediaType::Tv,
+            tmdb_id: 1396,
+            title: "Breaking Bad".to_owned(),
+            original_title: Some("Breaking Bad".to_owned()),
+            year: Some("2008".to_owned()),
+            category: Some("电视剧".to_owned()),
+            subcategory: Some("欧美".to_owned()),
+            library_dir_rel_path: "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}".to_owned(),
+        },
+        episode: Some(EpisodeSlotInput {
+            season_number: 1,
+            season_rel_path: tv_season_rel_dir.to_owned(),
+            episode_number: 1,
+            second_episode_number: None,
+        }),
+        drive_file: DriveFileUpsert {
+            drive_id: "drive-removed".to_owned(),
+            remote_file_id: "remote-old-tv".to_owned(),
+            parent_remote_file_id: Some("dir-old-tv".to_owned()),
+            file_name: "Breaking Bad.2008.S01E01.720p.mkv".to_owned(),
+            remote_path: format!("/Removed/{tv_season_rel_dir}/Breaking Bad.2008.S01E01.720p.mkv"),
+            is_dir: false,
+            size: 1000,
+            hash: Some(FileHash::Md5("33333333333333333333333333333333".to_owned())),
+            provider_meta_json: None,
+        },
+        library_file: LibraryFileMetadataInput {
+            file_role: LibraryFileRole::Video,
+            subtitle_lang: None,
+            logical_rel_path: format!("{tv_season_rel_dir}/Breaking Bad.2008.S01E01.720p.mkv"),
+            file_name: "Breaking Bad.2008.S01E01.720p.mkv".to_owned(),
+            extension: ".mkv".to_owned(),
+            resolution: Some("720p".to_owned()),
+            quality: None,
+            video_codec: None,
+            audio_codec: None,
+            hdr: None,
+            release_group: None,
+        },
+    })
+    .await
+    .unwrap();
+
+    let gw_a = ConfigurableFakeGateway::default();
+    gw_a.set_fail_trash(Some("drive-a trash 500"));
+    let gw_b = ConfigurableFakeGateway::default();
+    let registry = TestDriveRegistry::from_drives(vec![
+        (
+            true,
+            registered_drive(
+                "drive-b",
+                DriveProviderKind::Quark,
+                200,
+                "/DriveB",
+                gw_b.clone(),
+            ),
+        ),
+        (
+            true,
+            registered_drive(
+                "drive-a",
+                DriveProviderKind::Pan123,
+                50,
+                "/DriveA",
+                gw_a.clone(),
+            ),
+        ),
+    ]);
+    let workflow = build_workflow(registry, repo.clone(), locks, &local_dir);
+
+    let mut s1 = BTreeMap::new();
+    s1.insert(
+        1,
+        vec![make_media_file(
+            "Breaking.Bad.S01E01.1080p.mkv",
+            "md5",
+            "cccccccccccccccccccccccccccccccc",
+            3000,
+        )],
+    );
+    let mut seasons = BTreeMap::new();
+    seasons.insert(1, s1);
+
+    let imported = workflow
+        .import_groups_with_route(
+            vec![
+                Media::Movie {
+                    detail: movie_detail(27205, "Inception", "2010-07-16"),
+                    files: vec![make_media_file(
+                        "Inception.2010.1080p.mkv",
+                        "md5",
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        3000,
+                    )],
+                },
+                Media::Tv {
+                    detail: tv_detail(1396, "Breaking Bad", "2008-01-20", 7),
+                    files: seasons,
+                },
+            ],
+            Vec::new(),
+            ImportRouteContext::hash_only(),
+        )
+        .await
+        .unwrap();
+
+    assert!(imported.iter().all(|m| match m {
+        ImportedMedia::Movie { has_failed, .. } | ImportedMedia::Tv { has_failed, .. } => {
+            !*has_failed
+        }
+        ImportedMedia::Skipped { .. } => true,
+    }));
+
+    let mov_records = repo
+        .find_media_library_files(MediaType::Movie, 27205, None, None)
+        .await
+        .unwrap();
+    assert_eq!(mov_records.len(), 1);
+    assert_eq!(mov_records[0].drive_file.drive_id, "drive-b");
+
+    let tv_records = repo
+        .find_media_library_files(MediaType::Tv, 1396, Some(1), Some(1))
+        .await
+        .unwrap();
+    assert_eq!(tv_records.len(), 1);
+    assert_eq!(tv_records[0].drive_file.drive_id, "drive-b");
+
+    let orphaned = repo.list_orphaned_drive_files(None).await.unwrap();
+    assert_eq!(orphaned.len(), 2);
+    let orphaned_mov = orphaned
+        .iter()
+        .find(|d| d.drive_id == "drive-a" && d.remote_file_id == "remote-old-mov")
+        .unwrap();
+    assert!(orphaned_mov.is_orphaned);
+    assert!(
+        orphaned_mov
+            .orphaned_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("drive-a trash 500"))
+    );
+    let orphaned_tv = orphaned
+        .iter()
+        .find(|d| d.drive_id == "drive-removed" && d.remote_file_id == "remote-old-tv")
+        .unwrap();
+    assert!(orphaned_tv.is_orphaned);
+    assert!(orphaned_tv.orphaned_reason.is_some());
 }

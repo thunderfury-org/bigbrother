@@ -23,21 +23,6 @@ pub fn build_media_file_strm_url(
     }
 }
 
-pub fn build_legacy_strm_url(
-    strm_download_url: &str,
-    remote_file_path: &str,
-    file_id: &str,
-) -> String {
-    let base = strm_download_url.trim_end_matches('/');
-    let rel = remote_file_path.trim_start_matches('/');
-    if rel.is_empty() {
-        format!("{base}?file_id={file_id}")
-    } else {
-        let escaped = escape_strm_path_suffix(rel);
-        format!("{base}/{escaped}?file_id={file_id}")
-    }
-}
-
 pub fn parse_strm_target(raw: &str) -> Option<StrmTarget> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.starts_with("//") {

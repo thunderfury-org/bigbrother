@@ -1,4 +1,3 @@
-mod cleanup;
 mod paths;
 
 use std::collections::HashSet;
@@ -10,10 +9,7 @@ use crate::domain::import::paths::get_year_from_date;
 
 use super::ImportedMedia;
 use crate::domain::import::TvDetail;
-pub(super) use cleanup::{collect_library_file_ids, files_pending_cleanup};
-pub(super) use paths::{
-    build_local_cleanup_paths, build_subtitle_transfer_plan, remote_child_path,
-};
+pub(super) use paths::{build_subtitle_transfer_plan, join_rel_path};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct SeasonTransferState {

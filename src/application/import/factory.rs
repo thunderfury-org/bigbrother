@@ -5,12 +5,12 @@ use crate::{
         import_local_store::ImportLocalStore,
         library_locks::LibraryLockCoordinator,
         ports::{
-            DriveRegistryHandle, LibraryGatewayHandle, LibraryMediaUpdate, LibraryMediaUpdateKind,
-            LibraryUpdateNotifierHandle, MediaLibraryRepo, RegisteredDrive, notify_library_updates,
+            DriveRegistryHandle, LibraryMediaUpdate, LibraryMediaUpdateKind,
+            LibraryUpdateNotifierHandle, MediaLibraryRepo, notify_library_updates,
         },
     },
     domain::import::inner::Media,
-    error::{AppError, AppResult},
+    error::AppResult,
 };
 
 use super::identify::UnmatchedFile;
@@ -67,18 +67,6 @@ impl TransferWorkflow {
 
     pub(super) fn local(&self) -> &ImportLocalStore {
         &self.local
-    }
-
-    pub(super) fn primary_drive(&self) -> AppResult<RegisteredDrive> {
-        self.drive_registry
-            .list_enabled_drives()
-            .into_iter()
-            .next()
-            .ok_or_else(|| AppError::InvalidParameter("no enabled library drive configured".into()))
-    }
-
-    pub(super) fn primary_gateway(&self) -> AppResult<LibraryGatewayHandle> {
-        self.primary_drive().map(|drive| drive.gateway)
     }
 
     pub(super) async fn queue_library_update(&self, path: String, kind: LibraryMediaUpdateKind) {

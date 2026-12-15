@@ -24,7 +24,7 @@ impl TransferWorkflow {
         &self,
         groups: Vec<Media>,
         unmatched: Vec<UnmatchedFile>,
-        _route: ImportRouteContext,
+        route: ImportRouteContext,
     ) -> AppResult<Vec<ImportedMedia>> {
         let buffer = BufferingLibraryUpdateNotifier::default();
         let scoped = Self {
@@ -35,7 +35,7 @@ impl TransferWorkflow {
             notifier: Arc::new(buffer.clone()),
             lock_coordinator: self.lock_coordinator.clone(),
         };
-        let result = scoped.execute_import_plan(&groups).await;
+        let result = scoped.execute_import_plan(&groups, &route).await;
         notify_library_updates(self.notifier.as_ref(), &buffer.take()).await;
         let mut results = result?;
         info!(
@@ -57,19 +57,23 @@ impl TransferWorkflow {
         Ok(results)
     }
 
-    async fn execute_import_plan(&self, medias: &[Media]) -> AppResult<Vec<ImportedMedia>> {
+    async fn execute_import_plan(
+        &self,
+        medias: &[Media],
+        route: &ImportRouteContext,
+    ) -> AppResult<Vec<ImportedMedia>> {
         let mut results = Vec::with_capacity(medias.len());
         for media in medias {
             match media {
                 Media::Movie { detail, files } => {
                     let refs: Vec<&MediaFile> = files.iter().collect();
-                    if let Some(imported) = self.transfer_movie(detail, &refs).await? {
+                    if let Some(imported) = self.transfer_movie(detail, &refs, route).await? {
                         results.push(imported);
                     }
                 }
                 Media::Tv { detail, files } => {
                     let refs = borrow_tv_files(files);
-                    results.extend(self.transfer_tv(detail, &refs).await?);
+                    results.extend(self.transfer_tv(detail, &refs, route).await?);
                 }
             }
         }
