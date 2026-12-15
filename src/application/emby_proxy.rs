@@ -1,10 +1,7 @@
 use serde_json::Value;
 use url::Url;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedBigbrotherStrm {
-    pub file_id: String,
-}
+use crate::domain::library::{StrmTarget, parse_strm_target_from_url};
 
 #[derive(Debug, Clone)]
 pub struct BigbrotherStrmMatcher {
@@ -20,7 +17,7 @@ impl BigbrotherStrmMatcher {
         }
     }
 
-    pub fn parse(&self, raw: &str) -> Option<ParsedBigbrotherStrm> {
+    pub fn parse(&self, raw: &str) -> Option<StrmTarget> {
         let url = parse_url_like(raw, &self.advertise_base_url).ok()?;
         let base = Url::parse(self.advertise_base_url.as_str()).ok()?;
         if url.scheme() != base.scheme()
@@ -34,13 +31,7 @@ impl BigbrotherStrmMatcher {
             return None;
         }
 
-        let file_id = url
-            .query_pairs()
-            .find_map(|(key, value)| (key == "file_id").then_some(value))
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())?;
-
-        Some(ParsedBigbrotherStrm { file_id })
+        parse_strm_target_from_url(&url)
     }
 }
 
@@ -152,11 +143,11 @@ pub fn media_source_contains_bigbrother_strm(
         .any(|value| matcher.parse(value).is_some())
 }
 
-pub fn file_id_for_media_source(
+pub fn playback_target_for_media_source(
     item_response: &Value,
     requested_media_source_id: &str,
     matcher: &BigbrotherStrmMatcher,
-) -> Option<String> {
+) -> Option<StrmTarget> {
     item_response
         .get("Items")
         .and_then(Value::as_array)?
@@ -173,7 +164,7 @@ pub fn file_id_for_media_source(
             ["Path", "DirectStreamUrl", "DirectPlayUrl"]
                 .iter()
                 .filter_map(|key| source.get(*key).and_then(Value::as_str))
-                .find_map(|value| matcher.parse(value).map(|parsed| parsed.file_id))
+                .find_map(|value| matcher.parse(value))
         })
 }
 
@@ -191,7 +182,35 @@ mod tests {
             .parse("http://bb.example:3100/d/movies/Inception.mkv?file_id=42")
             .unwrap();
 
-        assert_eq!(parsed.file_id, "42");
+        assert_eq!(
+            parsed,
+            StrmTarget::LegacyFile {
+                file_id: "42".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn parses_local_id_bigbrother_strm_urls() {
+        let abs = matcher()
+            .parse("http://bb.example:3100/d/电影/欧美/Inception (2010)/Inception.mkv?media_file_id=108")
+            .unwrap();
+        assert_eq!(
+            abs,
+            StrmTarget::MediaFile {
+                library_file_id: 108
+            }
+        );
+
+        let rel = matcher()
+            .parse("/d/shows/Show.S01E01.mkv?media_file_id=205")
+            .unwrap();
+        assert_eq!(
+            rel,
+            StrmTarget::MediaFile {
+                library_file_id: 205
+            }
+        );
     }
 
     #[test]
@@ -200,7 +219,12 @@ mod tests {
             .parse("/d/shows/Show.S01E01.mkv?file_id=99")
             .unwrap();
 
-        assert_eq!(parsed.file_id, "99");
+        assert_eq!(
+            parsed,
+            StrmTarget::LegacyFile {
+                file_id: "99".to_owned()
+            }
+        );
     }
 
     #[test]
@@ -237,9 +261,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_empty_file_id() {
+    fn rejects_empty_or_invalid_target_ids() {
         assert!(matcher().parse("/d/movie.mkv?file_id=").is_none());
         assert!(matcher().parse("/d/movie.mkv?file_id=%20").is_none());
+        assert!(matcher().parse("/d/movie.mkv?media_file_id=").is_none());
+        assert!(matcher().parse("/d/movie.mkv?media_file_id=abc").is_none());
+        assert!(matcher().parse("/d/movie.mkv?media_file_id=0").is_none());
+        assert!(matcher().parse("/d/movie.mkv?media_file_id=-5").is_none());
         assert!(matcher().parse("/d/movie.mkv").is_none());
     }
 
@@ -345,9 +373,38 @@ mod tests {
     }
 
     #[test]
+    fn rewrites_local_media_file_id_strm_playback_info() {
+        let matcher = matcher();
+        let mut body = serde_json::json!({
+            "MediaSources": [{
+                "Id": "mediasource_108",
+                "ItemId": "9",
+                "Path": "http://bb.example:3100/d/电影/Inception.mkv?media_file_id=108",
+                "DirectStreamUrl": "/Videos/9/stream?MediaSourceId=mediasource_108&api_key=token",
+                "SupportsDirectPlay": false,
+                "SupportsTranscoding": true,
+                "TranscodingUrl": "/Videos/9/master.m3u8"
+            }]
+        });
+
+        let changed = rewrite_playback_info(&mut body, "9", &matcher);
+
+        assert!(changed);
+        let source = &body["MediaSources"][0];
+        assert_eq!(source["SupportsDirectPlay"], true);
+        assert_eq!(source["SupportsDirectStream"], true);
+        assert_eq!(source["SupportsTranscoding"], false);
+        assert!(source.get("TranscodingUrl").is_none());
+        assert_eq!(
+            source["DirectStreamUrl"],
+            "/Videos/9/stream?MediaSourceId=mediasource_108&Static=true&api_key=token"
+        );
+    }
+
+    #[test]
     fn extracts_file_id_from_matching_media_source() {
         let matcher = matcher();
-        let item = serde_json::json!({
+        let legacy_item = serde_json::json!({
             "Items": [{
                 "MediaSources": [{
                     "Id": "mediasource_42",
@@ -355,10 +412,26 @@ mod tests {
                 }]
             }]
         });
-
         assert_eq!(
-            file_id_for_media_source(&item, "42", &matcher),
-            Some("42".to_owned())
+            playback_target_for_media_source(&legacy_item, "42", &matcher),
+            Some(StrmTarget::LegacyFile {
+                file_id: "42".to_owned()
+            })
+        );
+
+        let local_item = serde_json::json!({
+            "Items": [{
+                "MediaSources": [{
+                    "Id": "mediasource_108",
+                    "Path": "http://bb.example:3100/d/movie.mkv?media_file_id=108"
+                }]
+            }]
+        });
+        assert_eq!(
+            playback_target_for_media_source(&local_item, "108", &matcher),
+            Some(StrmTarget::MediaFile {
+                library_file_id: 108
+            })
         );
     }
 
@@ -374,6 +447,9 @@ mod tests {
             }]
         });
 
-        assert_eq!(file_id_for_media_source(&item, "42", &matcher), None);
+        assert_eq!(
+            playback_target_for_media_source(&item, "42", &matcher),
+            None
+        );
     }
 }

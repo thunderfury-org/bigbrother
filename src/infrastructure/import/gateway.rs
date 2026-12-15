@@ -415,6 +415,10 @@ fn map_download_url_error(err: RequestError) -> AppError {
 
 #[async_trait::async_trait]
 impl DownloadUrlSource for PanLibraryGateway {
+    fn scopes_download_url_by_user_agent(&self, _drive_id: &str) -> bool {
+        false
+    }
+
     async fn get_download_url(&self, request: &DownloadUrlRequest) -> AppResult<String> {
         let file_id = parse_pan123_id(&request.remote_file_id, "file_id")?;
         self.pan123

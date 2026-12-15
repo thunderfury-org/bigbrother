@@ -5,6 +5,7 @@ use tracing::info;
 use crate::{
     domain::{
         library::{
+            build_legacy_strm_url, build_media_file_strm_url,
             path_mapping::SyncPathMapper,
             sync_plan::{LocalNode, PlannedFile, PlannedFileKind, SyncPlan, build_sync_plan},
         },
@@ -225,16 +226,28 @@ impl SyncStrmService {
         Ok(())
     }
 
+    // Interim ADR-0006 (#217): consumed by #218 DB-first Sync `.strm` generation.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn build_media_file_strm_url(
+        &self,
+        logical_rel_path: &str,
+        library_file_id: i64,
+    ) -> String {
+        build_media_file_strm_url(
+            &self.config.strm_download_url,
+            logical_rel_path,
+            library_file_id,
+        )
+    }
+
     async fn sync_strm_file(
         &self,
         remote_file_path: &str,
         file_id: &str,
         local_path: &str,
     ) -> AppResult<Option<LibraryMediaUpdateKind>> {
-        let expected_url = format!(
-            "{}{}?file_id={}",
-            self.config.strm_download_url, remote_file_path, file_id
-        );
+        let expected_url =
+            build_legacy_strm_url(&self.config.strm_download_url, remote_file_path, file_id);
 
         if let Some(existing) = self.file_store.read_to_string_if_exists(local_path).await? {
             if existing == expected_url {

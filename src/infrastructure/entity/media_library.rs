@@ -1,6 +1,3 @@
-// Interim ADR-0006 (#215): wired into CliContext and runtime services in #217-#220.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::{BTreeSet, HashMap};
 
 use chrono::Utc;
@@ -28,6 +25,7 @@ use crate::{
     },
 };
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn map_db_err(err: DbErr) -> AppError {
     let msg = err.to_string();
     if msg.contains("UNIQUE") || msg.contains("FOREIGN KEY") || msg.contains("CHECK") {
@@ -37,6 +35,7 @@ pub fn map_db_err(err: DbErr) -> AppError {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn escape_like_pattern(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -51,11 +50,13 @@ fn escape_like_pattern(value: &str) -> String {
     out
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn to_i32(value: u32, field: &str) -> AppResult<i32> {
     i32::try_from(value)
         .map_err(|_| AppError::InvalidParameter(format!("{field} {value} out of range")))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn to_i64(value: u64, field: &str) -> AppResult<i64> {
     i64::try_from(value)
         .map_err(|_| AppError::InvalidParameter(format!("{field} {value} out of range")))
@@ -108,6 +109,7 @@ fn media_item_to_record(model: media_item::Model) -> AppResult<MediaItemRecord> 
     })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn media_season_to_record(model: media_season::Model) -> AppResult<MediaSeasonRecord> {
     Ok(MediaSeasonRecord {
         id: model.id,
@@ -306,6 +308,7 @@ pub async fn get_library_file_with_drive_file<C: ConnectionTrait>(
     Ok(rows.pop())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn find_drive_file_by_remote_id<C: ConnectionTrait>(
     db: &C,
     drive_id: &str,
@@ -345,6 +348,7 @@ pub async fn has_any_drive_files<C: ConnectionTrait>(db: &C, drive_id: &str) -> 
     Ok(found.is_some())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn find_media_library_files<C: ConnectionTrait>(
     db: &C,
     media_type: MediaType,
@@ -423,6 +427,7 @@ pub async fn find_media_library_files<C: ConnectionTrait>(
     hydrate_library_files_with_drive(db, files).await
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn upsert_media_item<C: ConnectionTrait>(
     db: &C,
     input: &MediaItemUpsert,
@@ -462,6 +467,7 @@ async fn upsert_media_item<C: ConnectionTrait>(
     active.insert(db).await.map_err(map_db_err)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn upsert_media_season<C: ConnectionTrait>(
     db: &C,
     media_item_id: i64,
@@ -493,6 +499,7 @@ async fn upsert_media_season<C: ConnectionTrait>(
     active.insert(db).await.map_err(map_db_err)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn upsert_media_episode<C: ConnectionTrait>(
     db: &C,
     media_item_id: i64,
@@ -534,6 +541,7 @@ async fn upsert_media_episode<C: ConnectionTrait>(
     active.insert(db).await.map_err(map_db_err)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn upsert_single_drive_file<C: ConnectionTrait>(
     db: &C,
     input: &DriveFileUpsert,
@@ -595,6 +603,7 @@ async fn upsert_single_drive_file<C: ConnectionTrait>(
     active.insert(db).await.map_err(map_db_err)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn commit_library_file_binding<C>(
     db: &C,
     input: &CommitLibraryFileInput,
@@ -745,6 +754,7 @@ where
     })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn rebind_library_file<C>(
     db: &C,
     library_file_id: i64,
@@ -792,6 +802,7 @@ where
     Ok(old_df)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn mark_drive_file_orphaned<C: ConnectionTrait>(
     db: &C,
     drive_file_id: i64,
@@ -809,6 +820,7 @@ pub async fn mark_drive_file_orphaned<C: ConnectionTrait>(
     Ok(())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn list_orphaned_drive_files<C: ConnectionTrait>(
     db: &C,
     drive_id: Option<&str>,
@@ -827,6 +839,7 @@ pub async fn list_orphaned_drive_files<C: ConnectionTrait>(
         .collect()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn delete_drive_file_by_id<C: ConnectionTrait>(
     db: &C,
     drive_file_id: i64,
@@ -838,6 +851,7 @@ pub async fn delete_drive_file_by_id<C: ConnectionTrait>(
     Ok(())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn resolve_drive_dir_id<C: ConnectionTrait>(
     db: &C,
     drive_id: &str,
@@ -856,6 +870,7 @@ pub async fn resolve_drive_dir_id<C: ConnectionTrait>(
         .map_err(AppError::from)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn upsert_drive_dirs<C>(
     db: &C,
     drive_id: &str,
@@ -893,6 +908,7 @@ where
     Ok(out)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn invalidate_drive_dir_subtree<C>(
     db: &C,
     drive_id: &str,
@@ -932,6 +948,7 @@ where
     Ok(result)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn upsert_drive_files<C>(
     db: &C,
     files: &[DriveFileUpsert],
@@ -952,6 +969,7 @@ where
     Ok(out)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn reconcile_drive_inventory<C>(
     db: &C,
     drive_id: &str,
@@ -1032,6 +1050,7 @@ where
     })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn list_drive_files_by_drive<C: ConnectionTrait>(
     db: &C,
     drive_id: &str,
@@ -1046,6 +1065,7 @@ pub async fn list_drive_files_by_drive<C: ConnectionTrait>(
         .collect()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn list_all_library_files<C: ConnectionTrait>(
     db: &C,
 ) -> AppResult<Vec<LibraryFileWithDriveRecord>> {
@@ -1056,6 +1076,7 @@ pub async fn list_all_library_files<C: ConnectionTrait>(
     hydrate_library_files_with_drive(db, files).await
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn delete_library_file<C>(
     db: &C,
     library_file_id: i64,
@@ -1084,6 +1105,7 @@ where
     Ok(bound_df)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn prune_empty_media_nodes<C>(db: &C) -> AppResult<u64>
 where
     C: ConnectionTrait + TransactionTrait,
@@ -1129,6 +1151,7 @@ where
     Ok(ep_res.rows_affected() + season_res.rows_affected() + item_res.rows_affected())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn summarize_media_items<C: ConnectionTrait>(
     db: &C,
     items: Vec<media_item::Model>,
@@ -1190,6 +1213,7 @@ async fn summarize_media_items<C: ConnectionTrait>(
         .collect()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn list_media_items<C: ConnectionTrait>(db: &C) -> AppResult<Vec<MediaItemSummary>> {
     let items = media_item::Entity::find()
         .order_by_asc(media_item::Column::Id)
@@ -1198,6 +1222,7 @@ pub async fn list_media_items<C: ConnectionTrait>(db: &C) -> AppResult<Vec<Media
     summarize_media_items(db, items).await
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn search_media_items<C: ConnectionTrait>(
     db: &C,
     keyword: &str,
@@ -1251,6 +1276,7 @@ pub async fn search_media_items<C: ConnectionTrait>(
     summarize_media_items(db, rows).await
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn get_media_item_tree<C: ConnectionTrait>(
     db: &C,
     media_type: MediaType,
@@ -1320,6 +1346,7 @@ pub async fn get_media_item_tree<C: ConnectionTrait>(
     }))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn delete_media_item<C>(db: &C, media_item_id: i64) -> AppResult<Vec<DriveFileRecord>>
 where
     C: ConnectionTrait + TransactionTrait,

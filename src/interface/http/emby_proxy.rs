@@ -13,7 +13,8 @@ use reqwest::Url;
 use tracing::error;
 
 use crate::{
-    application::{emby_proxy::BigbrotherStrmMatcher, ports::DriveRegistryHandle},
+    application::emby_proxy::BigbrotherStrmMatcher,
+    domain::library::StrmTarget,
     error::{AppError, AppResult},
     interface::runtime::MediaDownloadUrlService,
 };
@@ -21,31 +22,26 @@ use crate::{
 pub(crate) trait DownloadUrlResolver: Send + Sync {
     fn resolve_download_url(
         &self,
-        file_id: String,
+        target: StrmTarget,
         user_agent: Option<String>,
     ) -> BoxFuture<'static, AppResult<String>>;
 }
 
 #[derive(Clone)]
-pub(crate) struct PrimaryDriveDownloadUrlResolver {
+pub(crate) struct DbFirstDownloadUrlResolver {
     pub resolver: MediaDownloadUrlService,
-    pub registry: DriveRegistryHandle,
 }
 
-impl DownloadUrlResolver for PrimaryDriveDownloadUrlResolver {
+impl DownloadUrlResolver for DbFirstDownloadUrlResolver {
     fn resolve_download_url(
         &self,
-        file_id: String,
+        target: StrmTarget,
         user_agent: Option<String>,
     ) -> BoxFuture<'static, AppResult<String>> {
         let resolver = self.resolver.clone();
-        let registry = self.registry.clone();
         Box::pin(async move {
-            let drive = registry.get_primary_drive().ok_or_else(|| {
-                AppError::InvalidParameter("no enabled drive configured".to_owned())
-            })?;
             resolver
-                .resolve(&drive.drive_id, &file_id, user_agent.as_deref())
+                .resolve_target(&target, user_agent.as_deref())
                 .await
         })
     }
@@ -215,7 +211,7 @@ async fn proxy_video_stream(
     .await
     {
         Ok(item_json) => {
-            if let Some(file_id) = crate::application::emby_proxy::file_id_for_media_source(
+            if let Some(target) = crate::application::emby_proxy::playback_target_for_media_source(
                 &item_json,
                 media_source_id.as_str(),
                 &ctx.matcher,
@@ -225,7 +221,7 @@ async fn proxy_video_stream(
                     .and_then(|value| value.to_str().ok())
                     .map(|value| value.trim().to_owned())
                     .filter(|value| !value.is_empty());
-                return match ctx.resolver.resolve_download_url(file_id, user_agent).await {
+                return match ctx.resolver.resolve_download_url(target, user_agent).await {
                     Ok(url) => {
                         (StatusCode::FOUND, [(axum::http::header::LOCATION, url)]).into_response()
                     }
@@ -471,6 +467,10 @@ fn connection_header_tokens(headers: &HeaderMap) -> Vec<String> {
         .map(str::to_ascii_lowercase)
         .collect()
 }
+
+#[cfg(test)]
+#[path = "emby_proxy_tests.rs"]
+mod db_playback_tests;
 
 #[cfg(test)]
 mod tests {
@@ -842,7 +842,7 @@ mod tests {
     impl DownloadUrlResolver for FakeResolver {
         fn resolve_download_url(
             &self,
-            _file_id: String,
+            _target: StrmTarget,
             _user_agent: Option<String>,
         ) -> BoxFuture<'static, AppResult<String>> {
             Box::pin(async { Ok("https://download.example/video.mkv".to_string()) })
