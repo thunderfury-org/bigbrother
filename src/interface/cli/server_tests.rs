@@ -4569,3 +4569,565 @@ library:
     auth_b.verify().await;
     shutdown_test_server(trigger_tx, server_task).await;
 }
+
+async fn wait_for_tcp_ready(addr: &str) {
+    for _ in 0..80 {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("server listener failed to become ready on {addr}");
+}
+
+async fn seed_pan123_library_file(
+    db_dir: &Path,
+    drive_id: &str,
+    remote_file_id: &str,
+    title: &str,
+    tmdb_id: u32,
+) -> i64 {
+    use crate::{
+        application::ports::{
+            CommitLibraryFileInput, DriveFileUpsert, LibraryFileMetadataInput, MediaItemUpsert,
+            MediaLibraryRepo,
+        },
+        domain::{library::LibraryFileRole, media::MediaType},
+        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
+    };
+
+    let db_dir_str = db_dir.to_str().unwrap().to_owned();
+    let db = super::super::connect_db(&db_dir_str).await.unwrap();
+    let repo: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
+    let committed = repo
+        .commit_library_file_binding(&CommitLibraryFileInput {
+            media_item: MediaItemUpsert {
+                media_type: MediaType::Movie,
+                tmdb_id,
+                title: title.to_owned(),
+                original_title: None,
+                year: Some("2024".to_owned()),
+                category: Some("Movies".to_owned()),
+                subcategory: None,
+                library_dir_rel_path: format!("Movies/{title}"),
+            },
+            episode: None,
+            drive_file: DriveFileUpsert {
+                drive_id: drive_id.to_owned(),
+                remote_file_id: remote_file_id.to_owned(),
+                parent_remote_file_id: Some("0".to_owned()),
+                file_name: format!("{title}.mkv"),
+                remote_path: format!("/lib/{title}.mkv"),
+                is_dir: false,
+                size: 1_048_576,
+                hash: None,
+                provider_meta_json: None,
+            },
+            library_file: LibraryFileMetadataInput {
+                file_role: LibraryFileRole::Video,
+                subtitle_lang: None,
+                logical_rel_path: format!("Movies/{title}/{title}.mkv"),
+                file_name: format!("{title}.mkv"),
+                extension: ".mkv".to_owned(),
+                resolution: None,
+                quality: None,
+                video_codec: None,
+                audio_codec: None,
+                hdr: None,
+                release_group: None,
+            },
+        })
+        .await
+        .unwrap();
+    committed.record.library_file.id
+}
+
+#[tokio::test]
+async fn e2e_media_server_db_first_playback_routes_to_bound_drive_and_returns_404_when_missing() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{header, method, path, query_param},
+    };
+
+    let data_dir = TempServerDataDir::new();
+    seed_valid_pan123_token(&data_dir, "pan123-a", "token-a");
+    seed_valid_pan123_token(&data_dir, "pan123-b", "token-b");
+
+    let open_api = MockServer::start().await;
+    let console_port = free_port();
+    let media_port = free_port();
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+  strm_path_prefix: "/strm"
+telegram:
+  bot_token: ""
+  user_id: 0
+drives:
+  - id: "pan123-a"
+    name: "Pan123 A"
+    provider: pan123
+    enabled: true
+    priority: 20
+    remote_path: "/lib-a"
+    username: "alice"
+    password: "pw"
+  - id: "pan123-b"
+    name: "Pan123 B"
+    provider: pan123
+    enabled: true
+    priority: 10
+    remote_path: "/lib-b"
+    username: "bob"
+    password: "pw"
+library:
+  local_path: "{}"
+"#,
+        data_dir.path().join("local").display()
+    ));
+
+    let media_file_id = seed_pan123_library_file(
+        &data_dir.path().join("db"),
+        "pan123-b",
+        "777",
+        "Dune",
+        438631,
+    )
+    .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/file/download_info"))
+        .and(query_param("fileId", "777"))
+        .and(header("Authorization", "Bearer token-b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "downloadUrl": "https://cdn.b.example/777.mkv" }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+
+    let (_client, _console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(open_api.uri()),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+    wait_for_tcp_ready(&format!("127.0.0.1:{media_port}")).await;
+
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let hit = no_redirect
+        .get(format!(
+            "http://127.0.0.1:{media_port}/strm/Movies/Dune/Dune.mkv?media_file_id={media_file_id}"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hit.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(
+        hit.headers().get("location").unwrap().to_str().unwrap(),
+        "https://cdn.b.example/777.mkv"
+    );
+
+    let missing = no_redirect
+        .get(format!(
+            "http://127.0.0.1:{media_port}/strm/Movies/Missing/Missing.mkv?media_file_id=999999"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let invalid = no_redirect
+        .get(format!(
+            "http://127.0.0.1:{media_port}/strm/Movies/Invalid.mkv?media_file_id=0"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    open_api.verify().await;
+    shutdown_test_server(trigger_tx, server_task).await;
+}
+
+#[tokio::test]
+async fn e2e_media_server_legacy_file_id_grace_fallback_then_404_when_inventory_populated() {
+    use crate::{
+        application::ports::{DriveFileUpsert, MediaLibraryRepo},
+        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
+    };
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{header, method, path, query_param},
+    };
+
+    let data_dir = TempServerDataDir::new();
+    seed_valid_pan123_token(&data_dir, "pan123-a", "token-a");
+    seed_valid_pan123_token(&data_dir, "pan123-b", "token-b");
+
+    let open_api = MockServer::start().await;
+    let console_port = free_port();
+    let media_port = free_port();
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+  strm_path_prefix: "/strm"
+telegram:
+  bot_token: ""
+  user_id: 0
+drives:
+  - id: "pan123-a"
+    name: "Pan123 A"
+    provider: pan123
+    enabled: true
+    priority: 20
+    remote_path: "/lib-a"
+    username: "alice"
+    password: "pw"
+  - id: "pan123-b"
+    name: "Pan123 B"
+    provider: pan123
+    enabled: true
+    priority: 10
+    remote_path: "/lib-b"
+    username: "bob"
+    password: "pw"
+library:
+  local_path: "{}"
+"#,
+        data_dir.path().join("local").display()
+    ));
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/file/download_info"))
+        .and(query_param("fileId", "555"))
+        .and(header("Authorization", "Bearer token-a"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "downloadUrl": "https://cdn.legacy.example/555.mkv" }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/file/download_info"))
+        .and(query_param("fileId", "888"))
+        .and(header("Authorization", "Bearer token-a"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": 0,
+            "message": "ok",
+            "data": { "downloadUrl": "https://cdn.populated.example/888.mkv" }
+        })))
+        .expect(1)
+        .mount(&open_api)
+        .await;
+
+    let (_client, _console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(open_api.uri()),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+    wait_for_tcp_ready(&format!("127.0.0.1:{media_port}")).await;
+
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // 1. Before any Pan123 drive_file rows exist in SQLite: grace fallback resolves on primary Pan123 drive.
+    let pre_sync = no_redirect
+        .get(format!(
+            "http://127.0.0.1:{media_port}/strm/Legacy/OldMovie.mkv?file_id=555"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pre_sync.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(
+        pre_sync
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "https://cdn.legacy.example/555.mkv"
+    );
+
+    // 2. Populate Pan123 inventory in SQLite for pan123-a (`remote_file_id = "888"` only).
+    let db_dir_str = data_dir.path().join("db").to_str().unwrap().to_owned();
+    let db = super::super::connect_db(&db_dir_str).await.unwrap();
+    let repo: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
+    repo.upsert_drive_files(&[DriveFileUpsert {
+        drive_id: "pan123-a".to_owned(),
+        remote_file_id: "888".to_owned(),
+        parent_remote_file_id: Some("0".to_owned()),
+        file_name: "Synced.mkv".to_owned(),
+        remote_path: "/lib-a/Synced.mkv".to_owned(),
+        is_dir: false,
+        size: 2_048,
+        hash: None,
+        provider_meta_json: None,
+    }])
+    .await
+    .unwrap();
+
+    let present = no_redirect
+        .get(format!(
+            "http://127.0.0.1:{media_port}/strm/Synced.mkv?file_id=888"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(present.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(
+        present.headers().get("location").unwrap().to_str().unwrap(),
+        "https://cdn.populated.example/888.mkv"
+    );
+
+    // 3. Unknown legacy file_id returns 404 immediately once inventory is populated.
+    let absent = no_redirect
+        .get(format!(
+            "http://127.0.0.1:{media_port}/strm/Missing.mkv?file_id=556"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(absent.status(), reqwest::StatusCode::NOT_FOUND);
+
+    open_api.verify().await;
+    shutdown_test_server(trigger_tx, server_task).await;
+}
+
+#[tokio::test]
+async fn e2e_emby_proxy_rewrites_and_shares_singleflight_with_media_server() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{header, method, path, query_param},
+    };
+
+    let data_dir = TempServerDataDir::new();
+    seed_valid_pan123_token(&data_dir, "pan123-a", "token-a");
+
+    let open_api = MockServer::start().await;
+    let emby_upstream = MockServer::start().await;
+    let console_port = free_port();
+    let media_port = free_port();
+    let emby_proxy_port = free_port();
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+  advertise_base_url: "http://bb.example:3100"
+  strm_path_prefix: "/d"
+emby_proxy:
+  enable: true
+  host: "127.0.0.1"
+  port: {emby_proxy_port}
+  upstream_base_url: "{}"
+  api_key: "emby-secret"
+telegram:
+  bot_token: ""
+  user_id: 0
+drives:
+  - id: "pan123-a"
+    name: "Pan123 A"
+    provider: pan123
+    enabled: true
+    priority: 10
+    remote_path: "/lib-a"
+    username: "alice"
+    password: "pw"
+library:
+  local_path: "{}"
+"#,
+        emby_upstream.uri(),
+        data_dir.path().join("local").display()
+    ));
+
+    let media_file_id =
+        seed_pan123_library_file(&data_dir.path().join("db"), "pan123-a", "909", "Hero", 550).await;
+
+    let local_strm =
+        format!("http://bb.example:3100/d/Movies/Hero/Hero.mkv?media_file_id={media_file_id}");
+    let legacy_strm = "http://bb.example:3100/d/Legacy/Old.mkv?file_id=910";
+
+    Mock::given(method("POST"))
+        .and(path("/emby/Items/42/PlaybackInfo"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaSources": [
+                {
+                    "Id": "ms-local",
+                    "Path": local_strm,
+                    "SupportsDirectPlay": false,
+                    "SupportsDirectStream": false,
+                    "SupportsTranscoding": true,
+                    "TranscodingUrl": "http://emby.example/transcode",
+                    "TranscodeReasons": ["ContainerNotSupported"]
+                },
+                {
+                    "Id": "ms-legacy",
+                    "Path": legacy_strm,
+                    "SupportsDirectPlay": false,
+                    "SupportsDirectStream": false,
+                    "SupportsTranscoding": true
+                }
+            ]
+        })))
+        .expect(1)
+        .mount(&emby_upstream)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("Ids", "42"))
+        .and(query_param("api_key", "emby-secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "Items": [{
+                "Id": "42",
+                "Path": local_strm,
+                "MediaSources": [{
+                    "Id": "ms-local",
+                    "Path": local_strm
+                }]
+            }]
+        })))
+        .expect(1)
+        .mount(&emby_upstream)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/file/download_info"))
+        .and(query_param("fileId", "909"))
+        .and(header("Authorization", "Bearer token-a"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(150))
+                .set_body_json(serde_json::json!({
+                    "code": 0,
+                    "message": "ok",
+                    "data": { "downloadUrl": "https://cdn.shared.example/909.mkv" }
+                })),
+        )
+        .expect(1)
+        .mount(&open_api)
+        .await;
+
+    let (_client, _console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(open_api.uri()),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+    wait_for_tcp_ready(&format!("127.0.0.1:{media_port}")).await;
+    wait_for_tcp_ready(&format!("127.0.0.1:{emby_proxy_port}")).await;
+
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // 1. PlaybackInfo rewrite handles both `?media_file_id=` and legacy `?file_id=`
+    let pb_resp = no_redirect
+        .post(format!(
+            "http://127.0.0.1:{emby_proxy_port}/emby/Items/42/PlaybackInfo"
+        ))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pb_resp.status(), reqwest::StatusCode::OK);
+    let pb_json: serde_json::Value = pb_resp.json().await.unwrap();
+    assert_eq!(pb_json["MediaSources"][0]["SupportsDirectPlay"], true);
+    assert_eq!(pb_json["MediaSources"][0]["SupportsDirectStream"], true);
+    assert_eq!(pb_json["MediaSources"][0]["SupportsTranscoding"], false);
+    assert!(pb_json["MediaSources"][0].get("TranscodingUrl").is_none());
+    assert!(pb_json["MediaSources"][0].get("TranscodeReasons").is_none());
+    assert_eq!(
+        pb_json["MediaSources"][0]["DirectStreamUrl"],
+        "/Videos/42/stream?MediaSourceId=ms-local&Static=true"
+    );
+    assert_eq!(pb_json["MediaSources"][1]["SupportsDirectPlay"], true);
+    assert_eq!(
+        pb_json["MediaSources"][1]["DirectStreamUrl"],
+        "/Videos/42/stream?MediaSourceId=ms-legacy&Static=true"
+    );
+
+    // 2. Concurrent stream hits on emby_proxy and media_server coalesce via shared singleflight
+    let emby_stream_fut = no_redirect
+        .get(format!(
+            "http://127.0.0.1:{emby_proxy_port}/emby/Videos/42/stream?MediaSourceId=ms-local"
+        ))
+        .send();
+    let media_stream_fut = no_redirect
+        .get(format!(
+            "http://127.0.0.1:{media_port}/d/Movies/Hero/Hero.mkv?media_file_id={media_file_id}"
+        ))
+        .send();
+
+    let (emby_res, media_res) = tokio::join!(emby_stream_fut, media_stream_fut);
+    let emby_res = emby_res.unwrap();
+    let media_res = media_res.unwrap();
+
+    assert_eq!(emby_res.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(media_res.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(
+        emby_res
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "https://cdn.shared.example/909.mkv"
+    );
+    assert_eq!(
+        media_res
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "https://cdn.shared.example/909.mkv"
+    );
+
+    emby_upstream.verify().await;
+    open_api.verify().await;
+    shutdown_test_server(trigger_tx, server_task).await;
+}

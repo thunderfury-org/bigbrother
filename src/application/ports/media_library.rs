@@ -1,6 +1,3 @@
-// Interim ADR-0006 (#215): runtime services wire MediaLibraryRepository in #217-#220.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -17,6 +14,7 @@ pub enum DriveFileSyncState {
 }
 
 impl DriveFileSyncState {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Active => "active",
@@ -48,6 +46,8 @@ pub struct MediaItemRecord {
     pub updated_at: DateTime<Utc>,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaSeasonRecord {
     pub id: i64,
@@ -58,6 +58,8 @@ pub struct MediaSeasonRecord {
     pub updated_at: DateTime<Utc>,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaEpisodeRecord {
     pub id: i64,
@@ -122,6 +124,8 @@ pub struct LibraryFileWithDriveRecord {
     pub drive_file: DriveFileRecord,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaItemSummary {
     pub item: MediaItemRecord,
@@ -129,18 +133,24 @@ pub struct MediaItemSummary {
     pub library_file_count: u64,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaEpisodeTree {
     pub episode: MediaEpisodeRecord,
     pub files: Vec<LibraryFileWithDriveRecord>,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaSeasonTree {
     pub season: MediaSeasonRecord,
     pub episodes: Vec<MediaEpisodeTree>,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaItemTree {
     pub item: MediaItemRecord,
@@ -148,6 +158,8 @@ pub struct MediaItemTree {
     pub seasons: Vec<MediaSeasonTree>,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaItemUpsert {
     pub media_type: MediaType,
@@ -160,6 +172,8 @@ pub struct MediaItemUpsert {
     pub library_dir_rel_path: String,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpisodeSlotInput {
     pub season_number: u32,
@@ -168,6 +182,8 @@ pub struct EpisodeSlotInput {
     pub second_episode_number: Option<u32>,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveFileUpsert {
     pub drive_id: String,
@@ -181,6 +197,8 @@ pub struct DriveFileUpsert {
     pub provider_meta_json: Option<String>,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveDirInput {
     pub remote_file_id: String,
@@ -189,6 +207,8 @@ pub struct DriveDirInput {
     pub remote_path: String,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryFileMetadataInput {
     pub file_role: LibraryFileRole,
@@ -204,6 +224,8 @@ pub struct LibraryFileMetadataInput {
     pub release_group: Option<String>,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitLibraryFileInput {
     pub media_item: MediaItemUpsert,
@@ -212,12 +234,16 @@ pub struct CommitLibraryFileInput {
     pub library_file: LibraryFileMetadataInput,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitLibraryFileResult {
     pub record: LibraryFileWithDriveRecord,
     pub replaced_drive_file: Option<DriveFileRecord>,
 }
 
+// Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReconcileInventoryResult {
     pub upserted_count: u64,
@@ -232,6 +258,8 @@ pub trait MediaLibraryRepository: Send + Sync {
         library_file_id: i64,
     ) -> AppResult<Option<LibraryFileWithDriveRecord>>;
 
+    // Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn find_drive_file_by_remote_id(
         &self,
         drive_id: &str,
@@ -245,6 +273,8 @@ pub trait MediaLibraryRepository: Send + Sync {
 
     async fn has_any_drive_files(&self, drive_id: &str) -> AppResult<bool>;
 
+    // Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn find_media_library_files(
         &self,
         media_type: MediaType,
@@ -253,32 +283,40 @@ pub trait MediaLibraryRepository: Send + Sync {
         episode_number: Option<u32>,
     ) -> AppResult<Vec<LibraryFileWithDriveRecord>>;
 
+    // Interim ADR-0006 (#215): consumed by #218-#220 sync/import/delete services.
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn commit_library_file_binding(
         &self,
         input: &CommitLibraryFileInput,
     ) -> AppResult<CommitLibraryFileResult>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn rebind_library_file(
         &self,
         library_file_id: i64,
         new_drive_file_id: i64,
     ) -> AppResult<Option<DriveFileRecord>>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn mark_drive_file_orphaned(&self, drive_file_id: i64, reason: &str) -> AppResult<()>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn list_orphaned_drive_files(
         &self,
         drive_id: Option<&str>,
     ) -> AppResult<Vec<DriveFileRecord>>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn delete_drive_file_by_id(&self, drive_file_id: i64) -> AppResult<()>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn resolve_drive_dir_id(
         &self,
         drive_id: &str,
         remote_path: &str,
     ) -> AppResult<Option<String>>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn upsert_drive_dirs(
         &self,
         drive_id: &str,
@@ -286,17 +324,20 @@ pub trait MediaLibraryRepository: Send + Sync {
     ) -> AppResult<Vec<DriveFileRecord>>;
 
     /// Invalidates cached directory rows (`is_dir = 1`) at `remote_path` and its descendants.
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn invalidate_drive_dir_subtree(
         &self,
         drive_id: &str,
         remote_path: &str,
     ) -> AppResult<u64>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn upsert_drive_files(
         &self,
         files: &[DriveFileUpsert],
     ) -> AppResult<Vec<DriveFileRecord>>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn reconcile_drive_inventory(
         &self,
         drive_id: &str,
@@ -304,29 +345,37 @@ pub trait MediaLibraryRepository: Send + Sync {
         sync_generation: i64,
     ) -> AppResult<ReconcileInventoryResult>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn list_drive_files_by_drive(&self, drive_id: &str) -> AppResult<Vec<DriveFileRecord>>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn list_all_library_files(&self) -> AppResult<Vec<LibraryFileWithDriveRecord>>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn delete_library_file(&self, library_file_id: i64)
     -> AppResult<Option<DriveFileRecord>>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn prune_empty_media_nodes(&self) -> AppResult<u64>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn list_media_items(&self) -> AppResult<Vec<MediaItemSummary>>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn search_media_items(
         &self,
         keyword: &str,
         limit: u64,
     ) -> AppResult<Vec<MediaItemSummary>>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn get_media_item_tree(
         &self,
         media_type: MediaType,
         tmdb_id: u32,
     ) -> AppResult<Option<MediaItemTree>>;
 
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn delete_media_item(&self, media_item_id: i64) -> AppResult<Vec<DriveFileRecord>>;
 }
 
