@@ -38,8 +38,6 @@ pub fn build_legacy_strm_url(
     }
 }
 
-// Interim ADR-0006 (#217): consumed by #218/#219 sync and import `.strm` verification.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn parse_strm_target(raw: &str) -> Option<StrmTarget> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.starts_with("//") {

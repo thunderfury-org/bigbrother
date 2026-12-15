@@ -10,13 +10,18 @@ use tower::ServiceExt;
 use crate::{
     application::{
         file_index::FileIndexService,
-        ports::{FileStore, LibraryGateway, LocalEntry},
+        library_locks::LibraryLockCoordinator,
+        ports::{
+            DriveRegistry, DriveRegistryHandle, FileStore, LibraryGateway, LocalEntry,
+            MediaLibraryRepo, RegisteredDrive,
+        },
         sync_strm::{SyncStrmConfig, SyncStrmService},
     },
-    domain::{import::LibraryFile, share::FileHash},
+    domain::{drive::DriveProviderKind, import::LibraryFile, share::FileHash},
     error::AppResult,
     infrastructure::repo::{
         file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
+        media_library::SeaOrmMediaLibraryRepository,
     },
     interface::{
         http::console::{ConsoleContext, new_router},
@@ -54,35 +59,46 @@ impl LibraryGateway for FakeRemote {
     async fn ensure_dir(&self, _path: &str) -> AppResult<String> {
         unimplemented!()
     }
-
     async fn list_library_dir_ids(&self, _dir_id: &str) -> AppResult<HashMap<String, String>> {
         unimplemented!()
     }
-
-    async fn mkdir_library_dir(
-        &self,
-        _parent_dir_id: &str,
-        _folder_name: &str,
-    ) -> AppResult<String> {
+    async fn mkdir_library_dir(&self, _p: &str, _n: &str) -> AppResult<String> {
         unimplemented!()
     }
-
     async fn trash_library_files(&self, _file_ids: &[String]) -> AppResult<()> {
         unimplemented!()
     }
-
     async fn upload(
         &self,
-        _parent_dir_id: &str,
-        _file_name: &str,
-        _hash: &FileHash,
-        _size: u64,
+        _p: &str,
+        _n: &str,
+        _h: &FileHash,
+        _s: u64,
     ) -> AppResult<Option<String>> {
         unimplemented!()
     }
-
     async fn download_library_file(&self, _file_id: &str, _local_path: &str) -> AppResult<()> {
         Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct FakeDriveRegistry {
+    drives: Arc<Mutex<Vec<RegisteredDrive>>>,
+}
+
+impl DriveRegistry for FakeDriveRegistry {
+    fn list_enabled_drives(&self) -> Vec<RegisteredDrive> {
+        self.drives.lock().unwrap().clone()
+    }
+
+    fn get_drive(&self, drive_id: &str) -> Option<RegisteredDrive> {
+        self.drives
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|d| d.drive_id == drive_id)
+            .cloned()
     }
 }
 
@@ -135,26 +151,44 @@ async fn router_without_sync() -> Router {
     new_router(ConsoleContext::new_without_import(repo, files))
 }
 
-async fn router_with_sync(remote: FakeRemote) -> Router {
+async fn router_with_drives(drives: Vec<RegisteredDrive>) -> Router {
     let db = fresh_db().await;
     let repo = SeaOrmImportRecordRepository::new(db.clone());
-    let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
+    let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db.clone()));
+    let media_library: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
+    let registry: DriveRegistryHandle = Arc::new(FakeDriveRegistry {
+        drives: Arc::new(Mutex::new(drives)),
+    });
     let controller = LibrarySyncController::new(SyncStrmService::new(
-        remote,
-        FakeFileStore,
+        registry,
+        media_library,
+        LibraryLockCoordinator::new(),
+        Arc::new(FakeFileStore),
+        Arc::new(crate::application::ports::NoopLibraryUpdateNotifier),
         SyncStrmConfig {
-            remote_path: "/remote".into(),
             local_path: "/local".into(),
             strm_download_url: "https://host/d".into(),
         },
-        std::sync::Arc::new(crate::application::ports::NoopLibraryUpdateNotifier),
     ));
     new_router(ConsoleContext::new_with_library_sync(
         repo, files, controller,
     ))
 }
 
-fn movie_remote() -> FakeRemote {
+async fn router_with_sync(remote: FakeRemote) -> Router {
+    router_with_drives(vec![RegisteredDrive {
+        drive_id: "pan123-main".into(),
+        name: "主盘".into(),
+        provider: DriveProviderKind::Pan123,
+        priority: 100,
+        remote_path: "/remote".into(),
+        capabilities: DriveProviderKind::Pan123.capabilities(),
+        gateway: Arc::new(remote),
+    }])
+    .await
+}
+
+fn movie_remote_with(file_id: &str, size: u64) -> FakeRemote {
     let remote = FakeRemote::default();
     remote
         .root_ids
@@ -164,14 +198,28 @@ fn movie_remote() -> FakeRemote {
     remote.dirs.lock().unwrap().insert(
         "1".into(),
         vec![LibraryFile {
-            file_id: "3".into(),
+            file_id: "2".into(),
+            file_name: "Inception (2010) {tmdb-27205}".into(),
+            is_dir: true,
+            size: 0,
+            hash: String::new(),
+        }],
+    );
+    remote.dirs.lock().unwrap().insert(
+        "2".into(),
+        vec![LibraryFile {
+            file_id: file_id.into(),
             file_name: "Movie.2024.1080p.WEB-DL.mkv".into(),
             is_dir: false,
-            size: 100,
+            size,
             hash: String::new(),
         }],
     );
     remote
+}
+
+fn movie_remote() -> FakeRemote {
+    movie_remote_with("3", 100)
 }
 
 fn request(method: &str, uri: &str) -> axum::http::Request<axum::body::Body> {
@@ -179,6 +227,15 @@ fn request(method: &str, uri: &str) -> axum::http::Request<axum::body::Body> {
         .method(method)
         .uri(uri)
         .body(axum::body::Body::empty())
+        .unwrap()
+}
+
+fn json_request(method: &str, uri: &str, body: Value) -> axum::http::Request<axum::body::Body> {
+    axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
         .unwrap()
 }
 
@@ -234,6 +291,9 @@ async fn get_library_sync_returns_idle() {
     assert_eq!(body["status"], "idle");
     assert!(body["started_at"].is_null());
     assert_eq!(body["created"], 0);
+    assert_eq!(body["conflict_count"], 0);
+    assert_eq!(body["conflicts"], serde_json::json!([]));
+    assert_eq!(body["drives"], serde_json::json!([]));
 }
 
 #[tokio::test]
@@ -252,8 +312,85 @@ async fn post_library_sync_starts_and_completes() {
     let body = wait_until_not_running(&router).await;
     assert_eq!(body["status"], "succeeded");
     assert_eq!(body["created"], 1);
+    assert!(body["target_drive_id"].is_null());
+    assert_eq!(body["drives"].as_array().unwrap().len(), 1);
+    assert_eq!(body["drives"][0]["drive_id"], "pan123-main");
+    assert_eq!(body["drives"][0]["status"], "succeeded");
     assert!(body["started_at"].is_string());
     assert!(body["finished_at"].is_string());
+}
+
+#[tokio::test]
+async fn post_library_sync_supports_targeted_drive_and_reports_conflicts() {
+    let router = router_with_drives(vec![
+        RegisteredDrive {
+            drive_id: "pan123-main".into(),
+            name: "主盘".into(),
+            provider: DriveProviderKind::Pan123,
+            priority: 100,
+            remote_path: "/remote".into(),
+            capabilities: DriveProviderKind::Pan123.capabilities(),
+            gateway: Arc::new(movie_remote_with("3", 100)),
+        },
+        RegisteredDrive {
+            drive_id: "pan123-backup".into(),
+            name: "备份盘".into(),
+            provider: DriveProviderKind::Pan123,
+            priority: 50,
+            remote_path: "/remote".into(),
+            capabilities: DriveProviderKind::Pan123.capabilities(),
+            gateway: Arc::new(movie_remote_with("4", 500)),
+        },
+    ])
+    .await;
+
+    // 1. Targeted sync of pan123-main only
+    let resp = router
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/api/library/sync",
+            serde_json::json!({ "drive_id": "pan123-main" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let targeted = wait_until_not_running(&router).await;
+    assert_eq!(targeted["status"], "succeeded");
+    assert_eq!(targeted["target_drive_id"], "pan123-main");
+    assert_eq!(targeted["drives"].as_array().unwrap().len(), 1);
+    assert_eq!(targeted["conflict_count"], 0);
+
+    // 2. Full sync triggers conflict summary across drives
+    let resp2 = router
+        .clone()
+        .oneshot(request("POST", "/api/library/sync"))
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), StatusCode::ACCEPTED);
+    let all = wait_until_not_running(&router).await;
+    assert_eq!(all["status"], "succeeded");
+    assert_eq!(all["conflict_count"], 1);
+    assert_eq!(all["conflicts"][0]["winner_drive_id"], "pan123-backup");
+    assert_eq!(all["conflicts"][0]["tmdb_id"], 27205);
+    assert_eq!(all["drives"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn post_library_sync_rejects_invalid_json_with_400() {
+    let router = router_with_sync(movie_remote()).await;
+    let resp = router
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/library/sync")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from("{invalid"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -309,6 +446,16 @@ async fn post_library_sync_failure_allows_retry() {
         .insert("/remote".into(), "1".into());
     remote.dirs.lock().unwrap().insert(
         "1".into(),
+        vec![LibraryFile {
+            file_id: "2".into(),
+            file_name: "Inception (2010) {tmdb-27205}".into(),
+            is_dir: true,
+            size: 0,
+            hash: String::new(),
+        }],
+    );
+    remote.dirs.lock().unwrap().insert(
+        "2".into(),
         vec![LibraryFile {
             file_id: "3".into(),
             file_name: "Movie.2024.1080p.WEB-DL.mkv".into(),

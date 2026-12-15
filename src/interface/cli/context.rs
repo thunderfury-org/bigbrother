@@ -16,7 +16,8 @@ use crate::{
         ports::{
             DownloadUrlRequest, DownloadUrlSource, DriveAuthGateway, DriveAuthSessionHandle,
             DriveRegistry, DriveRegistryHandle, LibraryGateway, LibraryGatewayHandle,
-            LibraryUpdateNotifierHandle, NoopLibraryUpdateNotifier, RegisteredDrive,
+            LibraryUpdateNotifierHandle, MediaLibraryRepo, NoopLibraryUpdateNotifier,
+            RegisteredDrive,
         },
         sync_strm::{SyncStrmConfig, SyncStrmService},
     },
@@ -425,18 +426,21 @@ impl BusinessRuntime {
         Pan1CommunityCatalog::new(self.pan1.snapshot())
     }
 
-    pub(crate) fn snapshot_sync_strm_service(&self) -> SyncStrmService {
+    pub(crate) fn snapshot_sync_strm_service(
+        &self,
+        media_library: MediaLibraryRepo,
+    ) -> SyncStrmService {
         let snap = self.snapshot_library();
-        let (gateway, remote_path) = snap.primary_active_pan123_gateway();
         SyncStrmService::new(
-            gateway,
-            TokioFileStore,
+            self.drive_registry(),
+            media_library,
+            self.lock_coordinator.clone(),
+            Arc::new(TokioFileStore),
+            snap.notifier,
             SyncStrmConfig {
-                remote_path,
                 local_path: snap.library.local_path,
                 strm_download_url: self.strm_download_url.clone(),
             },
-            snap.notifier,
         )
     }
 
@@ -819,6 +823,11 @@ impl CliContext {
     pub(super) async fn import_record_repository(&self) -> AppResult<SeaOrmImportRecordRepository> {
         let db = self.db().await?.clone();
         Ok(SeaOrmImportRecordRepository::new(db))
+    }
+
+    pub(super) async fn media_library_repo(&self) -> AppResult<MediaLibraryRepo> {
+        let db = self.db().await?.clone();
+        Ok(Arc::new(SeaOrmMediaLibraryRepository::new(db)))
     }
 }
 

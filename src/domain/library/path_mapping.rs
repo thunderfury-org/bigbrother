@@ -1,6 +1,4 @@
 /// Normalize a drive-side remote path into canonical `/a/b` form (with `"/"` for root).
-// Interim ADR-0006 (#215): consumed by #218/#219 directory-cache and drive-path workflows.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn normalize_remote_path(path: &str) -> String {
     let parts = path
         .trim()
@@ -39,23 +37,31 @@ impl SyncPathMapper {
             + ".strm"
     }
 
+    pub fn logical_rel_to_local_path(&self, logical_rel_path: &str) -> String {
+        let local_root = self.local_root.trim_end_matches('/');
+        let rel = logical_rel_path.trim_start_matches('/');
+        if rel.is_empty() {
+            local_root.to_owned()
+        } else {
+            format!("{local_root}/{rel}")
+        }
+    }
+
     pub fn logical_rel_to_local_strm_path(
         &self,
         logical_rel_path: &str,
         extension: &str,
     ) -> String {
-        let local_root = self.local_root.trim_end_matches('/');
-        let rel = logical_rel_path.trim_start_matches('/');
-        let joined = if rel.is_empty() {
-            local_root.to_owned()
+        let joined = self.logical_rel_to_local_path(logical_rel_path);
+        let stem = if !extension.is_empty()
+            && joined.len() >= extension.len()
+            && joined[joined.len() - extension.len()..].eq_ignore_ascii_case(extension)
+        {
+            &joined[..joined.len() - extension.len()]
         } else {
-            format!("{local_root}/{rel}")
+            joined.as_str()
         };
-        joined
-            .strip_suffix(extension)
-            .unwrap_or(joined.as_str())
-            .to_owned()
-            + ".strm"
+        format!("{stem}.strm")
     }
 }
 
