@@ -60,10 +60,6 @@ impl ImportLocalStore {
         self.file_store.remove_file_if_exists(path).await
     }
 
-    pub async fn remove_local_dir_if_exists(&self, path: &str) -> AppResult<()> {
-        self.file_store.remove_dir_all_if_exists(path).await
-    }
-
     fn build_strm_url(&self, remote_file_path: &str, file_id: &str) -> String {
         format!(
             "{}{}?file_id={}",
@@ -133,13 +129,5 @@ mod tests {
         let url = local_store().build_strm_url("/remote/show/ep01.mkv", "42");
 
         assert_eq!(url, "http://localhost/d/remote/show/ep01.mkv?file_id=42");
-    }
-
-    #[tokio::test]
-    async fn remove_local_dir_if_exists_ignores_missing_dir() {
-        local_store()
-            .remove_local_dir_if_exists("/tmp/bigbrother-missing-dir")
-            .await
-            .unwrap();
     }
 }

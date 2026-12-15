@@ -1,12 +1,15 @@
-use crate::domain::import::{
-    inner::MediaFile,
-    paths::{get_movie_base_name, get_movie_path_in_library, get_year_from_date},
-    policy::{select_largest_media_file, should_skip_existing_media},
+use crate::domain::{
+    import::{
+        MovieDetail,
+        inner::MediaFile,
+        paths::{get_movie_base_name, get_movie_path_in_library, get_year_from_date},
+        policy::{select_largest_media_file, should_skip_existing_media},
+    },
+    media::MediaType,
 };
 use tracing::info;
 
 use super::{ImportedMedia, TransferWorkflow};
-use crate::domain::import::MovieDetail;
 use crate::{error::AppResult, log_time};
 
 impl TransferWorkflow {
@@ -15,6 +18,10 @@ impl TransferWorkflow {
         detail: &MovieDetail,
         media_files: &[&MediaFile],
     ) -> AppResult<Option<ImportedMedia>> {
+        let _media_lock = self
+            .lock_coordinator
+            .acquire_media(MediaType::Movie, detail.id)
+            .await?;
         log_time!(format!("transfer movie {}", get_movie_base_name(detail)));
         let start_time = std::time::Instant::now();
 

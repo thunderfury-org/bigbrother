@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::{
     application::{
         import_local_store::ImportLocalStore,
+        library_locks::LibraryLockCoordinator,
         ports::{
             LibraryGateway, LibraryGatewayHandle, LibraryMediaUpdate, LibraryMediaUpdateKind,
             LibraryUpdateNotifierHandle, notify_library_updates,
@@ -33,6 +34,7 @@ pub(crate) struct TransferWorkflow {
     pub(super) local: ImportLocalStore,
     pub(super) metadata_lookup: MetadataLookup,
     pub(super) notifier: LibraryUpdateNotifierHandle,
+    pub(super) lock_coordinator: LibraryLockCoordinator,
 }
 
 impl TransferWorkflow {
@@ -46,7 +48,16 @@ impl TransferWorkflow {
             local,
             metadata_lookup: MetadataLookup::default(),
             notifier,
+            lock_coordinator: LibraryLockCoordinator::new(),
         }
+    }
+
+    pub(crate) fn with_lock_coordinator(
+        mut self,
+        lock_coordinator: LibraryLockCoordinator,
+    ) -> Self {
+        self.lock_coordinator = lock_coordinator;
+        self
     }
 
     pub(super) fn local(&self) -> &ImportLocalStore {

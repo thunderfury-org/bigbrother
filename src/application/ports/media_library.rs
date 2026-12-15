@@ -327,6 +327,11 @@ pub trait MediaLibraryRepository: Send + Sync {
         tmdb_id: u32,
     ) -> AppResult<Option<MediaItemTree>>;
 
+    async fn get_media_item_tree_by_id(
+        &self,
+        media_item_id: i64,
+    ) -> AppResult<Option<MediaItemTree>>;
+
     async fn delete_media_item(&self, media_item_id: i64) -> AppResult<Vec<DriveFileRecord>>;
 }
 

@@ -1266,6 +1266,26 @@ pub async fn get_media_item_tree<C: ConnectionTrait>(
         return Ok(None);
     };
 
+    build_media_item_tree(db, item_model).await.map(Some)
+}
+
+pub async fn get_media_item_tree_by_id<C: ConnectionTrait>(
+    db: &C,
+    media_item_id: i64,
+) -> AppResult<Option<MediaItemTree>> {
+    let Some(item_model) = media_item::Entity::find_by_id(media_item_id)
+        .one(db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    build_media_item_tree(db, item_model).await.map(Some)
+}
+
+async fn build_media_item_tree<C: ConnectionTrait>(
+    db: &C,
+    item_model: media_item::Model,
+) -> AppResult<MediaItemTree> {
     let item = media_item_to_record(item_model)?;
     let all_files = library_file::Entity::find()
         .filter(library_file::Column::MediaItemId.eq(item.id))
@@ -1313,11 +1333,11 @@ pub async fn get_media_item_tree<C: ConnectionTrait>(
         seasons.push(MediaSeasonTree { season, episodes });
     }
 
-    Ok(Some(MediaItemTree {
+    Ok(MediaItemTree {
         item,
         movie_files,
         seasons,
-    }))
+    })
 }
 
 pub async fn delete_media_item<C>(db: &C, media_item_id: i64) -> AppResult<Vec<DriveFileRecord>>

@@ -720,6 +720,15 @@ async fn browse_search_tree_and_delete_media_item() {
     assert_eq!(tree.seasons.len(), 1);
     assert_eq!(tree.seasons[0].episodes.len(), 1);
     assert_eq!(tree.seasons[0].episodes[0].files.len(), 1);
+    assert_eq!(
+        repo.get_media_item_tree_by_id(tv.record.media_item.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .item
+            .tmdb_id,
+        1399
+    );
 
     let deleted_dfs = repo
         .delete_media_item(tv.record.media_item.id)

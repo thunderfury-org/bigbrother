@@ -345,11 +345,25 @@ export async function rescanSubscription(id: number): Promise<SubscriptionRescan
 
 // ── Media dirs ──
 
+export interface MediaDriveBadge {
+  drive_id: string;
+  drive_name: string;
+  provider?: DriveProviderKind;
+}
+
 export interface MediaDirItem {
   dir_id: string;
   display_name: string;
   deletable: boolean;
   relative_path?: string;
+  media_item_id?: number;
+  media_type?: 'movie' | 'tv';
+  tmdb_id?: number;
+  title?: string;
+  year?: string;
+  library_file_count?: number;
+  drive_ids?: string[];
+  drives?: MediaDriveBadge[];
 }
 
 export interface MediaDirPage {
@@ -357,8 +371,11 @@ export interface MediaDirPage {
 }
 
 export interface MediaDirDeleteItem {
-  dir_id: string;
-  relative_path: string;
+  dir_id?: string;
+  relative_path?: string;
+  media_item_id?: number;
+  media_type?: 'movie' | 'tv';
+  tmdb_id?: number;
 }
 
 export async function listMediaDirs(parentId?: string | null): Promise<MediaDirPage> {

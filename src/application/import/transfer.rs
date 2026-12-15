@@ -29,6 +29,7 @@ impl TransferWorkflow {
             local: self.local.clone(),
             metadata_lookup: self.metadata_lookup.clone(),
             notifier: Arc::new(buffer.clone()),
+            lock_coordinator: self.lock_coordinator.clone(),
         };
         let result = scoped.execute_import_plan(&groups).await;
         notify_library_updates(self.notifier.as_ref(), &buffer.take()).await;

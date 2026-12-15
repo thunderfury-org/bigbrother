@@ -53,13 +53,6 @@ use crate::{
     error::AppResult,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MediaDirectoryRecord {
-    pub dir_id: String,
-    pub display_name: String,
-    pub remote_path: String,
-}
-
 #[async_trait::async_trait]
 pub trait DownloadUrlCache: Send + Sync {
     async fn get_download_url(&self, key: &str) -> AppResult<Option<String>>;

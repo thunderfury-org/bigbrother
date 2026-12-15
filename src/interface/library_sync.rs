@@ -121,7 +121,6 @@ mod tests {
         application::{
             ports::{
                 FileStore, LibraryGateway, LibraryMediaUpdate, LibraryUpdateNotifier, LocalEntry,
-                MediaDirectoryRecord,
             },
             sync_strm::SyncStrmConfig,
         },
@@ -184,10 +183,6 @@ mod tests {
 
         async fn download_library_file(&self, _file_id: &str, _local_path: &str) -> AppResult<()> {
             Ok(())
-        }
-
-        async fn search_media_dirs(&self, _keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>> {
-            unimplemented!()
         }
     }
 
