@@ -18,7 +18,7 @@
   import './settings.css';
 
   interface Props {
-    draft: SettingsDrafts['pan123'];
+    draft: SettingsDrafts['drives'];
     badge: SectionReloadBadge;
     dirty: boolean;
     saving: boolean;
@@ -71,7 +71,7 @@
   );
 </script>
 
-<section id="section-pan123" class="s-band">
+<section id="section-drives" class="s-band">
   <div class="s-meta">
     <div class="s-meta-title-row">
       <h3 class="s-meta-title">123 云盘</h3>
@@ -89,7 +89,7 @@
       {/if}
     </div>
     <p class="s-meta-desc">
-      作为媒体库主网盘负责入库落盘、目录管理与直链解析。保存账号凭据不会自动发起登录；变更账号或鉴权地址会自动清除旧授权与目录缓存。
+      配置默认 123 云盘（<code class="mono">{draft.drive_id}</code>）的远端根目录、账号凭据与会话授权。变更账号或鉴权地址会自动清除该云盘的旧授权与目录缓存。
     </p>
   </div>
 
@@ -253,6 +253,31 @@
           {#if sectionError}
             <div class="banner banner-error compartment-banner">{sectionError}</div>
           {/if}
+
+          <div class="s-row-2">
+            <div class="s-field">
+              <label class="s-label" for="pan123-remote-path">远端目录路径</label>
+              <input
+                id="pan123-remote-path"
+                type="text"
+                class="s-input mono"
+                class:is-invalid={Boolean(fieldErrors.remote_path)}
+                bind:value={draft.remote_path}
+                {disabled}
+                placeholder="/Media"
+              />
+              {#if fieldErrors.remote_path}
+                <p class="s-error">{fieldErrors.remote_path}</p>
+              {/if}
+            </div>
+
+            <div class="s-field" style="justify-content: flex-end;">
+              <label class="s-checkbox">
+                <input type="checkbox" bind:checked={draft.enabled} {disabled} />
+                <span>启用该云盘</span>
+              </label>
+            </div>
+          </div>
 
           <div class="s-field">
             <label class="s-label" for="pan123-username">账号</label>

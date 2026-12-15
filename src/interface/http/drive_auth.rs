@@ -1,5 +1,5 @@
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -41,7 +41,8 @@ pub(super) struct DriveAuthStatusView {
 #[serde(rename_all = "snake_case")]
 struct DriveAuthErrorResponse {
     error: String,
-    drive_auth: DriveAuthStatusView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drive_auth: Option<DriveAuthStatusView>,
 }
 
 impl From<&DriveAuthLastCheck> for DriveAuthLastCheckView {
@@ -85,29 +86,40 @@ impl From<&DriveAuthStatus> for DriveAuthStatusView {
     }
 }
 
-pub(super) async fn get_pan123_auth_status(State(ctx): State<ConsoleContext>) -> Response {
+pub(super) async fn get_drive_auth_status(
+    State(ctx): State<ConsoleContext>,
+    Path(drive_id): Path<String>,
+) -> Response {
     let Some(service) = ctx.drive_auth.as_ref() else {
         return unavailable();
     };
-    let status = service.status().await;
-    json_response(StatusCode::OK, &DriveAuthStatusView::from(&status))
+    match service.status(&drive_id).await {
+        Ok(status) => json_response(StatusCode::OK, &DriveAuthStatusView::from(&status)),
+        Err(err) => error_response(&err),
+    }
 }
 
-pub(super) async fn test_pan123_auth(State(ctx): State<ConsoleContext>) -> Response {
+pub(super) async fn test_drive_auth(
+    State(ctx): State<ConsoleContext>,
+    Path(drive_id): Path<String>,
+) -> Response {
     let Some(service) = ctx.drive_auth.as_ref() else {
         return unavailable();
     };
-    match service.test_connection().await {
+    match service.test_connection(&drive_id).await {
         Ok(outcome) => json_response(StatusCode::OK, &DriveAuthStatusView::from(&outcome.status)),
         Err(failure) => failure_response(&failure),
     }
 }
 
-pub(super) async fn reauthorize_pan123_auth(State(ctx): State<ConsoleContext>) -> Response {
+pub(super) async fn reauthorize_drive_auth(
+    State(ctx): State<ConsoleContext>,
+    Path(drive_id): Path<String>,
+) -> Response {
     let Some(service) = ctx.drive_auth.as_ref() else {
         return unavailable();
     };
-    match service.force_reauthorize().await {
+    match service.force_reauthorize(&drive_id).await {
         Ok(outcome) => json_response(StatusCode::OK, &DriveAuthStatusView::from(&outcome.status)),
         Err(failure) => failure_response(&failure),
     }
@@ -120,14 +132,27 @@ fn drive_auth_error_status(error: &AppError) -> StatusCode {
     }
 }
 
-pub(super) async fn clear_pan123_auth_cache(State(ctx): State<ConsoleContext>) -> Response {
+pub(super) async fn clear_drive_auth_cache(
+    State(ctx): State<ConsoleContext>,
+    Path(drive_id): Path<String>,
+) -> Response {
     let Some(service) = ctx.drive_auth.as_ref() else {
         return unavailable();
     };
-    match service.clear_cache().await {
+    match service.clear_cache(&drive_id).await {
         Ok(status) => json_response(StatusCode::OK, &DriveAuthStatusView::from(&status)),
-        Err(err) => (drive_auth_error_status(&err), err.to_string()).into_response(),
+        Err(err) => error_response(&err),
     }
+}
+
+fn error_response(error: &AppError) -> Response {
+    json_response(
+        drive_auth_error_status(error),
+        &DriveAuthErrorResponse {
+            error: error.to_string(),
+            drive_auth: None,
+        },
+    )
 }
 
 fn failure_response(failure: &DriveAuthFailure) -> Response {
@@ -135,7 +160,7 @@ fn failure_response(failure: &DriveAuthFailure) -> Response {
         drive_auth_error_status(&failure.error),
         &DriveAuthErrorResponse {
             error: failure.error.to_string(),
-            drive_auth: DriveAuthStatusView::from(&failure.status),
+            drive_auth: failure.status.as_ref().map(DriveAuthStatusView::from),
         },
     )
 }

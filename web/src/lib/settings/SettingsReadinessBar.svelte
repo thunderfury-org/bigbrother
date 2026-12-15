@@ -90,7 +90,7 @@
             <button
               type="button"
               class="btn btn-ghost btn-sm"
-              onclick={() => onNavigate('drives', 'section-pan123')}
+              onclick={() => onNavigate('drives', 'section-drives')}
             >
               前往处理
             </button>

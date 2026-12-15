@@ -21,7 +21,7 @@
   import Skeleton from '../lib/Skeleton.svelte';
   import { toasts } from '../lib/toast.svelte';
 
-  type Crumb = { dir_id: number | null; name: string };
+  type Crumb = { dir_id: string | null; name: string };
 
   let keyword = $state('');
   let mode: 'browse' | 'search' = $state('browse');
@@ -29,7 +29,7 @@
   let items: MediaDirItem[] = $state([]);
   let loading = $state(false);
 
-  let selected = $state(new Map<number, string>());
+  let selected = $state(new Map<string, string>());
   let confirming = $state(false);
   let deleting = $state(false);
 
@@ -57,7 +57,7 @@
     confirming = false;
   }
 
-  async function loadBrowse(parentId: number | null) {
+  async function loadBrowse(parentId: string | null) {
     loading = true;
     try {
       const page = await listMediaDirs(parentId);

@@ -13,20 +13,20 @@ use super::MediaDirectoryRecord;
 
 #[async_trait::async_trait]
 pub trait LibraryGateway: Send + Sync {
-    async fn list_library_files(&self, dir_id: i64) -> AppResult<Vec<LibraryFile>>;
-    async fn get_library_dir_id_by_path(&self, path: &str) -> AppResult<Option<i64>>;
-    async fn ensure_dir(&self, path: &str) -> AppResult<i64>;
-    async fn list_library_dir_ids(&self, dir_id: i64) -> AppResult<HashMap<String, i64>>;
-    async fn mkdir_library_dir(&self, parent_dir_id: i64, folder_name: &str) -> AppResult<i64>;
-    async fn trash_library_files(&self, file_ids: &[i64]) -> AppResult<()>;
+    async fn list_library_files(&self, dir_id: &str) -> AppResult<Vec<LibraryFile>>;
+    async fn get_library_dir_id_by_path(&self, path: &str) -> AppResult<Option<String>>;
+    async fn ensure_dir(&self, path: &str) -> AppResult<String>;
+    async fn list_library_dir_ids(&self, dir_id: &str) -> AppResult<HashMap<String, String>>;
+    async fn mkdir_library_dir(&self, parent_dir_id: &str, folder_name: &str) -> AppResult<String>;
+    async fn trash_library_files(&self, file_ids: &[String]) -> AppResult<()>;
     async fn upload(
         &self,
-        parent_dir_id: i64,
+        parent_dir_id: &str,
         file_name: &str,
         hash: &FileHash,
         size: u64,
-    ) -> AppResult<Option<i64>>;
-    async fn download_library_file(&self, file_id: i64, local_path: &str) -> AppResult<()>;
+    ) -> AppResult<Option<String>>;
+    async fn download_library_file(&self, file_id: &str, local_path: &str) -> AppResult<()>;
     async fn search_media_dirs(&self, keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>>;
 }
 

@@ -391,21 +391,63 @@ async fn resolve_share_url_raw_files(
     })
 }
 
-pub(crate) async fn run_auth_pan123(data_dir: &str, force: bool) -> AppResult<()> {
+pub(crate) async fn run_auth_pan123(
+    data_dir: &str,
+    drive_id: Option<&str>,
+    force: bool,
+) -> AppResult<()> {
     logger::init_console();
 
     let ctx = CliContext::new(data_dir)?;
-    run_auth_pan123_with_ctx(&ctx, force).await
+    run_auth_pan123_with_ctx(&ctx, drive_id, force).await
 }
 
-async fn run_auth_pan123_with_ctx(ctx: &CliContext, force: bool) -> AppResult<()> {
-    let pan123_config = ctx.config().get_pan123_config();
+fn resolve_pan123_drive<'a>(
+    drives: &'a [super::config::DriveConfig],
+    drive_id: Option<&str>,
+) -> AppResult<(&'a str, &'a super::config::Pan123DriveConfig)> {
+    if let Some(id) = drive_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let drive = drives
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| error::AppError::NotFound(format!("未找到网盘配置: {id}")))?;
+        let cfg = drive.pan123().ok_or_else(|| {
+            error::AppError::InvalidParameter(format!(
+                "网盘 '{id}' 类型为 {}，不是 pan123 网盘",
+                drive.provider
+            ))
+        })?;
+        return Ok((drive.id.as_str(), cfg));
+    }
+
+    let pan123_drives: Vec<(&str, &super::config::Pan123DriveConfig)> = drives
+        .iter()
+        .filter_map(|d| d.pan123().map(|cfg| (d.id.as_str(), cfg)))
+        .collect();
+    match pan123_drives.as_slice() {
+        [] => Err(error::AppError::InvalidParameter(
+            "未配置任何 pan123 网盘".to_owned(),
+        )),
+        [(id, cfg)] => Ok((*id, *cfg)),
+        _ => Err(error::AppError::InvalidParameter(
+            "存在多个 pan123 网盘，请使用 --drive <drive_id> 指定目标网盘".to_owned(),
+        )),
+    }
+}
+
+async fn run_auth_pan123_with_ctx(
+    ctx: &CliContext,
+    drive_id: Option<&str>,
+    force: bool,
+) -> AppResult<()> {
+    let (resolved_id, pan123_config) = resolve_pan123_drive(ctx.config().get_drives(), drive_id)?;
     let drive_auth = ctx.drive_auth_service();
 
     println!("==================================================");
     println!("🔍 123 云盘（pan123）授权测试");
     println!("==================================================");
     println!("配置信息：");
+    println!("  - 网盘 ID: {}", resolved_id);
     let username = pan123_config.username.trim();
     let masked_user = if username.chars().count() > 7 {
         let chars: Vec<char> = username.chars().collect();
@@ -428,9 +470,9 @@ async fn run_auth_pan123_with_ctx(ctx: &CliContext, force: bool) -> AppResult<()
 
     println!("正在获取 / 验证 Access Token & OpenAPI 接口 (根目录列表)...");
     let outcome = if force {
-        drive_auth.force_reauthorize().await
+        drive_auth.force_reauthorize(resolved_id).await
     } else {
-        drive_auth.test_connection().await
+        drive_auth.test_connection(resolved_id).await
     }
     .map_err(|failure| failure.error)?;
 
@@ -596,7 +638,18 @@ mod tests {
         fs::write(
             data_dir.join("config/config.yaml"),
             format!(
-                "pan123:\n  username: 13800138000\n  password: cli-secret-password\n  auth_server_base_url: {}\n",
+                r#"
+drives:
+  - id: pan123-main
+    name: 主 123 网盘
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: /Media
+    username: "13800138000"
+    password: "cli-secret-password"
+    auth_server_base_url: {}
+"#,
                 server.uri()
             ),
         )
@@ -669,7 +722,7 @@ mod tests {
             },
         )
         .unwrap();
-        let cache_file = data_dir.join("cache/pan123/open_api_token.json");
+        let cache_file = data_dir.join("cache/drives/pan123-main/open_api_token.json");
         fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
         fs::write(
             &cache_file,
@@ -683,9 +736,13 @@ mod tests {
         .unwrap();
 
         // First call without --force reuses cached token
-        super::run_auth_pan123_with_ctx(&ctx, false).await.unwrap();
+        super::run_auth_pan123_with_ctx(&ctx, None, false)
+            .await
+            .unwrap();
         // Second call with --force clears cache and triggers OAuth flow
-        super::run_auth_pan123_with_ctx(&ctx, true).await.unwrap();
+        super::run_auth_pan123_with_ctx(&ctx, Some("pan123-main"), true)
+            .await
+            .unwrap();
 
         let disk_raw = fs::read_to_string(&cache_file).unwrap();
         assert!(disk_raw.contains("forced-access-token"));

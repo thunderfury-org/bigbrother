@@ -1,5 +1,30 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { ApiError, clearPan123AuthCache, deleteMediaDirs, getConfig, getImport, getLibrarySync, getPan123AuthStatus, importCommunityThreads, importShareUrl, listImports, listMediaDirs, reauthorizePan123Auth, searchCommunityThreads, searchFiles, searchMediaDirs, startLibrarySync, testIntegrationConnection, testPan123Auth, updateConfigSection } from './api';
+import {
+  ApiError,
+  clearDriveAuthCache,
+  createDrive,
+  deleteDrive,
+  deleteMediaDirs,
+  getConfig,
+  getDriveAuthStatus,
+  getImport,
+  getLibrarySync,
+  importCommunityThreads,
+  importShareUrl,
+  listDrives,
+  listImports,
+  listMediaDirs,
+  reauthorizeDriveAuth,
+  reorderDrives,
+  searchCommunityThreads,
+  searchFiles,
+  searchMediaDirs,
+  startLibrarySync,
+  testDriveAuth,
+  testIntegrationConnection,
+  updateConfigSection,
+  updateDrive,
+} from './api';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -178,7 +203,7 @@ describe('listMediaDirs', () => {
   test('serializes parent_id', async () => {
     const fetchMock = stubFetchOnce({ items: [] });
 
-    await listMediaDirs(12);
+    await listMediaDirs('12');
 
     const [url] = fetchMock.mock.calls[0];
     expect(url).toBe('/api/media-dirs?parent_id=12');
@@ -202,7 +227,7 @@ describe('deleteMediaDirs', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     await deleteMediaDirs([
-      { dir_id: 21, relative_path: '电影/Inception (2010) {tmdb-27205}' },
+      { dir_id: '21', relative_path: '电影/Inception (2010) {tmdb-27205}' },
     ]);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -210,7 +235,7 @@ describe('deleteMediaDirs', () => {
     expect(url).toBe('/api/media-dirs/delete');
     expect(init).toMatchObject({ method: 'POST' });
     expect(JSON.parse(String(init?.body))).toEqual({
-      items: [{ dir_id: 21, relative_path: '电影/Inception (2010) {tmdb-27205}' }],
+      items: [{ dir_id: '21', relative_path: '电影/Inception (2010) {tmdb-27205}' }],
     });
   });
 
@@ -218,7 +243,7 @@ describe('deleteMediaDirs', () => {
     stubFetchPlainOnce('not a media directory', { status: 400 });
 
     await expect(
-      deleteMediaDirs([{ dir_id: 2, relative_path: '电影' }]),
+      deleteMediaDirs([{ dir_id: '2', relative_path: '电影' }]),
     ).rejects.toMatchObject({
       status: 400,
       body: 'not a media directory',
@@ -321,17 +346,79 @@ describe('config settings API', () => {
       pending_restart_sections: [],
       readonly_sections: ['console'],
       sections: {
-        pan123: {
-          username: 'alice',
-          password: { configured: true, preview: null },
-          auth_server_base_url: 'https://api.oplist.org',
-        },
+        drives: [
+          {
+            id: 'pan123-main',
+            name: '主 123 网盘',
+            provider: 'pan123',
+            enabled: true,
+            priority: 100,
+            remote_path: '/Media',
+            username: 'alice',
+            password: { configured: true, preview: null },
+            auth_server_base_url: 'https://api.oplist.org',
+          },
+        ],
       },
     };
     const fetchMock = stubFetchOnce(payload);
 
     await expect(getConfig()).resolves.toEqual(payload);
     expect(fetchMock.mock.calls[0][0]).toBe('/api/config');
+  });
+
+  test('drives CRUD and reorder endpoints call /api/drives*', async () => {
+    const listMock = stubFetchOnce({ drives: [] });
+    await expect(listDrives()).resolves.toEqual({ drives: [] });
+    expect(listMock.mock.calls[0][0]).toBe('/api/drives');
+
+    const cfgResp = {
+      config_path: './data/config/config.yaml',
+      pending_restart_sections: [],
+      readonly_sections: ['console'],
+      sections: { drives: [] },
+    };
+    const createMock = stubFetchOnce(cfgResp, { status: 201 });
+    await createDrive({
+      id: 'pan123-main',
+      name: '主 123',
+      provider: 'pan123',
+      enabled: true,
+      priority: 100,
+      remote_path: '/Media',
+      username: 'alice',
+      password: { action: 'set', value: 'pw' },
+      auth_server_base_url: 'https://api.oplist.org',
+    });
+    expect(createMock.mock.calls[0][0]).toBe('/api/drives');
+    expect(createMock.mock.calls[0][1]).toMatchObject({ method: 'POST' });
+
+    const updateMock = stubFetchOnce(cfgResp);
+    await updateDrive('pan123-main', {
+      name: '主 123',
+      provider: 'pan123',
+      enabled: true,
+      priority: 100,
+      remote_path: '/Media',
+      username: 'alice',
+      password: { action: 'keep' },
+      auth_server_base_url: 'https://api.oplist.org',
+    });
+    expect(updateMock.mock.calls[0][0]).toBe('/api/drives/pan123-main');
+    expect(updateMock.mock.calls[0][1]).toMatchObject({ method: 'PUT' });
+
+    const reorderMock = stubFetchOnce(cfgResp);
+    await reorderDrives(['pan123-b', 'pan123-main']);
+    expect(reorderMock.mock.calls[0][0]).toBe('/api/drives/reorder');
+    expect(reorderMock.mock.calls[0][1]).toMatchObject({ method: 'PUT' });
+    expect(JSON.parse(String(reorderMock.mock.calls[0][1]?.body))).toEqual({
+      drive_ids: ['pan123-b', 'pan123-main'],
+    });
+
+    const deleteMock = stubFetchOnce(cfgResp);
+    await deleteDrive('pan123-main');
+    expect(deleteMock.mock.calls[0][0]).toBe('/api/drives/pan123-main');
+    expect(deleteMock.mock.calls[0][1]).toMatchObject({ method: 'DELETE' });
   });
 
   test('updateConfigSection sends PUT /api/config/{section} with JSON payload', async () => {
@@ -381,7 +468,7 @@ describe('config settings API', () => {
   });
 });
 
-describe('pan123 drive auth API', () => {
+describe('per-drive auth API', () => {
   const sampleStatus = {
     credentials_configured: true,
     status: 'authorized',
@@ -397,32 +484,32 @@ describe('pan123 drive auth API', () => {
     },
   };
 
-  test('getPan123AuthStatus calls GET /api/drive/pan123/auth', async () => {
+  test('getDriveAuthStatus calls GET /api/drives/{drive_id}/auth', async () => {
     const fetchMock = stubFetchOnce(sampleStatus);
 
-    await expect(getPan123AuthStatus()).resolves.toEqual(sampleStatus);
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/drive/pan123/auth');
+    await expect(getDriveAuthStatus('pan123-main')).resolves.toEqual(sampleStatus);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/drives/pan123-main/auth');
   });
 
-  test('testPan123Auth posts to /api/drive/pan123/auth/test', async () => {
+  test('testDriveAuth posts to /api/drives/{drive_id}/auth/test', async () => {
     const fetchMock = stubFetchOnce(sampleStatus);
 
-    await expect(testPan123Auth()).resolves.toEqual(sampleStatus);
+    await expect(testDriveAuth('pan123-main')).resolves.toEqual(sampleStatus);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('/api/drive/pan123/auth/test');
+    expect(url).toBe('/api/drives/pan123-main/auth/test');
     expect(init).toMatchObject({ method: 'POST' });
   });
 
-  test('reauthorizePan123Auth posts to /api/drive/pan123/auth/reauthorize', async () => {
+  test('reauthorizeDriveAuth posts to /api/drives/{drive_id}/auth/reauthorize', async () => {
     const fetchMock = stubFetchOnce(sampleStatus);
 
-    await expect(reauthorizePan123Auth()).resolves.toEqual(sampleStatus);
+    await expect(reauthorizeDriveAuth('pan123-main')).resolves.toEqual(sampleStatus);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('/api/drive/pan123/auth/reauthorize');
+    expect(url).toBe('/api/drives/pan123-main/auth/reauthorize');
     expect(init).toMatchObject({ method: 'POST' });
   });
 
-  test('clearPan123AuthCache posts to /api/drive/pan123/auth/cache/clear', async () => {
+  test('clearDriveAuthCache posts to /api/drives/{drive_id}/auth/cache/clear', async () => {
     const cleared = {
       credentials_configured: true,
       status: 'unauthorized',
@@ -432,9 +519,9 @@ describe('pan123 drive auth API', () => {
     };
     const fetchMock = stubFetchOnce(cleared);
 
-    await expect(clearPan123AuthCache()).resolves.toEqual(cleared);
+    await expect(clearDriveAuthCache('pan123-main')).resolves.toEqual(cleared);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('/api/drive/pan123/auth/cache/clear');
+    expect(url).toBe('/api/drives/pan123-main/auth/cache/clear');
     expect(init).toMatchObject({ method: 'POST' });
   });
 
@@ -445,7 +532,7 @@ describe('pan123 drive auth API', () => {
     });
     stubFetchPlainOnce(body, { status: 401 });
 
-    await expect(testPan123Auth()).rejects.toMatchObject({
+    await expect(testDriveAuth('pan123-main')).rejects.toMatchObject({
       status: 401,
       body,
     });

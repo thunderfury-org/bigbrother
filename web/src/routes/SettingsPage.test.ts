@@ -11,17 +11,25 @@ function makeConfigResponse(overrides?: Partial<ConfigResponse>): ConfigResponse
     pending_restart_sections: [],
     readonly_sections: ['console'],
     sections: {
-      pan123: {
-        username: '13800000000',
-        password: { configured: true, preview: null },
-        auth_server_base_url: 'https://api.oplist.org',
-      },
+      drives: [
+        {
+          id: 'pan123-main',
+          name: '主 123 网盘',
+          provider: 'pan123',
+          enabled: true,
+          priority: 100,
+          remote_path: '/Media',
+          username: '13800000000',
+          password: { configured: true, preview: null },
+          auth_server_base_url: 'https://api.oplist.org',
+        },
+      ],
       pan115: { request_interval_ms: 1500 },
       pan1: { base_url: 'https://123panfx.com', cookie: unconfiguredSecret, reply_message: '' },
       tmdb: { api_key: unconfiguredSecret },
       openai: { api_key: unconfiguredSecret, base_url: '', model: '' },
       telegram: { bot_token: unconfiguredSecret, user_id: 0, api_url: null },
-      library: { remote_path: '/Media', local_path: '/tmp/media' },
+      library: { local_path: '/tmp/media' },
       emby: {
         enable: false,
         server_url: null,
@@ -72,7 +80,7 @@ describe('SettingsPage pan123 drive auth UI', () => {
     globalThis.fetch = vi.fn(async (input) => {
       const url = String(input);
       if (url === '/api/config') return jsonResponse(makeConfigResponse());
-      if (url === '/api/drive/pan123/auth') {
+      if (url === '/api/drives/pan123-main/auth') {
         const status: Pan123AuthStatus = {
           credentials_configured: false,
           status: 'unconfigured',
@@ -93,7 +101,7 @@ describe('SettingsPage pan123 drive auth UI', () => {
     globalThis.fetch = vi.fn(async (input) => {
       const url = String(input);
       if (url === '/api/config') return jsonResponse(makeConfigResponse());
-      if (url === '/api/drive/pan123/auth') {
+      if (url === '/api/drives/pan123-main/auth') {
         const status: Pan123AuthStatus = {
           credentials_configured: true,
           status: 'expired',
@@ -130,21 +138,23 @@ describe('SettingsPage pan123 drive auth UI', () => {
       if (url === '/api/config' && method === 'GET') {
         return jsonResponse(makeConfigResponse());
       }
-      if (url === '/api/config/pan123' && method === 'PUT') {
+      if (url === '/api/drives/pan123-main' && method === 'PUT') {
         const updated = makeConfigResponse();
-        updated.sections.pan123.username = '13900000000';
+        if (updated.sections.drives[0].provider === 'pan123') {
+          updated.sections.drives[0].username = '13900000000';
+        }
         return jsonResponse(updated);
       }
-      if (url === '/api/drive/pan123/auth' && method === 'GET') {
+      if (url === '/api/drives/pan123-main/auth' && method === 'GET') {
         authFetchCount += 1;
         return jsonResponse(authState);
       }
-      if (url === '/api/drive/pan123/auth/test' && method === 'POST') {
+      if (url === '/api/drives/pan123-main/auth/test' && method === 'POST') {
         return await new Promise<Response>((resolve) => {
           resolveTest = resolve;
         });
       }
-      if (url === '/api/drive/pan123/auth/reauthorize' && method === 'POST') {
+      if (url === '/api/drives/pan123-main/auth/reauthorize' && method === 'POST') {
         const failStatus: Pan123AuthStatus = {
           credentials_configured: true,
           status: 'unauthorized',
@@ -164,7 +174,7 @@ describe('SettingsPage pan123 drive auth UI', () => {
           401,
         );
       }
-      if (url === '/api/drive/pan123/auth/cache/clear' && method === 'POST') {
+      if (url === '/api/drives/pan123-main/auth/cache/clear' && method === 'POST') {
         clearCallCount += 1;
         authState = {
           credentials_configured: true,
@@ -287,7 +297,7 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
         updated.sections.pan1.reply_message = '感谢分享';
         return jsonResponse(updated);
       }
-      if (url === '/api/drive/pan123/auth' && method === 'GET') {
+      if (url === '/api/drives/pan123-main/auth' && method === 'GET') {
         return jsonResponse({
           credentials_configured: false,
           status: 'unconfigured',
@@ -469,7 +479,7 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
           }),
         );
       }
-      if (url === '/api/drive/pan123/auth') {
+      if (url === '/api/drives/pan123-main/auth') {
         return jsonResponse({
           credentials_configured: true,
           status: 'authorized',
@@ -517,6 +527,8 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
     await fireEvent.click(screen.getByRole('button', { name: '确认刷新' }));
     await waitFor(() => {
       expect(configFetchCount).toBe(2);
+      const idleBtn = screen.getByRole('button', { name: '刷新配置' }) as HTMLButtonElement;
+      expect(idleBtn.disabled).toBe(false);
     });
     const resetIntervalInput = within(
       await screen.findByRole('form', { name: '115 分享解析' }),
@@ -556,7 +568,7 @@ describe('SettingsPage refresh concurrency locking', () => {
           resolveSecondConfig = resolve;
         });
       }
-      if (url === '/api/drive/pan123/auth' && method === 'GET') {
+      if (url === '/api/drives/pan123-main/auth' && method === 'GET') {
         return jsonResponse({
           credentials_configured: true,
           status: 'authorized',
@@ -686,7 +698,7 @@ describe('SettingsPage refresh concurrency locking', () => {
           resolveSecondConfig = resolve;
         });
       }
-      if (url === '/api/drive/pan123/auth' && method === 'GET') {
+      if (url === '/api/drives/pan123-main/auth' && method === 'GET') {
         return jsonResponse({
           credentials_configured: true,
           status: 'authorized',

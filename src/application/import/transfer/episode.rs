@@ -55,6 +55,7 @@ impl TransferWorkflow {
                 self.cleanup_replaced_episode_files(
                     args.season_full_path,
                     args.existing_episode_files.get(&args.episode_number),
+                    args.existing_file_ids,
                     name.as_str(),
                 )
                 .await?;

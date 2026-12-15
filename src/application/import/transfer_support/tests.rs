@@ -236,22 +236,26 @@ fn collect_library_file_ids_includes_video_and_subtitles() {
             ..create_subtitle("Show.S01E01.en.ass")
         },
     ];
+    let existing_ids = HashMap::from([
+        ("Show.S01E01.mkv".to_string(), "11".to_string()),
+        ("Show.S01E01.zh.srt".to_string(), "21".to_string()),
+    ]);
 
-    let ids = collect_library_file_ids(&[&media]);
+    let ids = collect_library_file_ids(&[&media], &existing_ids);
 
-    assert_eq!(ids, vec![11, 21]);
+    assert_eq!(ids, vec!["11".to_string(), "21".to_string()]);
 }
 
 #[test]
 fn existing_season_dir_id_returns_matching_entry() {
     let season_dir_ids = HashMap::from([
-        ("Season 01".to_string(), 101),
-        ("Season 02".to_string(), 202),
+        ("Season 01".to_string(), "101".to_string()),
+        ("Season 02".to_string(), "202".to_string()),
     ]);
 
     assert_eq!(
         existing_season_dir_id("Season 01", &season_dir_ids),
-        Some(101)
+        Some("101")
     );
     assert_eq!(existing_season_dir_id("Season 03", &season_dir_ids), None);
 }

@@ -47,7 +47,7 @@ pub trait DriveAuthSession: Send + Sync {
 pub type DriveAuthSessionHandle = Arc<dyn DriveAuthSession>;
 
 pub trait DriveAuthGateway: Send + Sync {
-    fn snapshot_session(&self) -> DriveAuthSessionHandle;
+    fn snapshot_session(&self, drive_id: &str) -> AppResult<DriveAuthSessionHandle>;
 }
 
 pub type DriveAuthGatewayHandle = Arc<dyn DriveAuthGateway>;

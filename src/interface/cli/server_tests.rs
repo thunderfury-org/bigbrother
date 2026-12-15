@@ -70,7 +70,6 @@ media_server:
   port: {media_port}
   strm_path_prefix: "/strm"
 library:
-  remote_path: "/remote"
   local_path: "/local"
 "#
     ));
@@ -145,7 +144,6 @@ media_server:
   port: {occupied_port}
   strm_path_prefix: "/strm"
 library:
-  remote_path: "/remote"
   local_path: "/local"
 "#
     ));
@@ -259,7 +257,6 @@ async fn server_starts_from_empty_data_dir_with_console_enabled_and_config_round
     let lib_resp = client
         .put("http://127.0.0.1:3200/api/config/library")
         .json(&serde_json::json!({
-            "remote_path": "/Media",
             "local_path": "/srv/strm"
         }))
         .send()
@@ -433,8 +430,8 @@ async fn shutdown_test_server(
     assert!(join_res.unwrap().is_ok());
 }
 
-fn seed_valid_pan123_token(data_dir: &TempServerDataDir, token: &str) {
-    let cache_dir = data_dir.path().join("cache/pan123");
+fn seed_valid_pan123_token(data_dir: &TempServerDataDir, drive_id: &str, token: &str) {
+    let cache_dir = data_dir.path().join("cache/drives").join(drive_id);
     fs::create_dir_all(&cache_dir).unwrap();
     let expires = (time::OffsetDateTime::now_utc() + time::Duration::hours(2))
         .format(&time::format_description::well_known::Rfc3339)
@@ -657,7 +654,7 @@ async fn hot_reload_tmdb_pan1_pan115_and_openai_without_restart() {
     };
 
     let data_dir = TempServerDataDir::new();
-    seed_valid_pan123_token(&data_dir, "seeded-token");
+    seed_valid_pan123_token(&data_dir, "pan123-main", "seeded-token");
 
     let tmdb_mock = MockServer::start().await;
     let pan1_v1 = MockServer::start().await;
@@ -683,10 +680,16 @@ media_server:
 telegram:
   bot_token: ""
   user_id: 0
-pan123:
-  username: "alice"
-  password: "pw"
-  auth_server_base_url: "https://api.oplist.org"
+drives:
+  - id: "pan123-main"
+    name: "主 123 网盘"
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: "/lib"
+    username: "alice"
+    password: "pw"
+    auth_server_base_url: "https://api.oplist.org"
 pan115:
   request_interval_ms: 0
 pan1:
@@ -700,7 +703,6 @@ openai:
   base_url: ""
   model: ""
 library:
-  remote_path: "/lib"
   local_path: "{}"
 "#,
         pan1_v1.uri(),
@@ -1149,7 +1151,7 @@ async fn hot_reload_library_and_emby_toggle_and_path_mapping() {
     };
 
     let data_dir = TempServerDataDir::new();
-    seed_valid_pan123_token(&data_dir, "seeded-token");
+    seed_valid_pan123_token(&data_dir, "pan123-main", "seeded-token");
 
     let pan123_mock = MockServer::start().await;
     let emby_v1 = MockServer::start().await;
@@ -1172,14 +1174,19 @@ media_server:
 telegram:
   bot_token: ""
   user_id: 0
-pan123:
-  username: "alice"
-  password: "pw"
-  auth_server_base_url: "https://api.oplist.org"
+drives:
+  - id: "pan123-main"
+    name: "主 123 网盘"
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: "/lib_v1"
+    username: "alice"
+    password: "pw"
+    auth_server_base_url: "https://api.oplist.org"
 emby:
   enable: false
 library:
-  remote_path: "/lib_v1"
   local_path: "{}"
 "#,
         local_v1.display()
@@ -1320,12 +1327,30 @@ library:
     assert_eq!(sync2["status"], "succeeded");
     assert_eq!(sync2["created"], 1);
 
-    // 3. Hot reload library -> lib_v2/local_v2 AND emby -> emby_v2
+    // 3. Hot reload drive remote_path + library local_path -> lib_v2/local_v2 AND emby -> emby_v2
+    assert_eq!(
+        client
+            .put(format!("{console_base}/api/drives/pan123-main"))
+            .json(&serde_json::json!({
+                "name": "主 123 网盘",
+                "provider": "pan123",
+                "enabled": true,
+                "priority": 100,
+                "remote_path": "/lib_v2",
+                "username": "alice",
+                "password": { "action": "keep" },
+                "auth_server_base_url": "https://api.oplist.org"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
     assert_eq!(
         client
             .put(format!("{console_base}/api/config/library"))
             .json(&serde_json::json!({
-                "remote_path": "/lib_v2",
                 "local_path": local_v2.to_str().unwrap()
             }))
             .send()
@@ -1395,7 +1420,7 @@ async fn inflight_import_and_strm_sync_keep_startup_snapshot_while_saving_new_co
     };
 
     let data_dir = TempServerDataDir::new();
-    seed_valid_pan123_token(&data_dir, "seeded-token");
+    seed_valid_pan123_token(&data_dir, "pan123-main", "seeded-token");
 
     let pan123_mock = MockServer::start().await;
     let tmdb_mock = MockServer::start().await;
@@ -1421,10 +1446,16 @@ media_server:
 telegram:
   bot_token: ""
   user_id: 0
-pan123:
-  username: "alice"
-  password: "pw"
-  auth_server_base_url: "https://api.oplist.org"
+drives:
+  - id: "pan123-main"
+    name: "主 123 网盘"
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: "/lib_v1"
+    username: "alice"
+    password: "pw"
+    auth_server_base_url: "https://api.oplist.org"
 tmdb:
   api_key: "tmdb_v1"
 emby:
@@ -1435,7 +1466,6 @@ emby:
     local_prefix: "{}"
     emby_prefix: "/emby_v1"
 library:
-  remote_path: "/lib_v1"
   local_path: "{}"
 "#,
         emby_v1.uri(),
@@ -1709,9 +1739,27 @@ library:
     let t_save_sync = tokio::time::Instant::now();
     assert_eq!(
         client
+            .put(format!("{console_base}/api/drives/pan123-main"))
+            .json(&serde_json::json!({
+                "name": "主 123 网盘",
+                "provider": "pan123",
+                "enabled": true,
+                "priority": 100,
+                "remote_path": "/lib_v2",
+                "username": "alice",
+                "password": { "action": "keep" },
+                "auth_server_base_url": "https://api.oplist.org"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        client
             .put(format!("{console_base}/api/config/library"))
             .json(&serde_json::json!({
-                "remote_path": "/lib_v2",
                 "local_path": local_v2.to_str().unwrap()
             }))
             .send()
@@ -1801,9 +1849,27 @@ library:
     );
     assert_eq!(
         client
+            .put(format!("{console_base}/api/drives/pan123-main"))
+            .json(&serde_json::json!({
+                "name": "主 123 网盘",
+                "provider": "pan123",
+                "enabled": true,
+                "priority": 100,
+                "remote_path": "/lib_v3",
+                "username": "alice",
+                "password": { "action": "keep" },
+                "auth_server_base_url": "https://api.oplist.org"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        client
             .put(format!("{console_base}/api/config/library"))
             .json(&serde_json::json!({
-                "remote_path": "/lib_v3",
                 "local_path": local_v3.to_str().unwrap()
             }))
             .send()
@@ -1887,7 +1953,9 @@ async fn hot_reload_pan123_account_switch_clears_token_and_dir_cache_without_log
 
     let console_port = free_port();
     let media_port = free_port();
-    let token_file = data_dir.path().join("cache/pan123/open_api_token.json");
+    let token_file = data_dir
+        .path()
+        .join("cache/drives/pan123-main/open_api_token.json");
 
     data_dir.write_config(&format!(
         r#"
@@ -1901,12 +1969,17 @@ media_server:
 telegram:
   bot_token: ""
   user_id: 0
-pan123:
-  username: "alice"
-  password: "pw"
-  auth_server_base_url: "{}"
+drives:
+  - id: "pan123-main"
+    name: "主 123 网盘"
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: "/Media"
+    username: "alice"
+    password: "pw"
+    auth_server_base_url: "{}"
 library:
-  remote_path: "/Media"
   local_path: "{}"
 "#,
         auth_a.uri(),
@@ -2071,8 +2144,13 @@ library:
     .await;
 
     let switch_user = client
-        .put(format!("{console_base}/api/config/pan123"))
+        .put(format!("{console_base}/api/drives/pan123-main"))
         .json(&serde_json::json!({
+            "name": "主 123 网盘",
+            "provider": "pan123",
+            "enabled": true,
+            "priority": 100,
+            "remote_path": "/Media",
             "username": "bob",
             "password": { "action": "keep" },
             "auth_server_base_url": auth_a.uri()
@@ -2128,8 +2206,13 @@ library:
     )
     .await;
     let switch_auth = client
-        .put(format!("{console_base}/api/config/pan123"))
+        .put(format!("{console_base}/api/drives/pan123-main"))
         .json(&serde_json::json!({
+            "name": "主 123 网盘",
+            "provider": "pan123",
+            "enabled": true,
+            "priority": 100,
+            "remote_path": "/Media",
             "username": "bob",
             "password": { "action": "keep" },
             "auth_server_base_url": auth_b.uri()
@@ -2172,8 +2255,13 @@ library:
 
     // 4. Password-only update preserves disk token cache AND dir cache (root_queries_bob_b remains 1)
     let update_pw = client
-        .put(format!("{console_base}/api/config/pan123"))
+        .put(format!("{console_base}/api/drives/pan123-main"))
         .json(&serde_json::json!({
+            "name": "主 123 网盘",
+            "provider": "pan123",
+            "enabled": true,
+            "priority": 100,
+            "remote_path": "/Media",
             "username": "bob",
             "password": { "action": "set", "value": "pw2" },
             "auth_server_base_url": auth_b.uri()
@@ -3202,7 +3290,9 @@ async fn pan123_drive_auth_end_to_end_lifecycle_test_reauthorize_cache_clear_and
 
     let console_port = free_port();
     let media_port = free_port();
-    let token_file = data_dir.path().join("cache/pan123/open_api_token.json");
+    let token_file = data_dir
+        .path()
+        .join("cache/drives/pan123-main/open_api_token.json");
 
     data_dir.write_config(&format!(
         r#"
@@ -3216,12 +3306,17 @@ media_server:
 telegram:
   bot_token: ""
   user_id: 0
-pan123:
-  username: ""
-  password: ""
-  auth_server_base_url: "{}"
+drives:
+  - id: "pan123-main"
+    name: "主 123 网盘"
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: "/Media"
+    username: ""
+    password: ""
+    auth_server_base_url: "{}"
 library:
-  remote_path: "/Media"
   local_path: "{}"
 "#,
         auth_mock.uri(),
@@ -3240,7 +3335,7 @@ library:
 
     // 1. Unconfigured initial state
     let init_status: serde_json::Value = client
-        .get(format!("{console_base}/api/drive/pan123/auth"))
+        .get(format!("{console_base}/api/drives/pan123-main/auth"))
         .send()
         .await
         .unwrap()
@@ -3255,7 +3350,9 @@ library:
 
     // Reauthorize fails honestly with 400 when unconfigured
     let unconf_resp = client
-        .post(format!("{console_base}/api/drive/pan123/auth/reauthorize"))
+        .post(format!(
+            "{console_base}/api/drives/pan123-main/auth/reauthorize"
+        ))
         .send()
         .await
         .unwrap();
@@ -3285,8 +3382,13 @@ library:
     .await;
 
     let save_resp = client
-        .put(format!("{console_base}/api/config/pan123"))
+        .put(format!("{console_base}/api/drives/pan123-main"))
         .json(&serde_json::json!({
+            "name": "主 123 网盘",
+            "provider": "pan123",
+            "enabled": true,
+            "priority": 100,
+            "remote_path": "/Media",
             "username": "alice",
             "password": { "action": "set", "value": "pw" },
             "auth_server_base_url": auth_mock.uri()
@@ -3301,7 +3403,7 @@ library:
     );
 
     let after_save: serde_json::Value = client
-        .get(format!("{console_base}/api/drive/pan123/auth"))
+        .get(format!("{console_base}/api/drives/pan123-main/auth"))
         .send()
         .await
         .unwrap()
@@ -3368,7 +3470,7 @@ library:
         .await;
 
     let test1_resp = client
-        .post(format!("{console_base}/api/drive/pan123/auth/test"))
+        .post(format!("{console_base}/api/drives/pan123-main/auth/test"))
         .send()
         .await
         .unwrap();
@@ -3391,7 +3493,7 @@ library:
 
     // Second test reuses cached token without hitting OAuth again (expected_calls=1 still holds!)
     let test2_resp = client
-        .post(format!("{console_base}/api/drive/pan123/auth/test"))
+        .post(format!("{console_base}/api/drives/pan123-main/auth/test"))
         .send()
         .await
         .unwrap();
@@ -3416,7 +3518,9 @@ library:
 
     // 4. Clear token cache -> deletes disk token file & clears dir cache, preserves credentials in config.yaml
     let clear_resp = client
-        .post(format!("{console_base}/api/drive/pan123/auth/cache/clear"))
+        .post(format!(
+            "{console_base}/api/drives/pan123-main/auth/cache/clear"
+        ))
         .send()
         .await
         .unwrap();
@@ -3429,7 +3533,7 @@ library:
     assert!(clear_json["last_check"].is_null());
     assert!(
         !token_file.exists(),
-        "cache/pan123/open_api_token.json must be deleted"
+        "cache/drives/pan123-main/open_api_token.json must be deleted"
     );
     let config_yaml = fs::read_to_string(data_dir.path().join("config/config.yaml")).unwrap();
     assert!(config_yaml.contains("alice"));
@@ -3461,7 +3565,9 @@ library:
         .await;
 
     let reauth_resp = client
-        .post(format!("{console_base}/api/drive/pan123/auth/reauthorize"))
+        .post(format!(
+            "{console_base}/api/drives/pan123-main/auth/reauthorize"
+        ))
         .send()
         .await
         .unwrap();
@@ -3510,7 +3616,9 @@ async fn pan123_drive_auth_expired_refresh_and_secret_redacted_failures() {
 
     let console_port = free_port();
     let media_port = free_port();
-    let token_file = data_dir.path().join("cache/pan123/open_api_token.json");
+    let token_file = data_dir
+        .path()
+        .join("cache/drives/pan123-main/open_api_token.json");
     fs::create_dir_all(token_file.parent().unwrap()).unwrap();
     fs::write(
         &token_file,
@@ -3535,10 +3643,16 @@ media_server:
 telegram:
   bot_token: ""
   user_id: 0
-pan123:
-  username: "bob"
-  password: "bob-password-secret-888"
-  auth_server_base_url: "{}"
+drives:
+  - id: "pan123-main"
+    name: "主 123 网盘"
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: "/Media"
+    username: "bob"
+    password: "bob-password-secret-888"
+    auth_server_base_url: "{}"
 "#,
         auth_mock.uri()
     ));
@@ -3555,7 +3669,7 @@ pan123:
 
     // 1. Expired disk token surfaced accurately
     let expired_status: serde_json::Value = client
-        .get(format!("{console_base}/api/drive/pan123/auth"))
+        .get(format!("{console_base}/api/drives/pan123-main/auth"))
         .send()
         .await
         .unwrap()
@@ -3593,7 +3707,7 @@ pan123:
         .await;
 
     let renew_resp = client
-        .post(format!("{console_base}/api/drive/pan123/auth/test"))
+        .post(format!("{console_base}/api/drives/pan123-main/auth/test"))
         .send()
         .await
         .unwrap();
@@ -3632,7 +3746,9 @@ pan123:
         .await;
 
     let fail_resp = client
-        .post(format!("{console_base}/api/drive/pan123/auth/reauthorize"))
+        .post(format!(
+            "{console_base}/api/drives/pan123-main/auth/reauthorize"
+        ))
         .send()
         .await
         .unwrap();
@@ -3659,7 +3775,7 @@ pan123:
     );
 
     let persisted_err_status: serde_json::Value = client
-        .get(format!("{console_base}/api/drive/pan123/auth"))
+        .get(format!("{console_base}/api/drives/pan123-main/auth"))
         .send()
         .await
         .unwrap()
@@ -4136,5 +4252,320 @@ media_server:
     emby_mock.verify().await;
     telegram_mock.verify().await;
 
+    shutdown_test_server(trigger_tx, server_task).await;
+}
+
+#[tokio::test]
+async fn multi_drive_pan123_token_caches_and_auth_endpoints_are_isolated() {
+    use wiremock::{
+        Mock, MockServer, Request, Respond, ResponseTemplate,
+        matchers::{header, method, path, query_param_is_missing},
+    };
+
+    let data_dir = TempServerDataDir::new();
+    let auth_a = MockServer::start().await;
+    let auth_b = MockServer::start().await;
+    let open_api = MockServer::start().await;
+
+    let console_port = free_port();
+    let media_port = free_port();
+    let token_a = data_dir
+        .path()
+        .join("cache/drives/pan123-a/open_api_token.json");
+    let token_b = data_dir
+        .path()
+        .join("cache/drives/pan123-b/open_api_token.json");
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media_server:
+  host: "127.0.0.1"
+  port: {media_port}
+telegram:
+  bot_token: ""
+  user_id: 0
+drives:
+  - id: "pan123-a"
+    name: "Pan123 Account A"
+    provider: pan123
+    enabled: true
+    priority: 10
+    remote_path: "/lib-a"
+    username: "alice"
+    password: "pw"
+    auth_server_base_url: "{}"
+  - id: "pan123-b"
+    name: "Pan123 Account B"
+    provider: pan123
+    enabled: true
+    priority: 20
+    remote_path: "/lib-b"
+    username: "bob"
+    password: "pw"
+    auth_server_base_url: "{}"
+library:
+  local_path: "{}"
+"#,
+        auth_a.uri(),
+        auth_b.uri(),
+        data_dir.path().join("local").display()
+    ));
+
+    mount_pan123_oauth_flow(
+        &auth_a,
+        &open_api,
+        Pan123OauthMock {
+            client_id: "cid-a",
+            expected_username: "alice",
+            access_token: "token-a",
+            refresh_token: "rt-a",
+            expected_calls: 1,
+            sign_in_expected_calls: Some(1),
+        },
+    )
+    .await;
+    mount_pan123_oauth_flow(
+        &auth_b,
+        &open_api,
+        Pan123OauthMock {
+            client_id: "cid-b",
+            expected_username: "bob",
+            access_token: "token-b",
+            refresh_token: "rt-b",
+            expected_calls: 1,
+            sign_in_expected_calls: Some(1),
+        },
+    )
+    .await;
+
+    struct TokenScopedRootResponder {
+        name: &'static str,
+    }
+    impl Respond for TokenScopedRootResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let parent = request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "parentFileId")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let list = if parent == "0" {
+                vec![serde_json::json!({
+                    "fileId": 100,
+                    "filename": self.name,
+                    "type": 1,
+                    "size": 0,
+                    "etag": format!("root-{}", self.name),
+                    "parentFileId": 0,
+                    "trashed": 0
+                })]
+            } else {
+                Vec::new()
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": 0,
+                "message": "ok",
+                "data": { "lastFileId": -1, "fileList": list }
+            }))
+        }
+    }
+
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .and(header("Authorization", "Bearer token-a"))
+        .respond_with(TokenScopedRootResponder { name: "folder-a" })
+        .mount(&open_api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file/list"))
+        .and(query_param_is_missing("searchData"))
+        .and(header("Authorization", "Bearer token-b"))
+        .respond_with(TokenScopedRootResponder { name: "folder-b" })
+        .mount(&open_api)
+        .await;
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides {
+            pan123_base_url: Some(open_api.uri()),
+            ..Default::default()
+        },
+        console_port,
+    )
+    .await;
+
+    // 1. Both drives initially unauthorized with no token files
+    let status_a0: serde_json::Value = client
+        .get(format!("{console_base}/api/drives/pan123-a/auth"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let status_b0: serde_json::Value = client
+        .get(format!("{console_base}/api/drives/pan123-b/auth"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status_a0["status"], "unauthorized");
+    assert_eq!(status_b0["status"], "unauthorized");
+    assert!(!token_a.exists());
+    assert!(!token_b.exists());
+
+    // 2. Authorize pan123-a -> only token_a is created; pan123-b stays unauthorized
+    let test_a = client
+        .post(format!("{console_base}/api/drives/pan123-a/auth/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(test_a.status(), reqwest::StatusCode::OK);
+    let test_a_json: serde_json::Value = test_a.json().await.unwrap();
+    assert_eq!(test_a_json["status"], "authorized");
+    assert!(token_a.exists());
+    assert!(fs::read_to_string(&token_a).unwrap().contains("token-a"));
+    assert!(!token_b.exists());
+
+    let status_b1: serde_json::Value = client
+        .get(format!("{console_base}/api/drives/pan123-b/auth"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status_b1["status"], "unauthorized");
+
+    // 3. Authorize pan123-b -> token_b is created separately without overwriting token_a
+    let test_b = client
+        .post(format!("{console_base}/api/drives/pan123-b/auth/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(test_b.status(), reqwest::StatusCode::OK);
+    let test_b_json: serde_json::Value = test_b.json().await.unwrap();
+    assert_eq!(test_b_json["status"], "authorized");
+    assert!(fs::read_to_string(&token_a).unwrap().contains("token-a"));
+    assert!(fs::read_to_string(&token_b).unwrap().contains("token-b"));
+
+    // 4. Changing pan123-a username invalidates ONLY pan123-a; pan123-b keeps token & auth state
+    let update_a = client
+        .put(format!("{console_base}/api/drives/pan123-a"))
+        .json(&serde_json::json!({
+            "name": "Pan123 Account A2",
+            "provider": "pan123",
+            "enabled": true,
+            "priority": 10,
+            "remote_path": "/lib-a",
+            "username": "alice-v2",
+            "password": { "action": "keep" },
+            "auth_server_base_url": auth_a.uri()
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(update_a.status(), reqwest::StatusCode::OK);
+    assert!(!token_a.exists(), "pan123-a token cache should be removed");
+    assert!(
+        fs::read_to_string(&token_b).unwrap().contains("token-b"),
+        "pan123-b token cache must remain intact"
+    );
+
+    let status_a2: serde_json::Value = client
+        .get(format!("{console_base}/api/drives/pan123-a/auth"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let status_b2: serde_json::Value = client
+        .get(format!("{console_base}/api/drives/pan123-b/auth"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status_a2["status"], "unauthorized");
+    assert_eq!(status_b2["status"], "authorized");
+
+    // 5. CRUD + reorder + provider error mapping (Pan115 -> 400, missing -> 404)
+    let create_115 = client
+        .post(format!("{console_base}/api/drives"))
+        .json(&serde_json::json!({
+            "id": "pan115-extra",
+            "name": "115 Extra",
+            "provider": "pan115",
+            "enabled": true,
+            "priority": 30,
+            "remote_path": "/115-lib",
+            "auth_server_base_url": "https://api.oplist.org",
+            "client_id": "cid-115",
+            "refresh_token": { "action": "set", "value": "rt-115" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_115.status(), reqwest::StatusCode::CREATED);
+
+    let reorder = client
+        .put(format!("{console_base}/api/drives/reorder"))
+        .json(&serde_json::json!({
+            "drive_ids": ["pan123-b", "pan115-extra", "pan123-a"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reorder.status(), reqwest::StatusCode::OK);
+    let reorder_json: serde_json::Value = reorder.json().await.unwrap();
+    let ordered_ids: Vec<&str> = reorder_json["sections"]["drives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ordered_ids, vec!["pan123-b", "pan115-extra", "pan123-a"]);
+
+    let pan115_auth = client
+        .post(format!("{console_base}/api/drives/pan115-extra/auth/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pan115_auth.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let missing_auth = client
+        .get(format!("{console_base}/api/drives/does-not-exist/auth"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_auth.status(), reqwest::StatusCode::NOT_FOUND);
+
+    // 6. Deleting pan123-b detaches/removes its token cache and yields 404 on auth
+    let delete_b = client
+        .delete(format!("{console_base}/api/drives/pan123-b"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete_b.status(), reqwest::StatusCode::OK);
+    assert!(!token_b.exists());
+
+    let after_delete_b = client
+        .get(format!("{console_base}/api/drives/pan123-b/auth"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_delete_b.status(), reqwest::StatusCode::NOT_FOUND);
+
+    auth_a.verify().await;
+    auth_b.verify().await;
     shutdown_test_server(trigger_tx, server_task).await;
 }

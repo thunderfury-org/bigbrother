@@ -84,13 +84,13 @@ struct FakeLibraryGateway {
 
 #[derive(Default)]
 struct FakeLibraryState {
-    dir_ids_by_path: HashMap<String, i64>,
-    dir_ids_by_parent: HashMap<i64, HashMap<String, i64>>,
-    files_by_dir_id: HashMap<i64, Vec<LibraryFile>>,
+    dir_ids_by_path: HashMap<String, String>,
+    dir_ids_by_parent: HashMap<String, HashMap<String, String>>,
+    files_by_dir_id: HashMap<String, Vec<LibraryFile>>,
     mkdir_paths: Vec<String>,
-    mkdir_dirs: Vec<(i64, String)>,
-    fast_uploads: Vec<(i64, String, String, u64)>,
-    trashed_file_ids: Vec<Vec<i64>>,
+    mkdir_dirs: Vec<(String, String)>,
+    fast_uploads: Vec<(String, String, String, u64)>,
+    trashed_file_ids: Vec<Vec<String>>,
     fail_mkdir_path: bool,
     fail_mkdir_dir: bool,
     md5_upload_returns_none: bool,
@@ -121,33 +121,33 @@ struct TempFileStore {
 
 #[async_trait::async_trait]
 impl LibraryGateway for FakeLibraryGateway {
-    async fn list_library_files(&self, dir_id: i64) -> AppResult<Vec<LibraryFile>> {
+    async fn list_library_files(&self, dir_id: &str) -> AppResult<Vec<LibraryFile>> {
         Ok(self
             .state
             .lock()
             .unwrap()
             .files_by_dir_id
-            .get(&dir_id)
+            .get(dir_id)
             .cloned()
             .unwrap_or_default())
     }
-    async fn get_library_dir_id_by_path(&self, path: &str) -> AppResult<Option<i64>> {
+    async fn get_library_dir_id_by_path(&self, path: &str) -> AppResult<Option<String>> {
         Ok(self
             .state
             .lock()
             .unwrap()
             .dir_ids_by_path
             .get(path)
-            .copied())
+            .cloned())
     }
-    async fn ensure_dir(&self, path: &str) -> AppResult<i64> {
+    async fn ensure_dir(&self, path: &str) -> AppResult<String> {
         if let Some(id) = self
             .state
             .lock()
             .unwrap()
             .dir_ids_by_path
             .get(path)
-            .copied()
+            .cloned()
         {
             return Ok(id);
         }
@@ -159,22 +159,22 @@ impl LibraryGateway for FakeLibraryGateway {
             .unwrap()
             .mkdir_paths
             .push(path.to_string());
-        Ok(1)
+        Ok("1".to_string())
     }
     async fn list_library_dir_ids(
         &self,
-        dir_id: i64,
-    ) -> AppResult<std::collections::HashMap<String, i64>> {
+        dir_id: &str,
+    ) -> AppResult<std::collections::HashMap<String, String>> {
         Ok(self
             .state
             .lock()
             .unwrap()
             .dir_ids_by_parent
-            .get(&dir_id)
+            .get(dir_id)
             .cloned()
             .unwrap_or_default())
     }
-    async fn mkdir_library_dir(&self, parent_dir_id: i64, folder_name: &str) -> AppResult<i64> {
+    async fn mkdir_library_dir(&self, parent_dir_id: &str, folder_name: &str) -> AppResult<String> {
         if self.state.lock().unwrap().fail_mkdir_dir {
             return Err(AppError::ExternalService("mkdir dir failed".into(), false));
         }
@@ -182,10 +182,10 @@ impl LibraryGateway for FakeLibraryGateway {
             .lock()
             .unwrap()
             .mkdir_dirs
-            .push((parent_dir_id, folder_name.to_string()));
-        Ok(10)
+            .push((parent_dir_id.to_owned(), folder_name.to_string()));
+        Ok("10".to_string())
     }
-    async fn trash_library_files(&self, file_ids: &[i64]) -> AppResult<()> {
+    async fn trash_library_files(&self, file_ids: &[String]) -> AppResult<()> {
         self.state
             .lock()
             .unwrap()
@@ -195,11 +195,11 @@ impl LibraryGateway for FakeLibraryGateway {
     }
     async fn upload(
         &self,
-        parent_dir_id: i64,
+        parent_dir_id: &str,
         file_name: &str,
         hash: &FileHash,
         size: u64,
-    ) -> AppResult<Option<i64>> {
+    ) -> AppResult<Option<String>> {
         let (delay, fail) = {
             let mut state = self.state.lock().unwrap();
             if matches!(hash, FileHash::Md5(_)) && state.md5_upload_returns_none {
@@ -229,14 +229,14 @@ impl LibraryGateway for FakeLibraryGateway {
             return Err(AppError::ExternalService("upload failed".into(), false));
         }
         state.fast_uploads.push((
-            parent_dir_id,
+            parent_dir_id.to_owned(),
             file_name.to_string(),
             hash.hash_value().to_string(),
             size,
         ));
-        Ok(Some(42))
+        Ok(Some("42".to_string()))
     }
-    async fn download_library_file(&self, _file_id: i64, _local_path: &str) -> AppResult<()> {
+    async fn download_library_file(&self, _file_id: &str, _local_path: &str) -> AppResult<()> {
         Ok(())
     }
     async fn search_media_dirs(
@@ -418,9 +418,9 @@ fn raw_file(path: &str, hash: &str, size: u64) -> RawFile {
     }
 }
 
-fn existing_library_file(file_id: i64, file_name: &str, size: u64, hash: &str) -> LibraryFile {
+fn existing_library_file(file_id: &str, file_name: &str, size: u64, hash: &str) -> LibraryFile {
     LibraryFile {
-        file_id,
+        file_id: file_id.to_owned(),
         file_name: file_name.to_string(),
         is_dir: false,
         size,
@@ -430,15 +430,15 @@ fn existing_library_file(file_id: i64, file_name: &str, size: u64, hash: &str) -
 
 fn existing_season_dir(
     state: &mut FakeLibraryState,
-    parent_dir_id: i64,
+    parent_dir_id: &str,
     season_dir_name: &str,
-    season_dir_id: i64,
+    season_dir_id: &str,
 ) {
     state
         .dir_ids_by_parent
-        .entry(parent_dir_id)
+        .entry(parent_dir_id.to_owned())
         .or_default()
-        .insert(season_dir_name.to_string(), season_dir_id);
+        .insert(season_dir_name.to_string(), season_dir_id.to_owned());
 }
 
 #[tokio::test]
@@ -478,7 +478,7 @@ async fn import_from_raw_files_writes_strm_and_records_upload() {
     assert_eq!(
         state.fast_uploads,
         vec![(
-            1,
+            "1".to_string(),
             "Inception.2010.1080p.mkv".to_string(),
             "0123456789abcdef0123456789abcdef".to_string(),
             1234
@@ -556,20 +556,23 @@ async fn import_from_raw_files_groups_tv_episodes_and_writes_season_strms() {
         state.mkdir_paths,
         vec!["/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}".to_string()]
     );
-    assert_eq!(state.mkdir_dirs, vec![(1, "Season 01".to_string())]);
+    assert_eq!(
+        state.mkdir_dirs,
+        vec![("1".to_string(), "Season 01".to_string())]
+    );
     let mut uploads = state.fast_uploads.clone();
     uploads.sort_by(|left, right| left.1.cmp(&right.1));
     assert_eq!(
         uploads,
         vec![
             (
-                10,
+                "10".to_string(),
                 "Breaking Bad.2008.S01E01.1080p.mkv".to_string(),
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
                 1001
             ),
             (
-                10,
+                "10".to_string(),
                 "Breaking Bad.2008.S01E02.1080p.mkv".to_string(),
                 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
                 1002
@@ -804,7 +807,7 @@ async fn import_from_raw_files_imports_movie() {
     assert_eq!(
         state.fast_uploads,
         vec![(
-            1,
+            "1".to_string(),
             "Inception.2010.1080p.mkv".to_string(),
             "fedcba9876543210fedcba9876543210".to_string(),
             2234
@@ -826,11 +829,11 @@ async fn import_from_raw_files_skips_when_existing_movie_is_not_smaller() {
     let movie_path = "/remote/电影/欧美/Inception (2010) {tmdb-27205}".to_string();
     {
         let mut state = gateway.state.lock().unwrap();
-        state.dir_ids_by_path.insert(movie_path, 99);
+        state.dir_ids_by_path.insert(movie_path, "99".to_string());
         state.files_by_dir_id.insert(
-            99,
+            "99".to_string(),
             vec![existing_library_file(
-                501,
+                "501",
                 "Inception.2010.2160p.mkv",
                 4321,
                 "hash-existing-large",
@@ -873,11 +876,13 @@ async fn import_from_raw_files_overwrites_when_incoming_movie_is_larger() {
     let movie_path = "/remote/电影/欧美/Inception (2010) {tmdb-27205}".to_string();
     {
         let mut state = gateway.state.lock().unwrap();
-        state.dir_ids_by_path.insert(movie_path.clone(), 77);
+        state
+            .dir_ids_by_path
+            .insert(movie_path.clone(), "77".to_string());
         state.files_by_dir_id.insert(
-            77,
+            "77".to_string(),
             vec![existing_library_file(
-                601,
+                "601",
                 "Inception.2010.720p.mkv",
                 900,
                 "hash-existing-small",
@@ -919,13 +924,13 @@ async fn import_from_raw_files_overwrites_when_incoming_movie_is_larger() {
     assert_eq!(
         state.fast_uploads,
         vec![(
-            77,
+            "77".to_string(),
             "Inception.2010.1080p.mkv".to_string(),
             "0123456789abcdef0123456789abcdef".to_string(),
             1234
         )]
     );
-    assert_eq!(state.trashed_file_ids, vec![vec![601]]);
+    assert_eq!(state.trashed_file_ids, vec![vec!["601".to_string()]]);
     drop(state);
 
     assert!(!old_local_dir.join("Inception.2010.720p.strm").exists());
@@ -941,12 +946,14 @@ async fn import_from_raw_files_skips_existing_tv_episode_when_existing_is_not_sm
     let tv_path = "/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}".to_string();
     {
         let mut state = gateway.state.lock().unwrap();
-        state.dir_ids_by_path.insert(tv_path.clone(), 88);
-        existing_season_dir(&mut state, 88, "Season 01", 89);
+        state
+            .dir_ids_by_path
+            .insert(tv_path.clone(), "88".to_string());
+        existing_season_dir(&mut state, "88", "Season 01", "89");
         state.files_by_dir_id.insert(
-            89,
+            "89".to_string(),
             vec![existing_library_file(
-                701,
+                "701",
                 "Breaking Bad.2008.S01E01.2160p.mkv",
                 2001,
                 "hash-existing-large-tv",
@@ -1002,12 +1009,14 @@ async fn import_from_raw_files_overwrites_existing_tv_episode_when_incoming_is_l
     let tv_path = "/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}".to_string();
     {
         let mut state = gateway.state.lock().unwrap();
-        state.dir_ids_by_path.insert(tv_path.clone(), 98);
-        existing_season_dir(&mut state, 98, "Season 01", 99);
+        state
+            .dir_ids_by_path
+            .insert(tv_path.clone(), "98".to_string());
+        existing_season_dir(&mut state, "98", "Season 01", "99");
         state.files_by_dir_id.insert(
-            99,
+            "99".to_string(),
             vec![existing_library_file(
-                801,
+                "801",
                 "Breaking Bad.2008.S01E01.720p.mkv",
                 900,
                 "hash-existing-small-tv",
@@ -1054,13 +1063,13 @@ async fn import_from_raw_files_overwrites_existing_tv_episode_when_incoming_is_l
     assert_eq!(
         state.fast_uploads,
         vec![(
-            99,
+            "99".to_string(),
             "Breaking Bad.2008.S01E01.1080p.mkv".to_string(),
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
             1001
         )]
     );
-    assert_eq!(state.trashed_file_ids, vec![vec![801]]);
+    assert_eq!(state.trashed_file_ids, vec![vec!["801".to_string()]]);
     drop(state);
 
     assert!(
@@ -1149,11 +1158,11 @@ async fn import_from_raw_files_returns_error_when_local_cleanup_fails_on_overwri
     let movie_path = "/remote/电影/欧美/Inception (2010) {tmdb-27205}".to_string();
     {
         let mut state = gateway.state.lock().unwrap();
-        state.dir_ids_by_path.insert(movie_path, 77);
+        state.dir_ids_by_path.insert(movie_path, "77".to_string());
         state.files_by_dir_id.insert(
-            77,
+            "77".to_string(),
             vec![existing_library_file(
-                601,
+                "601",
                 "Inception.2010.720p.mkv",
                 900,
                 "hash-existing-small",
@@ -1244,11 +1253,13 @@ async fn import_notifies_created_and_deleted_when_replacing_movie() {
     let movie_path = "/remote/电影/欧美/Inception (2010) {tmdb-27205}".to_string();
     {
         let mut state = gateway.state.lock().unwrap();
-        state.dir_ids_by_path.insert(movie_path.clone(), 77);
+        state
+            .dir_ids_by_path
+            .insert(movie_path.clone(), "77".to_string());
         state.files_by_dir_id.insert(
-            77,
+            "77".to_string(),
             vec![existing_library_file(
-                601,
+                "601",
                 "Inception.2010.720p.mkv",
                 900,
                 "hash-existing-small",
@@ -1306,11 +1317,11 @@ async fn import_skips_notify_when_existing_movie_is_kept() {
     let movie_path = "/remote/电影/欧美/Inception (2010) {tmdb-27205}".to_string();
     {
         let mut state = gateway.state.lock().unwrap();
-        state.dir_ids_by_path.insert(movie_path, 99);
+        state.dir_ids_by_path.insert(movie_path, "99".to_string());
         state.files_by_dir_id.insert(
-            99,
+            "99".to_string(),
             vec![existing_library_file(
-                501,
+                "501",
                 "Inception.2010.2160p.mkv",
                 4321,
                 "hash-existing-large",

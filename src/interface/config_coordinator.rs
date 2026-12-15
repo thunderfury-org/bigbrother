@@ -13,8 +13,13 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::{
+    domain::drive::DriveProviderKind,
     error::{AppError, AppResult},
-    interface::cli::config::{AppConfig, EmbyPathMappingConfig},
+    interface::cli::config::{
+        AppConfig, DEFAULT_DRIVE_PRIORITY, DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL, DriveConfig,
+        DriveProviderSettings, EmbyPathMappingConfig, Pan115DriveConfig, Pan123DriveConfig,
+        QuarkDriveConfig, is_valid_drive_id,
+    },
 };
 
 const READONLY_SECTIONS: &[&str] = &["console"];
@@ -48,6 +53,7 @@ pub(crate) struct FieldValidationError {
 pub(crate) enum ConfigUpdateError {
     ReadOnlySection(String),
     UnknownSection(String),
+    NotFound(String),
     Validation(Vec<FieldValidationError>),
     App(AppError),
 }
@@ -60,7 +66,7 @@ impl From<AppError> for ConfigUpdateError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EditableSection {
-    Pan123,
+    Drives,
     Pan115,
     Pan1,
     Tmdb,
@@ -86,7 +92,7 @@ impl EditableSection {
     fn parse(raw: &str) -> Result<Self, ConfigUpdateError> {
         match raw {
             "console" => Err(ConfigUpdateError::ReadOnlySection(raw.to_owned())),
-            "pan123" => Ok(Self::Pan123),
+            "drives" => Ok(Self::Drives),
             "pan115" => Ok(Self::Pan115),
             "pan1" => Ok(Self::Pan1),
             "tmdb" => Ok(Self::Tmdb),
@@ -111,7 +117,7 @@ pub(crate) struct ConfigView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ConfigSectionsView {
-    pub pan123: Pan123ConfigView,
+    pub drives: Vec<DriveConfigView>,
     pub pan115: Pan115ConfigView,
     pub pan1: Pan1ConfigView,
     pub tmdb: TmdbConfigView,
@@ -125,10 +131,32 @@ pub(crate) struct ConfigSectionsView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct Pan123ConfigView {
-    pub username: String,
-    pub password: SecretStatus,
-    pub auth_server_base_url: String,
+pub(crate) struct DriveConfigView {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub priority: i32,
+    pub remote_path: String,
+    #[serde(flatten)]
+    pub settings: DriveProviderView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "provider", rename_all = "snake_case")]
+pub(crate) enum DriveProviderView {
+    Pan123 {
+        username: String,
+        password: SecretStatus,
+        auth_server_base_url: String,
+    },
+    Pan115 {
+        auth_server_base_url: String,
+        client_id: String,
+        refresh_token: SecretStatus,
+    },
+    Quark {
+        cookie: SecretStatus,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -164,7 +192,6 @@ pub(crate) struct TelegramConfigView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct LibraryConfigView {
-    pub remote_path: String,
     pub local_path: String,
 }
 
@@ -204,12 +231,42 @@ pub(crate) struct ConsoleConfigView {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Pan123Patch {
+struct DrivesPatch {
+    drives: Vec<DrivePatch>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DrivePatch {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: String,
+    provider: DriveProviderKind,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    priority: Option<i32>,
+    #[serde(default)]
+    remote_path: String,
     #[serde(default)]
     username: String,
     #[serde(default)]
     password: SecretUpdate,
-    auth_server_base_url: String,
+    #[serde(default)]
+    auth_server_base_url: Option<String>,
+    #[serde(default)]
+    client_id: String,
+    #[serde(default)]
+    refresh_token: SecretUpdate,
+    #[serde(default)]
+    cookie: SecretUpdate,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReorderDrivesPatch {
+    drive_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -259,8 +316,6 @@ struct TelegramPatch {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LibraryPatch {
-    #[serde(default)]
-    remote_path: String,
     #[serde(default)]
     local_path: String,
 }
@@ -343,6 +398,11 @@ impl ConfigCoordinator {
         Ok(self.build_view(&disk_config))
     }
 
+    pub(crate) fn list_drives(&self) -> AppResult<Vec<DriveConfigView>> {
+        let disk_config = self.load_from_disk()?;
+        Ok(disk_config.drives.iter().map(drive_config_view).collect())
+    }
+
     pub(crate) async fn update_section(
         &self,
         section: &str,
@@ -350,11 +410,162 @@ impl ConfigCoordinator {
     ) -> Result<ConfigView, ConfigUpdateError> {
         let parsed_section = EditableSection::parse(section)?;
 
+        self.mutate_config(parsed_section, move |candidate, errors| {
+            apply_section_patch(candidate, parsed_section, payload, errors)
+        })
+        .await
+    }
+
+    pub(crate) async fn create_drive(
+        &self,
+        payload: serde_json::Value,
+    ) -> Result<ConfigView, ConfigUpdateError> {
+        self.mutate_config(EditableSection::Drives, move |candidate, errors| {
+            let patch: DrivePatch = parse_patch(payload)?;
+            let id = patch.id.as_deref().map(str::trim).unwrap_or("").to_owned();
+            if !is_valid_drive_id(&id) {
+                errors.push(FieldValidationError {
+                    field: "id".to_owned(),
+                    message:
+                        "网盘 ID 不能为空，须为 1..=64 位字母/数字/下划线/连字符，且不能为 reorder"
+                            .to_owned(),
+                });
+            } else if candidate.drives.iter().any(|existing| existing.id == id) {
+                errors.push(FieldValidationError {
+                    field: "id".to_owned(),
+                    message: format!("网盘 ID `{id}` 已存在"),
+                });
+            }
+
+            if let Some(drive) = build_drive_from_patch(id, patch, None, "", errors) {
+                candidate.drives.push(drive);
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn update_drive(
+        &self,
+        drive_id: &str,
+        payload: serde_json::Value,
+    ) -> Result<ConfigView, ConfigUpdateError> {
+        let target_id = drive_id.trim().to_owned();
+        self.mutate_config(EditableSection::Drives, move |candidate, errors| {
+            let patch: DrivePatch = parse_patch(payload)?;
+            let Some(idx) = candidate
+                .drives
+                .iter()
+                .position(|existing| existing.id == target_id)
+            else {
+                return Err(ConfigUpdateError::NotFound(format!(
+                    "drive `{target_id}` not found"
+                )));
+            };
+
+            if let Some(body_id) = patch.id.as_deref().map(str::trim)
+                && !body_id.is_empty()
+                && body_id != target_id
+            {
+                errors.push(FieldValidationError {
+                    field: "id".to_owned(),
+                    message: "请求体中的网盘 ID 与路径中的 ID 不一致".to_owned(),
+                });
+            }
+
+            let existing = candidate.drives[idx].clone();
+            if let Some(updated) =
+                build_drive_from_patch(target_id, patch, Some(&existing), "", errors)
+            {
+                candidate.drives[idx] = updated;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn delete_drive(
+        &self,
+        drive_id: &str,
+    ) -> Result<ConfigView, ConfigUpdateError> {
+        let target_id = drive_id.trim().to_owned();
+        self.mutate_config(EditableSection::Drives, move |candidate, _errors| {
+            let Some(idx) = candidate
+                .drives
+                .iter()
+                .position(|existing| existing.id == target_id)
+            else {
+                return Err(ConfigUpdateError::NotFound(format!(
+                    "drive `{target_id}` not found"
+                )));
+            };
+            candidate.drives.remove(idx);
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn reorder_drives(
+        &self,
+        payload: serde_json::Value,
+    ) -> Result<ConfigView, ConfigUpdateError> {
+        self.mutate_config(EditableSection::Drives, move |candidate, errors| {
+            let patch: ReorderDrivesPatch = parse_patch(payload)?;
+            let expected_count = candidate.drives.len();
+            if patch.drive_ids.len() != expected_count {
+                errors.push(FieldValidationError {
+                    field: "drive_ids".to_owned(),
+                    message: format!(
+                        "排序列表长度 ({}) 必须与当前网盘数量 ({expected_count}) 一致",
+                        patch.drive_ids.len()
+                    ),
+                });
+                return Ok(());
+            }
+
+            let mut reordered = Vec::with_capacity(expected_count);
+            let mut seen = std::collections::HashSet::with_capacity(expected_count);
+            for raw_id in &patch.drive_ids {
+                let id = raw_id.trim();
+                if !seen.insert(id.to_owned()) {
+                    errors.push(FieldValidationError {
+                        field: "drive_ids".to_owned(),
+                        message: format!("排序列表包含重复网盘 ID `{id}`"),
+                    });
+                    return Ok(());
+                }
+                let Some(drive) = candidate.drives.iter().find(|d| d.id == id).cloned() else {
+                    errors.push(FieldValidationError {
+                        field: "drive_ids".to_owned(),
+                        message: format!("排序列表包含未知网盘 ID `{id}`"),
+                    });
+                    return Ok(());
+                };
+                reordered.push(drive);
+            }
+
+            for (idx, drive) in reordered.iter_mut().enumerate() {
+                drive.priority = ((expected_count - idx) as i32) * DEFAULT_DRIVE_PRIORITY;
+            }
+            candidate.drives = reordered;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn mutate_config<F>(
+        &self,
+        section: EditableSection,
+        mutator: F,
+    ) -> Result<ConfigView, ConfigUpdateError>
+    where
+        F: FnOnce(&mut AppConfig, &mut Vec<FieldValidationError>) -> Result<(), ConfigUpdateError>,
+    {
         let _guard = self.write_lock.lock().await;
         let mut candidate = self.load_from_disk()?;
         let mut errors = Vec::new();
 
-        apply_section_patch(&mut candidate, parsed_section, payload, &mut errors)?;
+        mutator(&mut candidate, &mut errors)?;
         if !errors.is_empty() {
             return Err(ConfigUpdateError::Validation(errors));
         }
@@ -379,7 +590,7 @@ impl ConfigCoordinator {
 
         for handler in &self.reload_handlers {
             handler
-                .on_section_updated(parsed_section, &previous_runtime, &candidate)
+                .on_section_updated(section, &previous_runtime, &candidate)
                 .await;
         }
 
@@ -405,11 +616,7 @@ impl ConfigCoordinator {
             pending_restart_sections: self.pending_restart_sections(config),
             readonly_sections: READONLY_SECTIONS.iter().map(|s| (*s).to_owned()).collect(),
             sections: ConfigSectionsView {
-                pan123: Pan123ConfigView {
-                    username: config.pan123.username.clone(),
-                    password: mask_password(&config.pan123.password),
-                    auth_server_base_url: config.pan123.auth_server_base_url.clone(),
-                },
+                drives: config.drives.iter().map(drive_config_view).collect(),
                 pan115: Pan115ConfigView {
                     request_interval_ms: config.pan115.request_interval_ms,
                 },
@@ -432,7 +639,6 @@ impl ConfigCoordinator {
                     api_url: config.telegram.get_api_url().map(str::to_owned),
                 },
                 library: LibraryConfigView {
-                    remote_path: config.library.remote_path.clone(),
                     local_path: config.library.local_path.clone(),
                 },
                 emby: EmbyConfigView {
@@ -530,25 +736,31 @@ fn apply_section_patch(
     errors: &mut Vec<FieldValidationError>,
 ) -> Result<(), ConfigUpdateError> {
     match section {
-        EditableSection::Pan123 => {
-            let patch: Pan123Patch = parse_patch(payload)?;
-            candidate.pan123.username = patch.username.trim().to_owned();
-            apply_secret_update(
-                &mut candidate.pan123.password,
-                patch.password,
-                "password",
-                false,
-                errors,
-            );
-            match validate_http_url(
-                &patch.auth_server_base_url,
-                "auth_server_base_url",
-                false,
-                true,
-            ) {
-                Ok(Some(url)) => candidate.pan123.auth_server_base_url = url,
-                Ok(None) => {}
-                Err(err) => errors.push(err),
+        EditableSection::Drives => {
+            let patch: DrivesPatch = parse_patch(payload)?;
+            let mut seen_ids = std::collections::HashSet::with_capacity(patch.drives.len());
+            let mut updated_drives = Vec::with_capacity(patch.drives.len());
+            for (idx, item) in patch.drives.into_iter().enumerate() {
+                let prefix = format!("drives[{idx}].");
+                let id = item.id.as_deref().map(str::trim).unwrap_or("").to_owned();
+                if !is_valid_drive_id(&id) {
+                    errors.push(FieldValidationError {
+                        field: format!("{prefix}id"),
+                        message: "网盘 ID 不能为空，须为 1..=64 位字母/数字/下划线/连字符，且不能为 reorder".to_owned(),
+                    });
+                } else if !seen_ids.insert(id.clone()) {
+                    errors.push(FieldValidationError {
+                        field: format!("{prefix}id"),
+                        message: format!("网盘 ID `{id}` 重复"),
+                    });
+                }
+                let existing = candidate.drives.iter().find(|drive| drive.id == id);
+                if let Some(drive) = build_drive_from_patch(id, item, existing, &prefix, errors) {
+                    updated_drives.push(drive);
+                }
+            }
+            if errors.is_empty() {
+                candidate.drives = updated_drives;
             }
         }
         EditableSection::Pan115 => {
@@ -631,10 +843,6 @@ fn apply_section_patch(
         }
         EditableSection::Library => {
             let patch: LibraryPatch = parse_patch(payload)?;
-            match validate_path_value(&patch.remote_path, "remote_path") {
-                Ok(val) => candidate.library.remote_path = val,
-                Err(err) => errors.push(err),
-            }
             match validate_path_value(&patch.local_path, "local_path") {
                 Ok(val) => candidate.library.local_path = val,
                 Err(err) => errors.push(err),
@@ -711,6 +919,175 @@ fn apply_section_patch(
     }
 
     Ok(())
+}
+
+fn drive_config_view(drive: &DriveConfig) -> DriveConfigView {
+    let settings = match &drive.settings {
+        DriveProviderSettings::Pan123(cfg) => DriveProviderView::Pan123 {
+            username: cfg.username.clone(),
+            password: mask_password(&cfg.password),
+            auth_server_base_url: cfg.auth_server_base_url.clone(),
+        },
+        DriveProviderSettings::Pan115(cfg) => DriveProviderView::Pan115 {
+            auth_server_base_url: cfg.auth_server_base_url.clone(),
+            client_id: cfg.client_id.clone(),
+            refresh_token: mask_secret(&cfg.refresh_token),
+        },
+        DriveProviderSettings::Quark(cfg) => DriveProviderView::Quark {
+            cookie: mask_secret(&cfg.cookie),
+        },
+    };
+    DriveConfigView {
+        id: drive.id.clone(),
+        name: drive.name.clone(),
+        enabled: drive.enabled,
+        priority: drive.priority,
+        remote_path: drive.remote_path.clone(),
+        settings,
+    }
+}
+
+fn build_drive_from_patch(
+    id: String,
+    patch: DrivePatch,
+    existing: Option<&DriveConfig>,
+    field_prefix: &str,
+    errors: &mut Vec<FieldValidationError>,
+) -> Option<DriveConfig> {
+    let start_errors = errors.len();
+    let enabled = patch
+        .enabled
+        .unwrap_or_else(|| existing.map(|d| d.enabled).unwrap_or(true));
+    let priority = patch.priority.unwrap_or_else(|| {
+        existing
+            .map(|d| d.priority)
+            .unwrap_or(DEFAULT_DRIVE_PRIORITY)
+    });
+    let name = {
+        let trimmed = patch.name.trim();
+        if trimmed.is_empty() {
+            id.clone()
+        } else {
+            trimmed.to_owned()
+        }
+    };
+
+    let remote_field = format!("{field_prefix}remote_path");
+    let remote_path = match validate_path_value(&patch.remote_path, &remote_field) {
+        Ok(val) => {
+            if enabled && val.is_empty() {
+                errors.push(FieldValidationError {
+                    field: remote_field,
+                    message: "启用网盘时 remote_path 不能为空".to_owned(),
+                });
+            } else if !val.is_empty() && !val.starts_with('/') {
+                errors.push(FieldValidationError {
+                    field: remote_field,
+                    message: "remote_path 必须以 '/' 开头".to_owned(),
+                });
+            }
+            val
+        }
+        Err(err) => {
+            errors.push(err);
+            String::new()
+        }
+    };
+
+    let settings = match patch.provider {
+        DriveProviderKind::Pan123 => {
+            let prev = existing.and_then(|d| d.pan123());
+            let mut password = prev.map(|p| p.password.clone()).unwrap_or_default();
+            apply_secret_update(
+                &mut password,
+                patch.password,
+                &format!("{field_prefix}password"),
+                false,
+                errors,
+            );
+            let auth_field = format!("{field_prefix}auth_server_base_url");
+            let auth_server_base_url = match patch.auth_server_base_url {
+                Some(raw) => match validate_http_url(&raw, &auth_field, false, true) {
+                    Ok(Some(url)) => url,
+                    Ok(None) => String::new(),
+                    Err(err) => {
+                        errors.push(err);
+                        String::new()
+                    }
+                },
+                None => prev
+                    .map(|p| p.auth_server_base_url.clone())
+                    .unwrap_or_else(|| DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL.to_owned()),
+            };
+            DriveProviderSettings::Pan123(Pan123DriveConfig {
+                username: patch.username.trim().to_owned(),
+                password,
+                auth_server_base_url,
+            })
+        }
+        DriveProviderKind::Pan115 => {
+            let prev = existing.and_then(|d| match &d.settings {
+                DriveProviderSettings::Pan115(cfg) => Some(cfg),
+                _ => None,
+            });
+            let mut refresh_token = prev.map(|p| p.refresh_token.clone()).unwrap_or_default();
+            apply_secret_update(
+                &mut refresh_token,
+                patch.refresh_token,
+                &format!("{field_prefix}refresh_token"),
+                true,
+                errors,
+            );
+            let auth_field = format!("{field_prefix}auth_server_base_url");
+            let auth_server_base_url = match patch.auth_server_base_url {
+                Some(raw) => match validate_http_url(&raw, &auth_field, false, true) {
+                    Ok(Some(url)) => url,
+                    Ok(None) => String::new(),
+                    Err(err) => {
+                        errors.push(err);
+                        String::new()
+                    }
+                },
+                None => prev
+                    .map(|p| p.auth_server_base_url.clone())
+                    .unwrap_or_else(|| DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL.to_owned()),
+            };
+            DriveProviderSettings::Pan115(Pan115DriveConfig {
+                auth_server_base_url,
+                client_id: patch.client_id.trim().to_owned(),
+                refresh_token,
+            })
+        }
+        DriveProviderKind::Quark => {
+            let prev = existing.and_then(|d| match &d.settings {
+                DriveProviderSettings::Quark(cfg) => Some(cfg),
+                _ => None,
+            });
+            let mut cookie = prev.map(|p| p.cookie.clone()).unwrap_or_default();
+            apply_secret_update(
+                &mut cookie,
+                patch.cookie,
+                &format!("{field_prefix}cookie"),
+                true,
+                errors,
+            );
+            DriveProviderSettings::Quark(QuarkDriveConfig { cookie })
+        }
+    };
+
+    if errors.len() > start_errors {
+        None
+    } else {
+        Some(DriveConfig {
+            id,
+            name,
+            provider: patch.provider,
+            enabled,
+            priority,
+            remote_path,
+            settings,
+        })
+    }
 }
 
 fn apply_optional_secret_update(

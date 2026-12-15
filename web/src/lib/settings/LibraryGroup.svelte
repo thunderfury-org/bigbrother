@@ -53,7 +53,7 @@
 <SettingsSectionBand
   id="section-library"
   title="媒体库路径"
-  description="配置 123 云盘远端媒体库根目录与本地 STRM 映射目录。"
+  description="配置所有云盘统一映射的本地 STRM 与字幕根目录。"
   badge={sectionReloadBadge('library', pendingRestartSections)}
   dirty={dirtyMap.library}
   formLabel="媒体库路径"
@@ -63,22 +63,6 @@
   onSubmit={onSubmitLibrary}
   onReset={() => onResetSection('library')}
 >
-  <div class="s-field">
-    <label class="s-label" for="library-remote">远端目录路径</label>
-    <input
-      id="library-remote"
-      type="text"
-      class="s-input mono"
-      class:is-invalid={Boolean(fieldErrors.library?.remote_path)}
-      bind:value={drafts.library.remote_path}
-      disabled={refreshing}
-      placeholder="/Media"
-    />
-    {#if fieldErrors.library?.remote_path}
-      <p class="s-error">{fieldErrors.library.remote_path}</p>
-    {/if}
-  </div>
-
   <div class="s-field">
     <label class="s-label" for="library-local">本地映射路径</label>
     <input

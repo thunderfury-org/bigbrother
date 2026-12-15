@@ -1,11 +1,17 @@
 pan115:
   request_interval_ms: 1500
 
-pan123:
-  username: ""
-  password: ""
-  # 第三方鉴权服务地址（OpenList 提供，用于 OpenAPI token 换票与续期）
-  auth_server_base_url: "https://api.oplist.org"
+drives:
+  - id: pan123-main
+    name: "123 云盘"
+    provider: pan123
+    enabled: false
+    priority: 100
+    remote_path: ""
+    username: ""
+    password: ""
+    # 第三方鉴权服务地址（OpenList 提供，用于 OpenAPI token 换票与续期）
+    auth_server_base_url: "https://api.oplist.org"
 
 pan1:
   # 123分享社区（123panfx.com）登录 Cookie，用于搜索帖子并在导入时解锁隐藏分享链接
@@ -24,10 +30,9 @@ openai:
 
 telegram:
   bot_token: ""
-  user_id:
+  user_id: 0
 
 library:
-  remote_path: ""
   local_path: ""
 
 # 本地 STRM/字幕变更后主动通知 Emby 做增量扫描。默认关闭。

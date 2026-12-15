@@ -30,6 +30,7 @@ import {
   sectionGroupId,
   sectionReloadBadge,
   sectionTabId,
+  selectPrimaryPan123Drive,
   setSecretInput,
   toSecretUpdate,
   createSecretFieldState,
@@ -43,17 +44,25 @@ function makeConfigResponse(overrides?: Partial<ConfigResponse>): ConfigResponse
     pending_restart_sections: [],
     readonly_sections: ['console'],
     sections: {
-      pan123: {
-        username: '13800000000',
-        password: { configured: true, preview: null },
-        auth_server_base_url: 'https://api.oplist.org',
-      },
+      drives: [
+        {
+          id: 'pan123-main',
+          name: '主 123 网盘',
+          provider: 'pan123',
+          enabled: true,
+          priority: 100,
+          remote_path: '/Media',
+          username: '13800000000',
+          password: { configured: true, preview: null },
+          auth_server_base_url: 'https://api.oplist.org',
+        },
+      ],
       pan115: { request_interval_ms: 1500 },
       pan1: { base_url: 'https://123panfx.com', cookie: unconfigured, reply_message: '' },
       tmdb: { api_key: { configured: true, preview: 'tmdb...9999' } },
       openai: { api_key: unconfigured, base_url: '', model: '' },
       telegram: { bot_token: unconfigured, user_id: 0, api_url: null },
-      library: { remote_path: '/Media', local_path: '/data/strm' },
+      library: { local_path: '/data/strm' },
       emby: {
         enable: false,
         server_url: null,
@@ -183,7 +192,7 @@ describe('section labels, groups, and URL params', () => {
     expect(pendingRestartLabel('emby_proxy')).toBe('Emby 播放代理');
     expect(pendingRestartLabel('console')).toBe('Web 控制台');
 
-    expect(sectionGroupId('pan123')).toBe('drives');
+    expect(sectionGroupId('drives')).toBe('drives');
     expect(sectionGroupId('pan1')).toBe('drives');
     expect(sectionGroupId('pan115')).toBe('drives');
     expect(sectionGroupId('library')).toBe('library');
@@ -211,7 +220,7 @@ describe('section labels, groups, and URL params', () => {
 
   test('classifies live-reload, restart-required, and readonly config sections', () => {
     const hotSections: ConfigSectionName[] = [
-      'pan123',
+      'drives',
       'pan115',
       'pan1',
       'tmdb',
@@ -253,7 +262,7 @@ describe('section labels, groups, and URL params', () => {
   });
 
   test('computes save toast semantics across hot-reload, pending-restart, and reverted sections', () => {
-    expect(saveSectionToast('pan123', '123 云盘', [])).toEqual({
+    expect(saveSectionToast('drives', '123 云盘', [])).toEqual({
       kind: 'success',
       message: '已保存「123 云盘」配置，已立即生效',
     });
@@ -265,6 +274,56 @@ describe('section labels, groups, and URL params', () => {
       kind: 'success',
       message: '已保存「Media Server」配置',
     });
+  });
+
+  test('selectPrimaryPan123Drive prefers highest-priority enabled pan123 drive', () => {
+    const picked = selectPrimaryPan123Drive([
+      {
+        id: 'pan115-main',
+        name: '115',
+        provider: 'pan115',
+        enabled: true,
+        priority: 999,
+        remote_path: '/115',
+        auth_server_base_url: 'https://api.oplist.org',
+        client_id: '',
+        refresh_token: { configured: false, preview: null },
+      },
+      {
+        id: 'pan123-disabled',
+        name: 'disabled',
+        provider: 'pan123',
+        enabled: false,
+        priority: 500,
+        remote_path: '/d',
+        username: 'd',
+        password: { configured: false, preview: null },
+        auth_server_base_url: 'https://api.oplist.org',
+      },
+      {
+        id: 'pan123-low',
+        name: 'low',
+        provider: 'pan123',
+        enabled: true,
+        priority: 10,
+        remote_path: '/low',
+        username: 'low',
+        password: { configured: false, preview: null },
+        auth_server_base_url: 'https://api.oplist.org',
+      },
+      {
+        id: 'pan123-high',
+        name: 'high',
+        provider: 'pan123',
+        enabled: true,
+        priority: 100,
+        remote_path: '/high',
+        username: 'high',
+        password: { configured: false, preview: null },
+        auth_server_base_url: 'https://api.oplist.org',
+      },
+    ]);
+    expect(picked?.id).toBe('pan123-high');
   });
 });
 
@@ -299,7 +358,7 @@ describe('dirty section detection', () => {
     expect(dirty.media_server).toBe(true);
     expect(dirty.emby).toBe(true);
     expect(dirty.tmdb).toBe(true);
-    expect(dirty.pan123).toBe(false);
+    expect(dirty.drives).toBe(false);
     expect(hasAnyDirtySection(dirty)).toBe(true);
 
     // Reverting back to server values clears dirty flag
@@ -310,8 +369,8 @@ describe('dirty section detection', () => {
     expect(hasAnyDirtySection(dirty)).toBe(false);
 
     // Password preserves untrimmed spaces
-    drafts.pan123.password = setSecretInput(drafts.pan123.password, '   ');
-    expect(computeDirtySections(config, drafts).pan123).toBe(true);
+    drafts.drives.password = setSecretInput(drafts.drives.password, '   ');
+    expect(computeDirtySections(config, drafts).drives).toBe(true);
   });
 });
 
@@ -333,7 +392,7 @@ describe('readiness bar and sidebar indicators', () => {
         tone: 'ok',
         required: true,
         group: 'drives',
-        anchorId: 'section-pan123',
+        anchorId: 'section-drives',
       },
       {
         id: 'library',
@@ -555,7 +614,7 @@ describe('integration connectivity state helpers', () => {
     expect(isIntegrationTestableSection('openai')).toBe(true);
     expect(isIntegrationTestableSection('emby')).toBe(true);
     expect(isIntegrationTestableSection('telegram')).toBe(true);
-    expect(isIntegrationTestableSection('pan123')).toBe(false);
+    expect(isIntegrationTestableSection('drives')).toBe(false);
     expect(isIntegrationTestableSection('console')).toBe(false);
 
     expect(integrationDisplayName('pan1')).toBe('123 分享社区');

@@ -1,4 +1,5 @@
 pub mod community;
+pub mod drive;
 pub mod drive_auth;
 pub mod import;
 pub mod integration_check;
@@ -9,6 +10,7 @@ pub mod share;
 pub use community::{
     CommunityCatalog, CommunityCatalogHandle, CommunityThread, CommunityThreadShares,
 };
+pub use drive::{DriveRegistry, DriveRegistryHandle, RegisteredDrive};
 pub use drive_auth::{
     DriveAuthAction, DriveAuthGateway, DriveAuthGatewayHandle, DriveAuthInspection,
     DriveAuthSession, DriveAuthSessionHandle, DriveAuthTokenSnapshot, DriveAuthVerifyOutput,
@@ -43,7 +45,7 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaDirectoryRecord {
-    pub dir_id: i64,
+    pub dir_id: String,
     pub display_name: String,
     pub remote_path: String,
 }
@@ -56,9 +58,16 @@ pub trait DownloadUrlCache: Send + Sync {
 
 pub type DownloadUrlCacheHandle = Arc<dyn DownloadUrlCache>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadUrlRequest {
+    pub drive_id: String,
+    pub remote_file_id: String,
+    pub user_agent: Option<String>,
+}
+
 #[async_trait::async_trait]
 pub trait DownloadUrlSource: Send + Sync {
-    async fn get_download_url(&self, file_id: i64) -> AppResult<String>;
+    async fn get_download_url(&self, request: &DownloadUrlRequest) -> AppResult<String>;
 }
 
 pub type DownloadUrlSourceHandle = Arc<dyn DownloadUrlSource>;
