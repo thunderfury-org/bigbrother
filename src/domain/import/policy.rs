@@ -10,6 +10,16 @@ use crate::domain::media::Metadata;
 use crate::domain::share::RawFile;
 use crate::error::{AppError, AppResult};
 
+pub(crate) fn should_skip_existing_video_size(
+    existing_video_sizes: impl IntoIterator<Item = u64>,
+    incoming_size: u64,
+) -> bool {
+    existing_video_sizes
+        .into_iter()
+        .any(|size| size >= incoming_size)
+}
+
+#[cfg(test)]
 pub(crate) fn should_skip_existing_media(
     existing_files: &[MediaFile],
     media_file: &MediaFile,
@@ -184,6 +194,7 @@ pub(crate) fn format_video_file_name(name_prefix: &str, file: &MediaFile) -> Str
     }
 }
 
+#[cfg(test)]
 pub(crate) fn need_overwrite_existing_files(
     existing_files: &[MediaFile],
     media_file: &MediaFile,
@@ -193,6 +204,7 @@ pub(crate) fn need_overwrite_existing_files(
         .all(|file| file.video.size < media_file.video.size)
 }
 
+#[cfg(test)]
 pub(crate) fn collect_replaced_media_files<'a>(
     existing_files: &'a [MediaFile],
     saved_filename: &Option<String>,

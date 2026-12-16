@@ -1,6 +1,9 @@
 use crate::{
-    application::import::{MetadataLookup, ParsedMediaInfo},
-    application::recorded_import::RecordedImportService,
+    application::{
+        import::{ImportRouteContext, MetadataLookup, ParsedMediaInfo},
+        recorded_import::RecordedImportService,
+        sync_strm::SyncTarget,
+    },
     error::{self, AppResult},
 };
 
@@ -44,11 +47,13 @@ pub(crate) async fn run_import_share_url(
     // Import: reuse raw files
     let descriptions: Vec<String> = description.into_iter().collect();
     let media_files = metadata_lookup.build_media_files(raw_files, descriptions);
+    let source = source_for_share_url(url);
+    let route = ImportRouteContext::from_import_source(&source);
     let imported = recorded
-        .execute(source_for_share_url(url), move || async move {
+        .execute(source, move || async move {
             let outcome = identify_service.identify(media_files).await?;
             import_service
-                .import_groups(outcome.groups, outcome.unmatched)
+                .import_groups_with_route(outcome.groups, outcome.unmatched, route)
                 .await
         })
         .await?;
@@ -391,21 +396,63 @@ async fn resolve_share_url_raw_files(
     })
 }
 
-pub(crate) async fn run_auth_pan123(data_dir: &str, force: bool) -> AppResult<()> {
+pub(crate) async fn run_auth_pan123(
+    data_dir: &str,
+    drive_id: Option<&str>,
+    force: bool,
+) -> AppResult<()> {
     logger::init_console();
 
     let ctx = CliContext::new(data_dir)?;
-    run_auth_pan123_with_ctx(&ctx, force).await
+    run_auth_pan123_with_ctx(&ctx, drive_id, force).await
 }
 
-async fn run_auth_pan123_with_ctx(ctx: &CliContext, force: bool) -> AppResult<()> {
-    let pan123_config = ctx.config().get_pan123_config();
+fn resolve_pan123_drive<'a>(
+    drives: &'a [super::config::DriveConfig],
+    drive_id: Option<&str>,
+) -> AppResult<(&'a str, &'a super::config::Pan123DriveConfig)> {
+    if let Some(id) = drive_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let drive = drives
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| error::AppError::NotFound(format!("未找到网盘配置: {id}")))?;
+        let cfg = drive.pan123().ok_or_else(|| {
+            error::AppError::InvalidParameter(format!(
+                "网盘 '{id}' 类型为 {}，不是 pan123 网盘",
+                drive.provider
+            ))
+        })?;
+        return Ok((drive.id.as_str(), cfg));
+    }
+
+    let pan123_drives: Vec<(&str, &super::config::Pan123DriveConfig)> = drives
+        .iter()
+        .filter_map(|d| d.pan123().map(|cfg| (d.id.as_str(), cfg)))
+        .collect();
+    match pan123_drives.as_slice() {
+        [] => Err(error::AppError::InvalidParameter(
+            "未配置任何 pan123 网盘".to_owned(),
+        )),
+        [(id, cfg)] => Ok((*id, *cfg)),
+        _ => Err(error::AppError::InvalidParameter(
+            "存在多个 pan123 网盘，请使用 --drive <drive_id> 指定目标网盘".to_owned(),
+        )),
+    }
+}
+
+async fn run_auth_pan123_with_ctx(
+    ctx: &CliContext,
+    drive_id: Option<&str>,
+    force: bool,
+) -> AppResult<()> {
+    let (resolved_id, pan123_config) = resolve_pan123_drive(ctx.config().get_drives(), drive_id)?;
     let drive_auth = ctx.drive_auth_service();
 
     println!("==================================================");
     println!("🔍 123 云盘（pan123）授权测试");
     println!("==================================================");
     println!("配置信息：");
+    println!("  - 网盘 ID: {}", resolved_id);
     let username = pan123_config.username.trim();
     let masked_user = if username.chars().count() > 7 {
         let chars: Vec<char> = username.chars().collect();
@@ -428,9 +475,9 @@ async fn run_auth_pan123_with_ctx(ctx: &CliContext, force: bool) -> AppResult<()
 
     println!("正在获取 / 验证 Access Token & OpenAPI 接口 (根目录列表)...");
     let outcome = if force {
-        drive_auth.force_reauthorize().await
+        drive_auth.force_reauthorize(resolved_id).await
     } else {
-        drive_auth.test_connection().await
+        drive_auth.test_connection(resolved_id).await
     }
     .map_err(|failure| failure.error)?;
 
@@ -449,6 +496,245 @@ async fn run_auth_pan123_with_ctx(ctx: &CliContext, force: bool) -> AppResult<()
     println!("==================================================");
     println!("🎉 123 云盘授权验证通过！");
     println!("==================================================");
+
+    Ok(())
+}
+
+pub(crate) async fn run_auth_pan115(
+    data_dir: &str,
+    drive_id: Option<&str>,
+    openapi_only: bool,
+) -> AppResult<()> {
+    logger::init_console();
+
+    let ctx = CliContext::new(data_dir)?;
+    run_auth_pan115_with_ctx(
+        &ctx,
+        drive_id,
+        openapi_only,
+        std::time::Duration::from_secs(2),
+    )
+    .await
+}
+
+fn resolve_pan115_drive<'a>(
+    drives: &'a [super::config::DriveConfig],
+    drive_id: Option<&str>,
+) -> AppResult<(&'a str, &'a super::config::Pan115DriveConfig)> {
+    if let Some(id) = drive_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let drive = drives
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| error::AppError::NotFound(format!("未找到网盘配置: {id}")))?;
+        let cfg = drive.pan115().ok_or_else(|| {
+            error::AppError::InvalidParameter(format!(
+                "网盘 '{id}' 类型为 {}，不是 pan115 网盘",
+                drive.provider
+            ))
+        })?;
+        return Ok((drive.id.as_str(), cfg));
+    }
+
+    let pan115_drives: Vec<(&str, &super::config::Pan115DriveConfig)> = drives
+        .iter()
+        .filter_map(|d| d.pan115().map(|cfg| (d.id.as_str(), cfg)))
+        .collect();
+    match pan115_drives.as_slice() {
+        [] => Err(error::AppError::InvalidParameter(
+            "未配置任何 pan115 网盘".to_owned(),
+        )),
+        [(id, cfg)] => Ok((*id, *cfg)),
+        _ => Err(error::AppError::InvalidParameter(
+            "存在多个 pan115 网盘，请使用 --drive <drive_id> 指定目标网盘".to_owned(),
+        )),
+    }
+}
+
+pub(crate) fn render_terminal_qr(content: &str) -> AppResult<String> {
+    let code = qrcode::QrCode::new(content.as_bytes())
+        .map_err(|e| error::AppError::Internal(format!("生成 115 授权二维码失败: {e}")))?;
+    Ok(code
+        .render::<qrcode::render::unicode::Dense1x2>()
+        .dark_color(qrcode::render::unicode::Dense1x2::Light)
+        .light_color(qrcode::render::unicode::Dense1x2::Dark)
+        .quiet_zone(true)
+        .build())
+}
+
+pub(crate) async fn run_auth_pan115_with_ctx(
+    ctx: &CliContext,
+    drive_id: Option<&str>,
+    openapi_only: bool,
+    poll_interval: std::time::Duration,
+) -> AppResult<()> {
+    use crate::application::ports::{DriveQrAuthMode, DriveQrPollOutcome};
+
+    let (resolved_id, pan115_config) = resolve_pan115_drive(ctx.config().get_drives(), drive_id)?;
+    let drive_auth = ctx.drive_auth_service();
+
+    let effective_client_id = {
+        let trimmed = pan115_config.client_id.trim();
+        if trimmed.is_empty() {
+            crate::infrastructure::client::pan115_drive::DEFAULT_PAN115_CLIENT_ID
+        } else {
+            trimmed
+        }
+    };
+
+    println!("==================================================");
+    println!("🔍 115 网盘（pan115）扫码授权");
+    println!("==================================================");
+    println!("配置信息：");
+    println!("  - 网盘 ID: {resolved_id}");
+    println!("  - Client ID: {effective_client_id}");
+    println!(
+        "  - 授权模式: {}",
+        if openapi_only {
+            "仅 OpenAPI（不保存 Cookie）"
+        } else {
+            "混合单次扫码（同时获取 Cookie 与 OpenAPI）"
+        }
+    );
+    println!("--------------------------------------------------");
+
+    let start = drive_auth.start_qr_auth(resolved_id, openapi_only).await?;
+    println!(
+        "请使用 115 App 扫描下方二维码（有效期 {} 秒）：",
+        start.expires_in
+    );
+    println!();
+    println!("{}", render_terminal_qr(&start.qrcode_url)?);
+    println!("二维码链接: {}", start.qrcode_url);
+
+    let mut notified_scanned = false;
+    loop {
+        if !poll_interval.is_zero() {
+            tokio::time::sleep(poll_interval).await;
+        }
+        let poll = drive_auth
+            .poll_qr_auth(resolved_id, &start.session_id)
+            .await?;
+        match poll.outcome {
+            DriveQrPollOutcome::Waiting => {}
+            DriveQrPollOutcome::Scanned => {
+                if !notified_scanned {
+                    println!("📱 已扫码，请在 115 App 中点击确认授权...");
+                    notified_scanned = true;
+                }
+            }
+            DriveQrPollOutcome::FallbackPkce {
+                qrcode_url, error, ..
+            } => {
+                notified_scanned = false;
+                println!("⚠️ 自动获取 OpenAPI Token 失败（已保存 Cookie）: {error}");
+                println!("请使用 115 App 再次扫描下方 PKCE 二维码完成 OpenAPI 授权：");
+                println!();
+                println!("{}", render_terminal_qr(&qrcode_url)?);
+                println!("PKCE 二维码链接: {qrcode_url}");
+            }
+            DriveQrPollOutcome::Confirmed { mode, has_cookie } => {
+                let mode_label = match mode {
+                    DriveQrAuthMode::Hybrid => "混合授权",
+                    DriveQrAuthMode::OpenApiOnly => "OpenAPI 授权",
+                };
+                println!(
+                    "✅ 115 扫码确认成功（{mode_label}，Cookie 状态: {}）",
+                    if has_cookie { "已就绪" } else { "未保存" }
+                );
+                break;
+            }
+            DriveQrPollOutcome::Expired => {
+                return Err(error::AppError::Unauthorized(
+                    "115 授权二维码已过期，请重新执行扫码命令".to_owned(),
+                ));
+            }
+            DriveQrPollOutcome::Canceled => {
+                return Err(error::AppError::Unauthorized(
+                    "已在 115 App 中取消本次扫码授权".to_owned(),
+                ));
+            }
+        }
+    }
+
+    println!("正在验证 OpenAPI 接口连接 (用户信息 & 根目录列表)...");
+    let outcome = drive_auth
+        .test_connection(resolved_id)
+        .await
+        .map_err(|failure| failure.error)?;
+    println!(
+        "✅ Access Token 获取成功: {}",
+        outcome
+            .verify
+            .masked_access_token
+            .as_deref()
+            .unwrap_or("***")
+    );
+    println!(
+        "✅ OpenAPI 调用成功！根目录下文件/目录数量: {}",
+        outcome.verify.root_entry_count
+    );
+    println!("==================================================");
+    println!("🎉 115 网盘授权验证通过！");
+    println!("==================================================");
+
+    Ok(())
+}
+
+pub(crate) async fn run_sync(data_dir: &str, drive_id: Option<&str>) -> AppResult<()> {
+    logger::init_console();
+
+    let ctx = CliContext::new(data_dir)?;
+    let repo = ctx.media_library_repo().await?;
+    let service = ctx.business_runtime().snapshot_sync_strm_service(repo);
+    let target = drive_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|id| SyncTarget::Drive(id.to_owned()))
+        .unwrap_or(SyncTarget::AllEnabled);
+
+    let report = service.execute_target(target).await?;
+    println!(
+        "同步完成: created={} modified={} deleted={} unchanged={} skipped_unmatched={} conflicts={}",
+        report.created,
+        report.modified,
+        report.deleted,
+        report.unchanged,
+        report.skipped_unmatched,
+        report.conflict_count
+    );
+    for drive in &report.drives {
+        if let Some(err) = &drive.error {
+            println!(
+                "  - [{}] {} (priority={}): {} - {}",
+                drive.drive_id,
+                drive.drive_name,
+                drive.priority,
+                drive.status.as_str(),
+                err
+            );
+        } else {
+            println!(
+                "  - [{}] {} (priority={}): {} (scanned={} upserted={} pruned={})",
+                drive.drive_id,
+                drive.drive_name,
+                drive.priority,
+                drive.status.as_str(),
+                drive.scanned_files,
+                drive.upserted_files,
+                drive.pruned_files
+            );
+        }
+    }
+    for conflict in &report.conflicts {
+        println!(
+            "  ! conflict {:?} tmdb={} winner=[{}] {} ({} bytes)",
+            conflict.media_type,
+            conflict.tmdb_id,
+            conflict.winner_drive_id,
+            conflict.winner_logical_rel_path,
+            conflict.winner_size
+        );
+    }
 
     Ok(())
 }
@@ -596,7 +882,18 @@ mod tests {
         fs::write(
             data_dir.join("config/config.yaml"),
             format!(
-                "pan123:\n  username: 13800138000\n  password: cli-secret-password\n  auth_server_base_url: {}\n",
+                r#"
+drives:
+  - id: pan123-main
+    name: 主 123 网盘
+    provider: pan123
+    enabled: true
+    priority: 100
+    remote_path: /Media
+    username: "13800138000"
+    password: "cli-secret-password"
+    auth_server_base_url: {}
+"#,
                 server.uri()
             ),
         )
@@ -669,7 +966,7 @@ mod tests {
             },
         )
         .unwrap();
-        let cache_file = data_dir.join("cache/pan123/open_api_token.json");
+        let cache_file = data_dir.join("cache/drives/pan123-main/open_api_token.json");
         fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
         fs::write(
             &cache_file,
@@ -683,9 +980,13 @@ mod tests {
         .unwrap();
 
         // First call without --force reuses cached token
-        super::run_auth_pan123_with_ctx(&ctx, false).await.unwrap();
+        super::run_auth_pan123_with_ctx(&ctx, None, false)
+            .await
+            .unwrap();
         // Second call with --force clears cache and triggers OAuth flow
-        super::run_auth_pan123_with_ctx(&ctx, true).await.unwrap();
+        super::run_auth_pan123_with_ctx(&ctx, Some("pan123-main"), true)
+            .await
+            .unwrap();
 
         let disk_raw = fs::read_to_string(&cache_file).unwrap();
         assert!(disk_raw.contains("forced-access-token"));

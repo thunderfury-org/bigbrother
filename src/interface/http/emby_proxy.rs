@@ -14,18 +14,36 @@ use tracing::error;
 
 use crate::{
     application::emby_proxy::BigbrotherStrmMatcher,
+    domain::library::StrmTarget,
     error::{AppError, AppResult},
     interface::runtime::MediaDownloadUrlService,
 };
 
 pub(crate) trait DownloadUrlResolver: Send + Sync {
-    fn resolve_download_url(&self, file_id: i64) -> BoxFuture<'static, AppResult<String>>;
+    fn resolve_download_url(
+        &self,
+        target: StrmTarget,
+        user_agent: Option<String>,
+    ) -> BoxFuture<'static, AppResult<String>>;
 }
 
-impl DownloadUrlResolver for MediaDownloadUrlService {
-    fn resolve_download_url(&self, file_id: i64) -> BoxFuture<'static, AppResult<String>> {
-        let resolver = self.clone();
-        Box::pin(async move { resolver.resolve(file_id).await })
+#[derive(Clone)]
+pub(crate) struct DbFirstDownloadUrlResolver {
+    pub resolver: MediaDownloadUrlService,
+}
+
+impl DownloadUrlResolver for DbFirstDownloadUrlResolver {
+    fn resolve_download_url(
+        &self,
+        target: StrmTarget,
+        user_agent: Option<String>,
+    ) -> BoxFuture<'static, AppResult<String>> {
+        let resolver = self.resolver.clone();
+        Box::pin(async move {
+            resolver
+                .resolve_target(&target, user_agent.as_deref())
+                .await
+        })
     }
 }
 
@@ -193,12 +211,17 @@ async fn proxy_video_stream(
     .await
     {
         Ok(item_json) => {
-            if let Some(file_id) = crate::application::emby_proxy::file_id_for_media_source(
+            if let Some(target) = crate::application::emby_proxy::playback_target_for_media_source(
                 &item_json,
                 media_source_id.as_str(),
                 &ctx.matcher,
             ) {
-                return match ctx.resolver.resolve_download_url(file_id).await {
+                let user_agent = headers
+                    .get(axum::http::header::USER_AGENT)
+                    .and_then(|value| value.to_str().ok())
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty());
+                return match ctx.resolver.resolve_download_url(target, user_agent).await {
                     Ok(url) => {
                         (StatusCode::FOUND, [(axum::http::header::LOCATION, url)]).into_response()
                     }
@@ -444,6 +467,10 @@ fn connection_header_tokens(headers: &HeaderMap) -> Vec<String> {
         .map(str::to_ascii_lowercase)
         .collect()
 }
+
+#[cfg(test)]
+#[path = "emby_proxy_tests.rs"]
+mod db_playback_tests;
 
 #[cfg(test)]
 mod tests {
@@ -813,7 +840,11 @@ mod tests {
     struct FakeResolver;
 
     impl DownloadUrlResolver for FakeResolver {
-        fn resolve_download_url(&self, _file_id: i64) -> BoxFuture<'static, AppResult<String>> {
+        fn resolve_download_url(
+            &self,
+            _target: StrmTarget,
+            _user_agent: Option<String>,
+        ) -> BoxFuture<'static, AppResult<String>> {
             Box::pin(async { Ok("https://download.example/video.mkv".to_string()) })
         }
     }

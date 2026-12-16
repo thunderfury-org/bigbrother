@@ -1,5 +1,6 @@
 use sea_orm::DatabaseConnection;
 use std::{
+    collections::HashMap,
     sync::{Arc, RwLock as StdRwLock},
     time::Duration,
 };
@@ -11,23 +12,31 @@ use crate::{
         drive_auth::DriveAuthorizationService,
         import::MediaImporterHandle,
         import_local_store::ImportLocalStore,
+        library_locks::LibraryLockCoordinator,
         ports::{
-            DownloadUrlSource, DriveAuthGateway, DriveAuthSessionHandle,
-            LibraryUpdateNotifierHandle, NoopLibraryUpdateNotifier,
+            DownloadUrlRequest, DownloadUrlSource, DriveAuthGateway, DriveAuthSessionHandle,
+            DriveRegistry, DriveRegistryHandle, LibraryGateway, LibraryGatewayHandle,
+            LibraryUpdateNotifierHandle, MediaLibraryRepo, NoopLibraryUpdateNotifier,
+            RegisteredDrive,
         },
         sync_strm::{SyncStrmConfig, SyncStrmService},
     },
-    error::AppResult,
+    domain::{drive::DriveProviderKind, import::LibraryFile, share::FileHash},
+    error::{AppError, AppResult},
     infrastructure::{
         cache::Cache,
-        client,
+        client::{self, pan115_drive::Pan115DriveClient},
         community::Pan1CommunityCatalog,
-        drive_auth::Pan123DriveAuthSession,
+        drive_auth::{Pan115DriveAuthSession, Pan123DriveAuthSession},
         fs::tokio_file_store::TokioFileStore,
-        import::gateway::{PanLibraryGateway, TmdbMetadataGateway},
+        import::{
+            gateway::{PanLibraryGateway, TmdbMetadataGateway},
+            pan115_gateway::Pan115LibraryGateway,
+        },
         library_update::EmbyLibraryUpdateNotifier,
         repo::{
             file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
+            media_library::SeaOrmMediaLibraryRepository,
             subscription::SeaOrmSubscriptionRepository,
             telegram_export_state::SeaOrmTelegramExportStateRepository,
         },
@@ -44,7 +53,10 @@ use crate::{
 };
 
 use super::{
-    config::{self, AppConfig, EmbyConfig, LibraryConfig, OpenaiConfig},
+    config::{
+        self, AppConfig, DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL, DriveConfig, DriveProviderSettings,
+        EmbyConfig, LibraryConfig, OpenaiConfig, Pan115DriveConfig, Pan123DriveConfig,
+    },
     connect_db,
 };
 
@@ -54,13 +66,112 @@ pub(crate) struct TestEndpointOverrides {
     pub pan123_base_url: Option<String>,
     pub tmdb_base_url: Option<String>,
     pub pan115_api_url: Option<String>,
+    pub pan115_drive_base_url: Option<String>,
+}
+
+#[derive(Clone)]
+struct DriveRuntimeEntry {
+    config: DriveConfig,
+    pan123_gateway: Option<PanLibraryGateway>,
+    pan115_gateway: Option<Pan115LibraryGateway>,
+}
+
+#[derive(Clone)]
+struct UnimplementedLibraryGateway {
+    message: String,
+}
+
+#[async_trait::async_trait]
+impl LibraryGateway for UnimplementedLibraryGateway {
+    async fn list_library_files(&self, _dir_id: &str) -> AppResult<Vec<LibraryFile>> {
+        Err(AppError::InvalidParameter(self.message.clone()))
+    }
+
+    async fn get_library_dir_id_by_path(&self, _path: &str) -> AppResult<Option<String>> {
+        Err(AppError::InvalidParameter(self.message.clone()))
+    }
+
+    async fn ensure_dir(&self, _path: &str) -> AppResult<String> {
+        Err(AppError::InvalidParameter(self.message.clone()))
+    }
+
+    async fn trash_library_files(&self, _file_ids: &[String]) -> AppResult<()> {
+        Err(AppError::InvalidParameter(self.message.clone()))
+    }
+
+    async fn upload(
+        &self,
+        _parent_dir_id: &str,
+        _file_name: &str,
+        _hash: &FileHash,
+        _size: u64,
+    ) -> AppResult<Option<String>> {
+        Err(AppError::InvalidParameter(self.message.clone()))
+    }
+
+    async fn download_library_file(&self, _file_id: &str, _local_path: &str) -> AppResult<()> {
+        Err(AppError::InvalidParameter(self.message.clone()))
+    }
 }
 
 #[derive(Clone)]
 struct LibrarySnapshot {
-    gateway: PanLibraryGateway,
+    drives_by_id: HashMap<String, DriveRuntimeEntry>,
+    ordered_enabled_ids: Vec<String>,
     library: LibraryConfig,
     notifier: LibraryUpdateNotifierHandle,
+    cache_dir_root: String,
+    pan123_base_url_override: Option<String>,
+    pan115_drive_base_url_override: Option<String>,
+    pan115_request_interval: Duration,
+}
+
+impl LibrarySnapshot {
+    fn to_registered_drive(&self, entry: &DriveRuntimeEntry) -> RegisteredDrive {
+        // Interim ADR-0006 (#222): Quark LibraryGateway adapter lands in #222.
+        let gateway: LibraryGatewayHandle = match (&entry.pan123_gateway, &entry.pan115_gateway) {
+            (Some(gw), _) => Arc::new(gw.clone()),
+            (_, Some(gw)) => Arc::new(gw.clone()),
+            (None, None) => Arc::new(UnimplementedLibraryGateway {
+                message: format!(
+                    "drive '{}' provider '{}' adapter not implemented yet",
+                    entry.config.id, entry.config.provider
+                ),
+            }),
+        };
+        RegisteredDrive {
+            drive_id: entry.config.id.clone(),
+            name: entry.config.name.clone(),
+            provider: entry.config.provider,
+            priority: entry.config.priority,
+            remote_path: entry.config.normalized_remote_path(),
+            capabilities: entry.config.provider.capabilities(),
+            gateway,
+        }
+    }
+
+    fn to_drive_registry(&self) -> DriveRegistryHandle {
+        let drives_by_id = self
+            .drives_by_id
+            .values()
+            .map(|entry| (entry.config.id.clone(), self.to_registered_drive(entry)))
+            .collect();
+        Arc::new(SnapshotDriveRegistry {
+            drives_by_id,
+            ordered_enabled_ids: self.ordered_enabled_ids.clone(),
+        })
+    }
+
+    fn primary_active_pan123_remote_path(&self) -> String {
+        self.ordered_enabled_ids
+            .iter()
+            .filter_map(|id| self.drives_by_id.get(id))
+            .find(|entry| {
+                entry.config.provider == DriveProviderKind::Pan123 && entry.pan123_gateway.is_some()
+            })
+            .map(|entry| entry.config.normalized_remote_path())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Clone)]
@@ -69,20 +180,99 @@ pub(crate) struct DynamicLibraryGateway {
 }
 
 impl DynamicLibraryGateway {
-    pub(crate) fn snapshot(&self) -> PanLibraryGateway {
+    fn read_snapshot(&self) -> LibrarySnapshot {
         self.snapshot
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .gateway
             .clone()
+    }
+}
+
+impl DriveRegistry for DynamicLibraryGateway {
+    fn list_enabled_drives(&self) -> Vec<RegisteredDrive> {
+        let snap = self.read_snapshot();
+        snap.ordered_enabled_ids
+            .iter()
+            .filter_map(|id| snap.drives_by_id.get(id))
+            .map(|entry| snap.to_registered_drive(entry))
+            .collect()
+    }
+
+    fn get_drive(&self, drive_id: &str) -> Option<RegisteredDrive> {
+        let snap = self.read_snapshot();
+        snap.drives_by_id
+            .get(drive_id)
+            .map(|entry| snap.to_registered_drive(entry))
     }
 }
 
 #[async_trait::async_trait]
 impl DownloadUrlSource for DynamicLibraryGateway {
-    async fn get_download_url(&self, file_id: i64) -> AppResult<String> {
-        let gateway = self.snapshot();
-        gateway.get_download_url(file_id).await
+    fn scopes_download_url_by_user_agent(&self, drive_id: &str) -> bool {
+        let snap = self.read_snapshot();
+        snap.drives_by_id
+            .get(drive_id)
+            .map(|entry| {
+                entry
+                    .config
+                    .provider
+                    .capabilities()
+                    .download_url_requires_user_agent
+            })
+            .unwrap_or(true)
+    }
+
+    async fn get_download_url(&self, request: &DownloadUrlRequest) -> AppResult<String> {
+        enum DownloadGateway {
+            Pan123(PanLibraryGateway),
+            Pan115(Pan115LibraryGateway),
+        }
+
+        let gateway = {
+            let snap = self.read_snapshot();
+            let entry = snap.drives_by_id.get(&request.drive_id).ok_or_else(|| {
+                AppError::NotFound(format!("drive '{}' not found", request.drive_id))
+            })?;
+            if !entry.config.enabled {
+                return Err(AppError::InvalidParameter(format!(
+                    "drive '{}' is disabled",
+                    request.drive_id
+                )));
+            }
+            if let Some(gw) = &entry.pan123_gateway {
+                DownloadGateway::Pan123(gw.clone())
+            } else if let Some(gw) = &entry.pan115_gateway {
+                DownloadGateway::Pan115(gw.clone())
+            } else {
+                return Err(AppError::InvalidParameter(format!(
+                    "drive '{}' provider '{}' does not support download url resolution yet",
+                    entry.config.id, entry.config.provider
+                )));
+            }
+        };
+        match gateway {
+            DownloadGateway::Pan123(gw) => gw.get_download_url(request).await,
+            DownloadGateway::Pan115(gw) => gw.get_download_url(request).await,
+        }
+    }
+}
+
+struct SnapshotDriveRegistry {
+    drives_by_id: HashMap<String, RegisteredDrive>,
+    ordered_enabled_ids: Vec<String>,
+}
+
+impl DriveRegistry for SnapshotDriveRegistry {
+    fn list_enabled_drives(&self) -> Vec<RegisteredDrive> {
+        self.ordered_enabled_ids
+            .iter()
+            .filter_map(|id| self.drives_by_id.get(id))
+            .cloned()
+            .collect()
+    }
+
+    fn get_drive(&self, drive_id: &str) -> Option<RegisteredDrive> {
+        self.drives_by_id.get(drive_id).cloned()
     }
 }
 
@@ -93,6 +283,7 @@ pub(crate) struct BusinessRuntime {
     tmdb: client::tmdb::Client,
     openai: Arc<StdRwLock<Option<client::openai::Client>>>,
     library_snapshot: Arc<StdRwLock<LibrarySnapshot>>,
+    lock_coordinator: LibraryLockCoordinator,
     strm_download_url: String,
 }
 
@@ -118,17 +309,20 @@ impl BusinessRuntime {
         }
     }
 
-    pub(crate) fn pan123_client(&self) -> client::pan123::Client {
-        self.library_snapshot
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .gateway
-            .pan123_client()
+    pub(crate) fn drive_registry(&self) -> DriveRegistryHandle {
+        Arc::new(self.dynamic_library_gateway())
     }
 
-    pub(crate) fn clear_pan123_dir_cache(&self) {
+    pub(crate) fn clear_drive_dir_cache(&self, drive_id: &str) {
         self.write_library_snapshot(|snap| {
-            snap.gateway = PanLibraryGateway::new(snap.gateway.pan123_client());
+            if let Some(entry) = snap.drives_by_id.get_mut(drive_id) {
+                if let Some(gw) = &entry.pan123_gateway {
+                    entry.pan123_gateway = Some(PanLibraryGateway::new(gw.pan123_client()));
+                }
+                if let Some(gw) = &entry.pan115_gateway {
+                    entry.pan115_gateway = Some(Pan115LibraryGateway::new(gw.pan115_client()));
+                }
+            }
         });
     }
 
@@ -162,13 +356,18 @@ impl BusinessRuntime {
         IdentifyService::new(tmdb_gateway, title_extractor)
     }
 
-    pub(crate) fn snapshot_import_service(&self) -> ImportService {
+    pub(crate) fn snapshot_import_service(&self, db: DatabaseConnection) -> ImportService {
         let snap = self.snapshot_library();
+        let fallback_remote_path = snap.primary_active_pan123_remote_path();
+        let drive_registry = snap.to_drive_registry();
+        let media_library: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
         ImportService::new(
-            snap.gateway,
+            drive_registry,
+            media_library,
+            self.lock_coordinator.clone(),
             ImportLocalStore::new(
                 TokioFileStore,
-                snap.library.remote_path,
+                fallback_remote_path,
                 snap.library.local_path,
                 self.strm_download_url.clone(),
             ),
@@ -181,8 +380,8 @@ impl BusinessRuntime {
         db: DatabaseConnection,
     ) -> (IdentifyService, MediaImporterHandle) {
         (
-            self.snapshot_identify_service(db),
-            Arc::new(self.snapshot_import_service()),
+            self.snapshot_identify_service(db.clone()),
+            Arc::new(self.snapshot_import_service(db)),
         )
     }
 
@@ -190,31 +389,37 @@ impl BusinessRuntime {
         Pan1CommunityCatalog::new(self.pan1.snapshot())
     }
 
-    pub(crate) fn snapshot_sync_strm_service(&self) -> SyncStrmService {
+    pub(crate) fn snapshot_sync_strm_service(
+        &self,
+        media_library: MediaLibraryRepo,
+    ) -> SyncStrmService {
         let snap = self.snapshot_library();
+        let drive_registry = snap.to_drive_registry();
         SyncStrmService::new(
-            snap.gateway,
-            TokioFileStore,
+            drive_registry,
+            media_library,
+            self.lock_coordinator.clone(),
+            Arc::new(TokioFileStore),
+            snap.notifier,
             SyncStrmConfig {
-                remote_path: snap.library.remote_path,
                 local_path: snap.library.local_path,
                 strm_download_url: self.strm_download_url.clone(),
             },
-            snap.notifier,
         )
     }
 
-    pub(crate) fn snapshot_delete_media_service(&self) -> DeleteMediaService {
+    pub(crate) fn snapshot_delete_media_service(
+        &self,
+        db: DatabaseConnection,
+    ) -> DeleteMediaService {
         let snap = self.snapshot_library();
+        let drive_registry = snap.to_drive_registry();
         DeleteMediaService::new(
-            snap.gateway,
-            ImportLocalStore::new(
-                TokioFileStore,
-                snap.library.remote_path.clone(),
-                snap.library.local_path,
-                self.strm_download_url.clone(),
-            ),
-            snap.library.remote_path,
+            Arc::new(SeaOrmMediaLibraryRepository::new(db)),
+            drive_registry,
+            self.lock_coordinator.clone(),
+            Arc::new(TokioFileStore),
+            snap.library.local_path,
             snap.notifier,
         )
     }
@@ -229,34 +434,184 @@ impl ConfigReloadHandler for BusinessRuntime {
         current: &AppConfig,
     ) {
         match section {
-            EditableSection::Pan123 => {
-                let old_client = self.pan123_client();
-                if old_client.identity_differs(
-                    &current.pan123.username,
-                    &current.pan123.auth_server_base_url,
-                ) {
-                    // Detach old cache handle before swapping gateway so in-flight jobs finish
-                    // cleanly without reading/writing the new account's token cache file,
-                    // and never trigger automatic external login on credential save.
-                    old_client.detach_token_cache().await;
-                    let new_client = old_client.clone_fresh_with_credentials(
-                        &current.pan123.username,
-                        &current.pan123.password,
-                        &current.pan123.auth_server_base_url,
-                    );
-                    let new_gateway = PanLibraryGateway::new(new_client);
-                    self.write_library_snapshot(|snap| snap.gateway = new_gateway);
-                } else {
-                    let new_client = old_client.clone_with_password(&current.pan123.password);
-                    self.write_library_snapshot(|snap| {
-                        snap.gateway = snap.gateway.clone_with_client(new_client);
-                    });
+            EditableSection::Drives => {
+                // Collect clients whose identity/provider changed or whose drive was removed
+                // so we can detach their token caches BEFORE swapping in any new clients.
+                let mut pan123_to_detach = Vec::new();
+                let mut pan115_to_detach_tokens = Vec::new();
+                let mut pan115_to_detach_all = Vec::new();
+                let current_by_id: HashMap<&str, &DriveConfig> = current
+                    .drives
+                    .iter()
+                    .map(|drive| (drive.id.as_str(), drive))
+                    .collect();
+
+                {
+                    let snap = self.snapshot_library();
+                    for (drive_id, entry) in &snap.drives_by_id {
+                        if let Some(old_gw) = &entry.pan123_gateway {
+                            let old_client = old_gw.pan123_client();
+                            match current_by_id.get(drive_id.as_str()).copied() {
+                                None => pan123_to_detach.push(old_client),
+                                Some(next_drive) => match next_drive.pan123() {
+                                    None => pan123_to_detach.push(old_client),
+                                    Some(next_pan123)
+                                        if old_client.identity_differs(
+                                            &next_pan123.username,
+                                            &next_pan123.auth_server_base_url,
+                                        ) =>
+                                    {
+                                        pan123_to_detach.push(old_client);
+                                    }
+                                    Some(_) => {}
+                                },
+                            }
+                        }
+                        if let Some(old_gw) = &entry.pan115_gateway {
+                            let old_client = old_gw.pan115_client();
+                            match current_by_id.get(drive_id.as_str()).copied() {
+                                None => pan115_to_detach_all.push(old_client),
+                                Some(next_drive) => match next_drive.pan115() {
+                                    None => pan115_to_detach_all.push(old_client),
+                                    Some(next_pan115)
+                                        if old_client.identity_differs(
+                                            &next_pan115.client_id,
+                                            &next_pan115.refresh_token,
+                                        ) =>
+                                    {
+                                        pan115_to_detach_tokens.push(old_client);
+                                    }
+                                    Some(_) => {}
+                                },
+                            }
+                        }
+                    }
                 }
+
+                for old_client in pan123_to_detach {
+                    old_client.detach_token_cache().await;
+                }
+                for old_client in pan115_to_detach_tokens {
+                    old_client.detach_token_cache().await;
+                }
+                for old_client in pan115_to_detach_all {
+                    old_client.detach_drive_caches().await;
+                }
+
+                self.write_library_snapshot(|snap| {
+                    let mut next_entries = HashMap::with_capacity(current.drives.len());
+                    for drive in &current.drives {
+                        let (pan123_gateway, pan115_gateway) = match &drive.settings {
+                            DriveProviderSettings::Pan123(cfg) => {
+                                let gw = match snap
+                                    .drives_by_id
+                                    .get(&drive.id)
+                                    .and_then(|old| old.pan123_gateway.as_ref())
+                                {
+                                    Some(old_gw)
+                                        if !old_gw.pan123_client().identity_differs(
+                                            &cfg.username,
+                                            &cfg.auth_server_base_url,
+                                        ) =>
+                                    {
+                                        let new_client = old_gw
+                                            .pan123_client()
+                                            .clone_with_password(&cfg.password);
+                                        old_gw.clone_with_client(new_client)
+                                    }
+                                    Some(old_gw) => {
+                                        let new_client =
+                                            old_gw.pan123_client().clone_fresh_with_credentials(
+                                                &cfg.username,
+                                                &cfg.password,
+                                                &cfg.auth_server_base_url,
+                                            );
+                                        PanLibraryGateway::new(new_client)
+                                    }
+                                    None => PanLibraryGateway::new(build_pan123_client(
+                                        &drive.id,
+                                        cfg,
+                                        &snap.cache_dir_root,
+                                        snap.pan123_base_url_override.as_deref(),
+                                    )),
+                                };
+                                (Some(gw), None)
+                            }
+                            DriveProviderSettings::Pan115(cfg) => {
+                                let gw = match snap
+                                    .drives_by_id
+                                    .get(&drive.id)
+                                    .and_then(|old| old.pan115_gateway.as_ref())
+                                {
+                                    Some(old_gw)
+                                        if !old_gw.pan115_client().identity_differs(
+                                            &cfg.client_id,
+                                            &cfg.refresh_token,
+                                        ) =>
+                                    {
+                                        let new_client = old_gw
+                                            .pan115_client()
+                                            .clone_with_cookie(&cfg.cookie)
+                                            .with_web_request_interval(
+                                                snap.pan115_request_interval,
+                                            );
+                                        old_gw.clone_with_client(new_client)
+                                    }
+                                    Some(old_gw) => {
+                                        let new_client = old_gw
+                                            .pan115_client()
+                                            .clone_fresh_with_credentials(
+                                                &cfg.client_id,
+                                                &cfg.refresh_token,
+                                                &cfg.cookie,
+                                            )
+                                            .with_web_request_interval(
+                                                snap.pan115_request_interval,
+                                            );
+                                        Pan115LibraryGateway::new(new_client)
+                                    }
+                                    None => Pan115LibraryGateway::new(build_pan115_client(
+                                        &drive.id,
+                                        cfg,
+                                        &snap.cache_dir_root,
+                                        snap.pan115_drive_base_url_override.as_deref(),
+                                        snap.pan115_request_interval,
+                                    )),
+                                };
+                                (None, Some(gw))
+                            }
+                            DriveProviderSettings::Quark(_) => (None, None),
+                        };
+                        next_entries.insert(
+                            drive.id.clone(),
+                            DriveRuntimeEntry {
+                                config: drive.clone(),
+                                pan123_gateway,
+                                pan115_gateway,
+                            },
+                        );
+                    }
+                    snap.drives_by_id = next_entries;
+                    snap.ordered_enabled_ids = current
+                        .sorted_enabled_drives()
+                        .into_iter()
+                        .map(|d| d.id.clone())
+                        .collect();
+                });
             }
             EditableSection::Pan115 => {
-                self.pan115.set_request_interval(Duration::from_millis(
-                    current.pan115.get_request_interval_ms(),
-                ));
+                let interval = Duration::from_millis(current.pan115.get_request_interval_ms());
+                self.pan115.set_request_interval(interval);
+                self.write_library_snapshot(|snap| {
+                    snap.pan115_request_interval = interval;
+                    for entry in snap.drives_by_id.values_mut() {
+                        if let Some(gw) = &entry.pan115_gateway {
+                            let new_client =
+                                gw.pan115_client().clone_with_web_request_interval(interval);
+                            entry.pan115_gateway = Some(gw.clone_with_client(new_client));
+                        }
+                    }
+                });
             }
             EditableSection::Pan1 => {
                 self.pan1.update(
@@ -301,24 +656,22 @@ pub(super) struct CliContext {
 impl CliContext {
     pub(super) fn new(data_dir: &str) -> AppResult<Self> {
         let config = config::Manager::try_from(data_dir.trim())?;
-        let pan115 = client::pan115::Client::with_request_interval(Duration::from_millis(
-            config.get_pan115_config().get_request_interval_ms(),
-        ));
-        let pan123_config = config.get_pan123_config();
-        let cache_dir = format!("{}/pan123", config.get_cache_dir());
-        let pan123 = client::pan123::Client::new(
-            &pan123_config.username,
-            &pan123_config.password,
-            &pan123_config.auth_server_base_url,
-            &cache_dir,
-        );
-        let share_pan123 =
-            client::pan123::Client::new("", "", &pan123_config.auth_server_base_url, "");
+        let interval = Duration::from_millis(config.get_pan115_config().get_request_interval_ms());
+        let pan115 = client::pan115::Client::with_request_interval(interval);
+        let cache_dir_root = config.get_cache_dir();
+        let drives_by_id =
+            build_drive_entries(config.get_drives(), &cache_dir_root, None, None, interval);
+        let share_auth_base = first_pan123_auth_base(config.get_drives());
+        let share_pan123 = client::pan123::Client::new("", "", share_auth_base, "");
         let tmdb = client::tmdb::Client::new(&config.get_tmdb_config().api_key);
         Ok(Self::from_clients(
             config,
             pan115,
-            pan123,
+            drives_by_id,
+            cache_dir_root,
+            None,
+            None,
+            interval,
             share_pan123,
             tmdb,
         ))
@@ -335,34 +688,20 @@ impl CliContext {
             Some(url) => client::pan115::Client::new_for_test_with_interval(url, interval),
             None => client::pan115::Client::with_request_interval(interval),
         };
-        let pan123_config = config.get_pan123_config();
-        let cache_dir = format!("{}/pan123", config.get_cache_dir());
-        let (pan123, share_pan123) = match overrides.pan123_base_url.as_deref() {
-            Some(base_url) => (
-                client::pan123::Client::with_open_api_base(
-                    &pan123_config.username,
-                    &pan123_config.password,
-                    &pan123_config.auth_server_base_url,
-                    &cache_dir,
-                    base_url,
-                ),
-                client::pan123::Client::with_open_api_base(
-                    "",
-                    "",
-                    &pan123_config.auth_server_base_url,
-                    "",
-                    base_url,
-                ),
-            ),
-            None => (
-                client::pan123::Client::new(
-                    &pan123_config.username,
-                    &pan123_config.password,
-                    &pan123_config.auth_server_base_url,
-                    &cache_dir,
-                ),
-                client::pan123::Client::new("", "", &pan123_config.auth_server_base_url, ""),
-            ),
+        let cache_dir_root = config.get_cache_dir();
+        let drives_by_id = build_drive_entries(
+            config.get_drives(),
+            &cache_dir_root,
+            overrides.pan123_base_url.as_deref(),
+            overrides.pan115_drive_base_url.as_deref(),
+            interval,
+        );
+        let share_auth_base = first_pan123_auth_base(config.get_drives());
+        let share_pan123 = match overrides.pan123_base_url.as_deref() {
+            Some(base_url) => {
+                client::pan123::Client::with_open_api_base("", "", share_auth_base, "", base_url)
+            }
+            None => client::pan123::Client::new("", "", share_auth_base, ""),
         };
         let tmdb = match overrides.tmdb_base_url.as_deref() {
             Some(base_url) => {
@@ -373,16 +712,25 @@ impl CliContext {
         Ok(Self::from_clients(
             config,
             pan115,
-            pan123,
+            drives_by_id,
+            cache_dir_root,
+            overrides.pan123_base_url,
+            overrides.pan115_drive_base_url,
+            interval,
             share_pan123,
             tmdb,
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_clients(
         config: config::Manager,
         pan115: client::pan115::Client,
-        pan123: client::pan123::Client,
+        drives_by_id: HashMap<String, DriveRuntimeEntry>,
+        cache_dir_root: String,
+        pan123_base_url_override: Option<String>,
+        pan115_drive_base_url_override: Option<String>,
+        pan115_request_interval: Duration,
         share_pan123: client::pan123::Client,
         tmdb: client::tmdb::Client,
     ) -> Self {
@@ -395,10 +743,21 @@ impl CliContext {
         let openai = Arc::new(StdRwLock::new(build_openai_client(
             config.get_openai_config(),
         )));
+        let ordered_enabled_ids = config
+            .app_config()
+            .sorted_enabled_drives()
+            .into_iter()
+            .map(|d| d.id.clone())
+            .collect();
         let library_snapshot = Arc::new(StdRwLock::new(LibrarySnapshot {
-            gateway: PanLibraryGateway::new(pan123),
+            drives_by_id,
+            ordered_enabled_ids,
             library: config.get_library_config().clone(),
             notifier: build_library_update_notifier(config.get_emby_config()),
+            cache_dir_root,
+            pan123_base_url_override,
+            pan115_drive_base_url_override,
+            pan115_request_interval,
         }));
         let strm_download_url = config.get_media_server_config().get_strm_download_url();
         let business_runtime = BusinessRuntime {
@@ -407,6 +766,7 @@ impl CliContext {
             tmdb,
             openai,
             library_snapshot,
+            lock_coordinator: LibraryLockCoordinator::new(),
             strm_download_url,
         };
 
@@ -454,7 +814,8 @@ impl CliContext {
     }
 
     pub(super) async fn import_service(&self) -> AppResult<ImportService> {
-        Ok(self.business_runtime.snapshot_import_service())
+        let db = self.db().await?.clone();
+        Ok(self.business_runtime.snapshot_import_service(db))
     }
 
     fn tmdb_metadata_gateway(&self, db: DatabaseConnection) -> TmdbMetadataGateway {
@@ -517,6 +878,11 @@ impl CliContext {
         let db = self.db().await?.clone();
         Ok(SeaOrmImportRecordRepository::new(db))
     }
+
+    pub(super) async fn media_library_repo(&self) -> AppResult<MediaLibraryRepo> {
+        let db = self.db().await?.clone();
+        Ok(Arc::new(SeaOrmMediaLibraryRepository::new(db)))
+    }
 }
 
 #[derive(Clone)]
@@ -531,14 +897,147 @@ impl RuntimeDriveAuthGateway {
 }
 
 impl DriveAuthGateway for RuntimeDriveAuthGateway {
-    fn snapshot_session(&self) -> DriveAuthSessionHandle {
-        let client = self.runtime.pan123_client();
-        let runtime = self.runtime.clone();
-        Arc::new(Pan123DriveAuthSession::new(
-            client,
-            Arc::new(move || runtime.clear_pan123_dir_cache()),
-        ))
+    fn snapshot_session(&self, drive_id: &str) -> AppResult<DriveAuthSessionHandle> {
+        let snap = self.runtime.snapshot_library();
+        let entry = snap
+            .drives_by_id
+            .get(drive_id)
+            .ok_or_else(|| AppError::NotFound(format!("drive '{drive_id}' not found")))?;
+        match (&entry.pan123_gateway, &entry.pan115_gateway) {
+            (Some(gw), _) => {
+                let client = gw.pan123_client();
+                let runtime = self.runtime.clone();
+                let owned_drive_id = drive_id.to_owned();
+                Ok(Arc::new(Pan123DriveAuthSession::new(
+                    client,
+                    Arc::new(move || runtime.clear_drive_dir_cache(&owned_drive_id)),
+                )))
+            }
+            (_, Some(gw)) => {
+                let client = gw.pan115_client();
+                let runtime = self.runtime.clone();
+                let owned_drive_id = drive_id.to_owned();
+                Ok(Arc::new(Pan115DriveAuthSession::new(
+                    client,
+                    Arc::new(move || runtime.clear_drive_dir_cache(&owned_drive_id)),
+                )))
+            }
+            // Interim ADR-0006 (#222): Quark DriveAuthSession probe lands in #222.
+            (None, None) => Err(AppError::InvalidParameter(format!(
+                "drive '{drive_id}' provider '{}' does not support OAuth auth session",
+                entry.config.provider
+            ))),
+        }
     }
+}
+
+fn drive_cache_dir(cache_dir_root: &str, drive_id: &str) -> String {
+    format!("{cache_dir_root}/drives/{drive_id}")
+}
+
+fn build_pan123_client(
+    drive_id: &str,
+    cfg: &Pan123DriveConfig,
+    cache_dir_root: &str,
+    open_api_base: Option<&str>,
+) -> client::pan123::Client {
+    let cache_dir = drive_cache_dir(cache_dir_root, drive_id);
+    #[cfg(test)]
+    if let Some(base_url) = open_api_base {
+        return client::pan123::Client::with_open_api_base(
+            &cfg.username,
+            &cfg.password,
+            &cfg.auth_server_base_url,
+            &cache_dir,
+            base_url,
+        );
+    }
+    let _ = open_api_base;
+    client::pan123::Client::new(
+        &cfg.username,
+        &cfg.password,
+        &cfg.auth_server_base_url,
+        &cache_dir,
+    )
+}
+
+fn build_pan115_client(
+    drive_id: &str,
+    cfg: &Pan115DriveConfig,
+    cache_dir_root: &str,
+    pan115_drive_base_url: Option<&str>,
+    request_interval: Duration,
+) -> Pan115DriveClient {
+    let cache_dir = drive_cache_dir(cache_dir_root, drive_id);
+    #[cfg(test)]
+    if let Some(base_url) = pan115_drive_base_url {
+        return Pan115DriveClient::with_bases(
+            &cfg.client_id,
+            &cfg.refresh_token,
+            &cfg.cookie,
+            &cache_dir,
+            client::pan115_drive::Pan115BaseUrls {
+                passport_base: base_url.to_owned(),
+                qrcode_base: base_url.to_owned(),
+                pro_api_base: base_url.to_owned(),
+                web_api_base: base_url.to_owned(),
+            },
+        )
+        .with_web_request_interval(request_interval);
+    }
+    let _ = pan115_drive_base_url;
+    Pan115DriveClient::new(&cfg.client_id, &cfg.refresh_token, &cfg.cookie, &cache_dir)
+        .with_web_request_interval(request_interval)
+}
+
+fn build_drive_entries(
+    drives: &[DriveConfig],
+    cache_dir_root: &str,
+    open_api_base: Option<&str>,
+    pan115_drive_base_url: Option<&str>,
+    pan115_request_interval: Duration,
+) -> HashMap<String, DriveRuntimeEntry> {
+    let mut entries = HashMap::with_capacity(drives.len());
+    for drive in drives {
+        let (pan123_gateway, pan115_gateway) = match &drive.settings {
+            DriveProviderSettings::Pan123(cfg) => (
+                Some(PanLibraryGateway::new(build_pan123_client(
+                    &drive.id,
+                    cfg,
+                    cache_dir_root,
+                    open_api_base,
+                ))),
+                None,
+            ),
+            DriveProviderSettings::Pan115(cfg) => (
+                None,
+                Some(Pan115LibraryGateway::new(build_pan115_client(
+                    &drive.id,
+                    cfg,
+                    cache_dir_root,
+                    pan115_drive_base_url,
+                    pan115_request_interval,
+                ))),
+            ),
+            DriveProviderSettings::Quark(_) => (None, None),
+        };
+        entries.insert(
+            drive.id.clone(),
+            DriveRuntimeEntry {
+                config: drive.clone(),
+                pan123_gateway,
+                pan115_gateway,
+            },
+        );
+    }
+    entries
+}
+
+fn first_pan123_auth_base(drives: &[DriveConfig]) -> &str {
+    drives
+        .iter()
+        .find_map(|d| d.pan123().map(|cfg| cfg.auth_server_base_url.as_str()))
+        .unwrap_or(DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL)
 }
 
 fn build_openai_client(openai_config: &OpenaiConfig) -> Option<client::openai::Client> {

@@ -341,6 +341,7 @@ async fn run_does_not_panic_and_retries_on_network_failure() {
         notify_service,
         event_bus,
         document_stage: TelegramDocumentStage::new(stage_root.path()),
+        delete_media_factory: None,
     });
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -457,6 +458,7 @@ async fn run_deletes_configured_webhook_before_polling() {
         notify_service,
         event_bus,
         document_stage: TelegramDocumentStage::new(stage_root.path()),
+        delete_media_factory: None,
     });
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -517,6 +519,7 @@ async fn run_shutdown_cancels_in_flight_stalled_request_promptly() {
         notify_service,
         event_bus,
         document_stage: TelegramDocumentStage::new(stage_root.path()),
+        delete_media_factory: None,
     });
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -577,6 +580,7 @@ async fn run_stays_idle_without_polling_when_bot_token_is_empty() {
             notify_service,
             event_bus,
             document_stage: TelegramDocumentStage::new(stage_root.path()),
+            delete_media_factory: None,
         });
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -627,6 +631,7 @@ async fn test_bot_runtime(
         notify_service,
         event_bus,
         document_stage: TelegramDocumentStage::new(stage_root.path()),
+        delete_media_factory: None,
     });
     (handle, runtime, stage_root)
 }
@@ -1031,6 +1036,7 @@ async fn test_ingress_env(
         notify_service,
         event_bus,
         document_stage: stage.clone(),
+        delete_media_factory: None,
     });
     (db, bot, runtime, stage, stage_root)
 }

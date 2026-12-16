@@ -4,6 +4,7 @@
   import RotateCw from '@lucide/svelte/icons/rotate-cw';
   import type {
     DriveAuthBannerInfo,
+    DriveModalTarget,
     ReadinessItem,
     SettingsGroupId,
   } from '../settingsState';
@@ -13,10 +14,22 @@
     authAlert: DriveAuthBannerInfo | null;
     pendingRestartLabels: string[];
     activeGroup: SettingsGroupId;
-    onNavigate: (group: SettingsGroupId, anchorId?: string) => void;
+    activeDriveModal?: DriveModalTarget | null;
+    onNavigate: (
+      group: SettingsGroupId,
+      anchorId?: string,
+      driveTarget?: DriveModalTarget | null,
+    ) => void;
   }
 
-  let { items, authAlert, pendingRestartLabels, activeGroup, onNavigate }: Props = $props();
+  let {
+    items,
+    authAlert,
+    pendingRestartLabels,
+    activeGroup,
+    activeDriveModal = null,
+    onNavigate,
+  }: Props = $props();
 
   const coreItems = $derived(items.filter((item) => item.required));
   const optionalItems = $derived(items.filter((item) => !item.required));
@@ -42,7 +55,8 @@
           <button
             type="button"
             class="readiness-node"
-            onclick={() => onNavigate(item.group, item.anchorId)}
+            onclick={() =>
+              onNavigate(item.group, item.anchorId, item.group === 'drives' ? null : undefined)}
           >
             <span class={`led led-${item.tone}`} aria-hidden="true"></span>
             <span class="node-label">{item.label}</span>
@@ -86,11 +100,11 @@
               <span>{authAlert.detail}</span>
             </div>
           </div>
-          {#if activeGroup !== 'drives'}
+          {#if activeGroup !== 'drives' || (authAlert.targetDriveId !== null && activeDriveModal !== authAlert.targetDriveId)}
             <button
               type="button"
               class="btn btn-ghost btn-sm"
-              onclick={() => onNavigate('drives', 'section-pan123')}
+              onclick={() => onNavigate('drives', undefined, authAlert.targetDriveId)}
             >
               前往处理
             </button>
@@ -133,8 +147,8 @@
   .readiness-bar {
     display: flex;
     align-items: center;
-    gap: 16px;
-    padding: 10px 14px;
+    gap: 14px;
+    padding: 8px 14px;
     flex-wrap: wrap;
   }
 
@@ -142,7 +156,7 @@
     display: inline-flex;
     align-items: baseline;
     gap: 6px;
-    padding-right: 14px;
+    padding-right: 12px;
     border-right: 1px solid var(--color-bb-line);
     flex-shrink: 0;
   }
@@ -155,14 +169,14 @@
 
   .readiness-fraction {
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 650;
     color: #f8fafc;
   }
 
   .readiness-nodes {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     flex: 1;
     min-width: 0;
     flex-wrap: wrap;
@@ -171,14 +185,14 @@
   .readiness-core-track {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     flex-wrap: wrap;
   }
 
   .readiness-optional-track {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
   }
 
   .readiness-arrow {
@@ -189,7 +203,7 @@
 
   .readiness-sep {
     width: 1px;
-    height: 18px;
+    height: 16px;
     background: var(--color-bb-line);
     margin: 0 2px;
   }
@@ -197,13 +211,13 @@
   .readiness-node {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    padding: 5px 10px;
+    gap: 6px;
+    padding: 4px 9px;
     border: 1px solid transparent;
-    border-radius: 7px;
+    border-radius: 6px;
     background: transparent;
     color: var(--color-bb-ink);
-    font-size: 12.5px;
+    font-size: 12px;
     cursor: pointer;
     transition: background-color 0.15s ease, border-color 0.15s ease;
   }
@@ -248,7 +262,7 @@
   }
 
   .node-status {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--color-bb-muted);
   }
 
@@ -275,7 +289,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 11px 14px;
+    padding: 10px 14px;
     font-size: 12.5px;
     border-top: 1px solid var(--color-bb-line);
   }

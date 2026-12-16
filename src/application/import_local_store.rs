@@ -1,6 +1,6 @@
 use crate::{
     application::ports::{FileStore, FileStoreHandle},
-    domain::library::path_mapping::SyncPathMapper,
+    domain::library::{build_media_file_strm_url, path_mapping::SyncPathMapper},
     error::AppResult,
 };
 
@@ -8,7 +8,6 @@ use crate::{
 pub struct ImportLocalStore {
     file_store: FileStoreHandle,
     path_mapper: SyncPathMapper,
-    remote_path: String,
     strm_download_url: String,
 }
 
@@ -21,54 +20,47 @@ impl ImportLocalStore {
     ) -> Self {
         Self {
             file_store: std::sync::Arc::new(file_store),
-            path_mapper: SyncPathMapper::new(remote_path.clone(), local_path),
-            remote_path,
+            path_mapper: SyncPathMapper::new(remote_path, local_path),
             strm_download_url,
         }
     }
 
-    pub fn remote_library_path(&self) -> &str {
-        self.remote_path.as_str()
+    pub fn local_path_for_rel(&self, logical_rel_path: &str) -> String {
+        self.path_mapper.logical_rel_to_local_path(logical_rel_path)
     }
 
-    pub fn local_path_for_remote(&self, remote_path: &str) -> String {
-        self.path_mapper.remote_to_local_path(remote_path)
-    }
-
-    pub fn local_strm_path(&self, remote_file_path: &str, extension: &str) -> String {
-        self.path_mapper
-            .remote_to_local_strm_path(remote_file_path, extension)
-    }
-
-    pub async fn write_strm_file(
+    pub fn build_media_file_strm_url(
         &self,
-        remote_file_path: &str,
+        logical_rel_path: &str,
+        library_file_id: i64,
+    ) -> String {
+        build_media_file_strm_url(&self.strm_download_url, logical_rel_path, library_file_id)
+    }
+
+    pub fn local_strm_path_for_rel(&self, logical_rel_path: &str, extension: &str) -> String {
+        self.path_mapper
+            .logical_rel_to_local_strm_path(logical_rel_path, extension)
+    }
+
+    pub async fn write_media_file_strm(
+        &self,
+        logical_rel_path: &str,
         extension: &str,
-        file_id: i64,
-    ) -> AppResult<()> {
-        let local_file_path = self.local_strm_path(remote_file_path, extension);
-        let strm_file_content = self.build_strm_url(remote_file_path, file_id);
+        library_file_id: i64,
+    ) -> AppResult<String> {
+        let local_file_path = self.local_strm_path_for_rel(logical_rel_path, extension);
+        let strm_file_content = self.build_media_file_strm_url(logical_rel_path, library_file_id);
         self.file_store
             .ensure_parent_dir(local_file_path.as_str())
             .await?;
         self.file_store
             .write(local_file_path.as_str(), strm_file_content.as_bytes())
-            .await
+            .await?;
+        Ok(local_file_path)
     }
 
     pub async fn remove_local_file_if_exists(&self, path: &str) -> AppResult<()> {
         self.file_store.remove_file_if_exists(path).await
-    }
-
-    pub async fn remove_local_dir_if_exists(&self, path: &str) -> AppResult<()> {
-        self.file_store.remove_dir_all_if_exists(path).await
-    }
-
-    fn build_strm_url(&self, remote_file_path: &str, file_id: i64) -> String {
-        format!(
-            "{}{}?file_id={}",
-            self.strm_download_url, remote_file_path, file_id
-        )
     }
 }
 
@@ -122,24 +114,30 @@ mod tests {
     }
 
     #[test]
-    fn local_path_rewrites_remote_prefix() {
-        let local = local_store().local_path_for_remote("/remote/show/ep01.mkv");
+    fn local_path_for_rel_ignores_drive_remote_prefix() {
+        let local = local_store().local_path_for_rel("电影/欧美/Inception.2010.zh.srt");
 
-        assert_eq!(local, "/local/show/ep01.mkv");
-    }
-
-    #[test]
-    fn build_strm_url_uses_configured_prefix() {
-        let url = local_store().build_strm_url("/remote/show/ep01.mkv", 42);
-
-        assert_eq!(url, "http://localhost/d/remote/show/ep01.mkv?file_id=42");
+        assert_eq!(local, "/local/电影/欧美/Inception.2010.zh.srt");
     }
 
     #[tokio::test]
-    async fn remove_local_dir_if_exists_ignores_missing_dir() {
-        local_store()
-            .remove_local_dir_if_exists("/tmp/bigbrother-missing-dir")
+    async fn build_media_file_strm_url_uses_local_library_file_id() {
+        let store = local_store();
+        let url = store.build_media_file_strm_url("电影/欧美/Inception.2010.mkv", 77);
+        assert_eq!(
+            url,
+            "http://localhost/d/电影/欧美/Inception.2010.mkv?media_file_id=77"
+        );
+        assert_eq!(
+            crate::domain::library::parse_strm_target(&url),
+            Some(crate::domain::library::StrmTarget::MediaFile {
+                library_file_id: 77
+            })
+        );
+        let written = store
+            .write_media_file_strm("电影/欧美/Inception.2010.mkv", ".mkv", 77)
             .await
             .unwrap();
+        assert_eq!(written, "/local/电影/欧美/Inception.2010.strm");
     }
 }

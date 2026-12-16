@@ -1,0 +1,493 @@
+use serde::Deserialize;
+
+use crate::{
+    domain::drive::DriveProviderKind,
+    interface::cli::config::{
+        AppConfig, DEFAULT_DRIVE_PRIORITY, DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL, DriveConfig,
+        DriveProviderSettings, EmbyPathMappingConfig, Pan115DriveConfig, Pan123DriveConfig,
+        QuarkDriveConfig, is_valid_drive_id,
+    },
+};
+
+use super::{
+    ConfigUpdateError, EditableSection,
+    validate::{
+        FieldValidationError, SecretUpdate, apply_optional_secret_update, apply_secret_update,
+        validate_host, validate_http_url, validate_path_value, validate_port,
+        validate_strm_path_prefix,
+    },
+};
+
+const MAX_PAN115_REQUEST_INTERVAL_MS: i64 = 60_000;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DrivesPatch {
+    drives: Vec<DrivePatch>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DrivePatch {
+    #[serde(default)]
+    pub(super) id: Option<String>,
+    #[serde(default)]
+    name: String,
+    provider: DriveProviderKind,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    priority: Option<i32>,
+    #[serde(default)]
+    remote_path: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: SecretUpdate,
+    #[serde(default)]
+    auth_server_base_url: Option<String>,
+    #[serde(default)]
+    client_id: String,
+    #[serde(default)]
+    refresh_token: SecretUpdate,
+    #[serde(default)]
+    cookie: SecretUpdate,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReorderDrivesPatch {
+    pub(super) drive_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pan115Patch {
+    request_interval_ms: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pan1Patch {
+    base_url: String,
+    #[serde(default)]
+    cookie: SecretUpdate,
+    #[serde(default)]
+    reply_message: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TmdbPatch {
+    #[serde(default)]
+    api_key: SecretUpdate,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenaiPatch {
+    #[serde(default)]
+    api_key: SecretUpdate,
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    model: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TelegramPatch {
+    #[serde(default)]
+    bot_token: SecretUpdate,
+    user_id: i64,
+    #[serde(default)]
+    api_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LibraryPatch {
+    #[serde(default)]
+    local_path: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct EmbyPathMappingPatch {
+    local_prefix: String,
+    emby_prefix: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmbyPatch {
+    enable: bool,
+    #[serde(default)]
+    server_url: Option<String>,
+    #[serde(default)]
+    api_key: SecretUpdate,
+    #[serde(default)]
+    path_mapping: EmbyPathMappingPatch,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaServerPatch {
+    host: String,
+    port: i64,
+    #[serde(default)]
+    advertise_base_url: Option<String>,
+    strm_path_prefix: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmbyProxyPatch {
+    enable: bool,
+    host: String,
+    port: i64,
+    #[serde(default)]
+    upstream_base_url: Option<String>,
+    #[serde(default)]
+    api_key: SecretUpdate,
+}
+
+pub(super) fn parse_patch<T: for<'de> Deserialize<'de>>(
+    payload: serde_json::Value,
+) -> Result<T, ConfigUpdateError> {
+    serde_json::from_value(payload).map_err(|err| {
+        ConfigUpdateError::Validation(vec![FieldValidationError {
+            field: "_payload".to_owned(),
+            message: format!("请求参数格式错误: {err}"),
+        }])
+    })
+}
+
+pub(super) fn apply_section_patch(
+    candidate: &mut AppConfig,
+    section: EditableSection,
+    payload: serde_json::Value,
+    errors: &mut Vec<FieldValidationError>,
+) -> Result<(), ConfigUpdateError> {
+    match section {
+        EditableSection::Drives => {
+            let patch: DrivesPatch = parse_patch(payload)?;
+            let mut seen_ids = std::collections::HashSet::with_capacity(patch.drives.len());
+            let mut updated_drives = Vec::with_capacity(patch.drives.len());
+            for (idx, item) in patch.drives.into_iter().enumerate() {
+                let prefix = format!("drives[{idx}].");
+                let id = item.id.as_deref().map(str::trim).unwrap_or("").to_owned();
+                if !is_valid_drive_id(&id) {
+                    errors.push(FieldValidationError {
+                        field: format!("{prefix}id"),
+                        message: "网盘 ID 不能为空，须为 1 至 64 位字母/数字/下划线/连字符，且不能为 reorder".to_owned(),
+                    });
+                } else if !seen_ids.insert(id.clone()) {
+                    errors.push(FieldValidationError {
+                        field: format!("{prefix}id"),
+                        message: format!("网盘 ID `{id}` 重复"),
+                    });
+                }
+                let existing = candidate.drives.iter().find(|drive| drive.id == id);
+                if let Some(drive) = build_drive_from_patch(id, item, existing, &prefix, errors) {
+                    updated_drives.push(drive);
+                }
+            }
+            if errors.is_empty() {
+                candidate.drives = updated_drives;
+            }
+        }
+        EditableSection::Pan115 => {
+            let patch: Pan115Patch = parse_patch(payload)?;
+            if !(0..=MAX_PAN115_REQUEST_INTERVAL_MS).contains(&patch.request_interval_ms) {
+                errors.push(FieldValidationError {
+                    field: "request_interval_ms".to_owned(),
+                    message: format!(
+                        "请求间隔必须在 0 到 {MAX_PAN115_REQUEST_INTERVAL_MS} 毫秒之间"
+                    ),
+                });
+            } else {
+                candidate.pan115.request_interval_ms = patch.request_interval_ms as u64;
+            }
+        }
+        EditableSection::Pan1 => {
+            let patch: Pan1Patch = parse_patch(payload)?;
+            match validate_http_url(&patch.base_url, "base_url", false, true) {
+                Ok(Some(url)) => candidate.pan1.base_url = url,
+                Ok(None) => {}
+                Err(err) => errors.push(err),
+            }
+            apply_secret_update(
+                &mut candidate.pan1.cookie,
+                patch.cookie,
+                "cookie",
+                true,
+                errors,
+            );
+            candidate.pan1.reply_message = patch.reply_message.trim().to_owned();
+        }
+        EditableSection::Tmdb => {
+            let patch: TmdbPatch = parse_patch(payload)?;
+            apply_secret_update(
+                &mut candidate.tmdb.api_key,
+                patch.api_key,
+                "api_key",
+                true,
+                errors,
+            );
+        }
+        EditableSection::Openai => {
+            let patch: OpenaiPatch = parse_patch(payload)?;
+            apply_secret_update(
+                &mut candidate.openai.api_key,
+                patch.api_key,
+                "api_key",
+                true,
+                errors,
+            );
+            match validate_http_url(&patch.base_url, "base_url", true, true) {
+                Ok(Some(url)) => candidate.openai.base_url = url,
+                Ok(None) => candidate.openai.base_url.clear(),
+                Err(err) => errors.push(err),
+            }
+            candidate.openai.model = patch.model.trim().to_owned();
+        }
+        EditableSection::Telegram => {
+            let patch: TelegramPatch = parse_patch(payload)?;
+            apply_secret_update(
+                &mut candidate.telegram.bot_token,
+                patch.bot_token,
+                "bot_token",
+                true,
+                errors,
+            );
+            if patch.user_id < 0 {
+                errors.push(FieldValidationError {
+                    field: "user_id".to_owned(),
+                    message: "user_id 必须大于或等于 0".to_owned(),
+                });
+            } else {
+                candidate.telegram.user_id = patch.user_id;
+            }
+            let raw_api_url = patch.api_url.as_deref().unwrap_or("");
+            match validate_http_url(raw_api_url, "api_url", true, false) {
+                Ok(url) => candidate.telegram.api_url = url,
+                Err(err) => errors.push(err),
+            }
+        }
+        EditableSection::Library => {
+            let patch: LibraryPatch = parse_patch(payload)?;
+            match validate_path_value(&patch.local_path, "local_path") {
+                Ok(val) => candidate.library.local_path = val,
+                Err(err) => errors.push(err),
+            }
+        }
+        EditableSection::Emby => {
+            let patch: EmbyPatch = parse_patch(payload)?;
+            candidate.emby.enable = patch.enable;
+            let raw_server_url = patch.server_url.as_deref().unwrap_or("");
+            match validate_http_url(raw_server_url, "server_url", !patch.enable, true) {
+                Ok(url) => candidate.emby.server_url = url,
+                Err(err) => errors.push(err),
+            }
+            let secret_ok = apply_optional_secret_update(
+                &mut candidate.emby.api_key,
+                patch.api_key,
+                "api_key",
+                errors,
+            );
+            if patch.enable && secret_ok && candidate.emby.get_api_key().is_none() {
+                errors.push(FieldValidationError {
+                    field: "api_key".to_owned(),
+                    message: "启用 Emby 通知时 api_key 不能为空".to_owned(),
+                });
+            }
+            candidate.emby.path_mapping = EmbyPathMappingConfig {
+                local_prefix: patch.path_mapping.local_prefix.trim().to_owned(),
+                emby_prefix: patch.path_mapping.emby_prefix.trim().to_owned(),
+            };
+        }
+        EditableSection::MediaServer => {
+            let patch: MediaServerPatch = parse_patch(payload)?;
+            match validate_host(&patch.host, "host") {
+                Ok(host) => candidate.media_server.host = Some(host),
+                Err(err) => errors.push(err),
+            }
+            match validate_port(patch.port, "port") {
+                Ok(port) => candidate.media_server.port = Some(port),
+                Err(err) => errors.push(err),
+            }
+            let raw_adv = patch.advertise_base_url.as_deref().unwrap_or("");
+            match validate_http_url(raw_adv, "advertise_base_url", true, true) {
+                Ok(url) => candidate.media_server.advertise_base_url = url,
+                Err(err) => errors.push(err),
+            }
+            match validate_strm_path_prefix(&patch.strm_path_prefix, "strm_path_prefix") {
+                Ok(prefix) => candidate.media_server.strm_path_prefix = Some(prefix),
+                Err(err) => errors.push(err),
+            }
+        }
+        EditableSection::EmbyProxy => {
+            let patch: EmbyProxyPatch = parse_patch(payload)?;
+            candidate.emby_proxy.enable = patch.enable;
+            match validate_host(&patch.host, "host") {
+                Ok(host) => candidate.emby_proxy.host = Some(host),
+                Err(err) => errors.push(err),
+            }
+            match validate_port(patch.port, "port") {
+                Ok(port) => candidate.emby_proxy.port = Some(port),
+                Err(err) => errors.push(err),
+            }
+            let raw_upstream = patch.upstream_base_url.as_deref().unwrap_or("");
+            match validate_http_url(raw_upstream, "upstream_base_url", !patch.enable, true) {
+                Ok(url) => candidate.emby_proxy.upstream_base_url = url,
+                Err(err) => errors.push(err),
+            }
+            apply_optional_secret_update(
+                &mut candidate.emby_proxy.api_key,
+                patch.api_key,
+                "api_key",
+                errors,
+            );
+        }
+    }
+
+    Ok(())
+}
+
+pub(super) fn build_drive_from_patch(
+    id: String,
+    patch: DrivePatch,
+    existing: Option<&DriveConfig>,
+    field_prefix: &str,
+    errors: &mut Vec<FieldValidationError>,
+) -> Option<DriveConfig> {
+    let start_errors = errors.len();
+    let enabled = patch
+        .enabled
+        .unwrap_or_else(|| existing.map(|d| d.enabled).unwrap_or(true));
+    let priority = patch.priority.unwrap_or_else(|| {
+        existing
+            .map(|d| d.priority)
+            .unwrap_or(DEFAULT_DRIVE_PRIORITY)
+    });
+    let name = {
+        let trimmed = patch.name.trim();
+        if trimmed.is_empty() {
+            id.clone()
+        } else {
+            trimmed.to_owned()
+        }
+    };
+
+    let remote_field = format!("{field_prefix}remote_path");
+    let remote_path = match validate_path_value(&patch.remote_path, &remote_field) {
+        Ok(val) => {
+            if enabled && val.is_empty() {
+                errors.push(FieldValidationError {
+                    field: remote_field,
+                    message: "启用网盘时 remote_path 不能为空".to_owned(),
+                });
+            } else if !val.is_empty() && !val.starts_with('/') {
+                errors.push(FieldValidationError {
+                    field: remote_field,
+                    message: "remote_path 必须以 '/' 开头".to_owned(),
+                });
+            }
+            val
+        }
+        Err(err) => {
+            errors.push(err);
+            String::new()
+        }
+    };
+
+    let settings = match patch.provider {
+        DriveProviderKind::Pan123 => {
+            let prev = existing.and_then(|d| d.pan123());
+            let mut password = prev.map(|p| p.password.clone()).unwrap_or_default();
+            apply_secret_update(
+                &mut password,
+                patch.password,
+                &format!("{field_prefix}password"),
+                false,
+                errors,
+            );
+            let auth_field = format!("{field_prefix}auth_server_base_url");
+            let auth_server_base_url = match patch.auth_server_base_url {
+                Some(raw) => match validate_http_url(&raw, &auth_field, false, true) {
+                    Ok(Some(url)) => url,
+                    Ok(None) => String::new(),
+                    Err(err) => {
+                        errors.push(err);
+                        String::new()
+                    }
+                },
+                None => prev
+                    .map(|p| p.auth_server_base_url.clone())
+                    .unwrap_or_else(|| DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL.to_owned()),
+            };
+            DriveProviderSettings::Pan123(Pan123DriveConfig {
+                username: patch.username.trim().to_owned(),
+                password,
+                auth_server_base_url,
+            })
+        }
+        DriveProviderKind::Pan115 => {
+            let prev = existing.and_then(|d| match &d.settings {
+                DriveProviderSettings::Pan115(cfg) => Some(cfg),
+                _ => None,
+            });
+            let mut refresh_token = prev.map(|p| p.refresh_token.clone()).unwrap_or_default();
+            apply_secret_update(
+                &mut refresh_token,
+                patch.refresh_token,
+                &format!("{field_prefix}refresh_token"),
+                true,
+                errors,
+            );
+            let mut cookie = prev.map(|p| p.cookie.clone()).unwrap_or_default();
+            apply_secret_update(
+                &mut cookie,
+                patch.cookie,
+                &format!("{field_prefix}cookie"),
+                true,
+                errors,
+            );
+            DriveProviderSettings::Pan115(Pan115DriveConfig {
+                client_id: patch.client_id.trim().to_owned(),
+                refresh_token,
+                cookie,
+            })
+        }
+        DriveProviderKind::Quark => {
+            let prev = existing.and_then(|d| match &d.settings {
+                DriveProviderSettings::Quark(cfg) => Some(cfg),
+                _ => None,
+            });
+            let mut cookie = prev.map(|p| p.cookie.clone()).unwrap_or_default();
+            apply_secret_update(
+                &mut cookie,
+                patch.cookie,
+                &format!("{field_prefix}cookie"),
+                true,
+                errors,
+            );
+            DriveProviderSettings::Quark(QuarkDriveConfig { cookie })
+        }
+    };
+
+    if errors.len() > start_errors {
+        None
+    } else {
+        Some(DriveConfig {
+            id,
+            name,
+            provider: patch.provider,
+            enabled,
+            priority,
+            remote_path,
+            settings,
+        })
+    }
+}

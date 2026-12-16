@@ -60,9 +60,10 @@ pub struct SearchTvResult {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LibraryFile {
-    pub file_id: i64,
+    pub file_id: String,
     pub file_name: String,
     pub is_dir: bool,
     pub size: u64,
     pub hash: String,
+    pub provider_meta_json: Option<String>,
 }

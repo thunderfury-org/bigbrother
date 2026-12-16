@@ -2,8 +2,15 @@ use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlannedFileKind {
-    Strm { remote_path: String, file_id: i64 },
-    Subtitle { file_id: i64, remote_size: u64 },
+    Strm {
+        library_file_id: i64,
+        logical_rel_path: String,
+    },
+    Subtitle {
+        drive_id: String,
+        remote_file_id: String,
+        remote_size: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,8 +93,8 @@ mod tests {
             vec![PlannedFile {
                 local_path: "/library/show/ep01.strm".to_string(),
                 kind: PlannedFileKind::Strm {
-                    remote_path: "/remote/show/ep01.mkv".to_string(),
-                    file_id: 1,
+                    library_file_id: 1,
+                    logical_rel_path: "show/ep01.mkv".to_string(),
                 },
             }],
             vec!["/library".to_string(), "/library/show".to_string()],

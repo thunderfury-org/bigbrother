@@ -5,14 +5,20 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::application::delete_media::{MediaDeleteCandidate, MediaDirDeleteItem, MediaDirEntry};
+use crate::{
+    application::delete_media::{
+        DeleteMediaTarget, MediaDeleteCandidate, MediaDirEntry, MediaDriveBadge,
+    },
+    domain::{drive::DriveProviderKind, media::MediaType},
+    error::{AppError, AppResult},
+};
 
 use super::console::{ConsoleContext, app_error_to_response, json_response};
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct ListMediaDirsQuery {
     q: Option<String>,
-    parent_id: Option<i64>,
+    parent_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -21,12 +27,34 @@ struct MediaDirsResponse {
 }
 
 #[derive(Debug, Serialize)]
+struct MediaDriveBadgeJson {
+    drive_id: String,
+    drive_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<DriveProviderKind>,
+}
+
+#[derive(Debug, Serialize)]
 struct MediaDirItemJson {
-    dir_id: i64,
+    dir_id: String,
     display_name: String,
     deletable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     relative_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    media_item_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    media_type: Option<MediaType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tmdb_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    year: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    library_file_count: Option<u64>,
+    drive_ids: Vec<String>,
+    drives: Vec<MediaDriveBadgeJson>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -36,8 +64,16 @@ pub(super) struct DeleteMediaDirsRequest {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct DeleteMediaDirItemRequest {
-    dir_id: i64,
-    relative_path: String,
+    #[serde(default)]
+    dir_id: Option<String>,
+    #[serde(default)]
+    relative_path: Option<String>,
+    #[serde(default)]
+    media_item_id: Option<i64>,
+    #[serde(default)]
+    media_type: Option<MediaType>,
+    #[serde(default)]
+    tmdb_id: Option<u32>,
 }
 
 pub(super) async fn list_media_dirs(
@@ -57,12 +93,17 @@ pub(super) async fn list_media_dirs(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    let parent_id = query
+        .parent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
     let result = if let Some(keyword) = keyword {
         svc.search_candidates(keyword)
             .await
             .map(|candidates| candidates.into_iter().map(search_item).collect())
     } else {
-        svc.list_children(query.parent_id)
+        svc.list_children(parent_id)
             .await
             .map(|entries| entries.into_iter().map(browse_item).collect())
     };
@@ -85,18 +126,77 @@ pub(super) async fn delete_media_dirs(
             .into_response();
     };
 
-    let items = body
-        .items
-        .into_iter()
-        .map(|item| MediaDirDeleteItem {
-            dir_id: item.dir_id,
-            relative_path: item.relative_path,
-        })
-        .collect::<Vec<_>>();
+    let mut targets = Vec::with_capacity(body.items.len());
+    for item in body.items {
+        match request_item_to_target(item) {
+            Ok(target) => targets.push(target),
+            Err(err) => return app_error_to_response(err),
+        }
+    }
 
-    match svc.delete_dirs(&items).await {
+    match svc.delete_media_items(&targets).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => app_error_to_response(err),
+    }
+}
+
+fn request_item_to_target(item: DeleteMediaDirItemRequest) -> AppResult<DeleteMediaTarget> {
+    let expected_relative_path = item
+        .relative_path
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    if let Some(media_item_id) = item.media_item_id {
+        return Ok(DeleteMediaTarget::MediaItemId {
+            media_item_id,
+            expected_relative_path,
+        });
+    }
+
+    match (item.media_type, item.tmdb_id) {
+        (Some(media_type), Some(tmdb_id)) => {
+            return Ok(DeleteMediaTarget::Tmdb {
+                media_type,
+                tmdb_id,
+            });
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(AppError::InvalidParameter(
+                "media_type and tmdb_id must be provided together".to_owned(),
+            ));
+        }
+        (None, None) => {}
+    }
+
+    if let Some(dir_id) = item
+        .dir_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Ok(media_item_id) = dir_id.parse::<i64>()
+        && media_item_id > 0
+    {
+        return Ok(DeleteMediaTarget::MediaItemId {
+            media_item_id,
+            expected_relative_path,
+        });
+    }
+
+    if let Some(relative_path) = expected_relative_path {
+        return Ok(DeleteMediaTarget::RelativePath { relative_path });
+    }
+
+    Err(AppError::InvalidParameter(
+        "delete item must specify media_item_id, (media_type, tmdb_id), or relative_path"
+            .to_owned(),
+    ))
+}
+
+fn badge_json(badge: MediaDriveBadge) -> MediaDriveBadgeJson {
+    MediaDriveBadgeJson {
+        drive_id: badge.drive_id,
+        drive_name: badge.drive_name,
+        provider: badge.provider,
     }
 }
 
@@ -105,331 +205,35 @@ fn browse_item(entry: MediaDirEntry) -> MediaDirItemJson {
         dir_id: entry.dir_id,
         display_name: entry.display_name,
         deletable: entry.deletable,
-        relative_path: None,
+        relative_path: entry.relative_path,
+        media_item_id: entry.media_item_id,
+        media_type: entry.media_type,
+        tmdb_id: entry.tmdb_id,
+        title: entry.title,
+        year: entry.year,
+        library_file_count: entry.library_file_count,
+        drive_ids: entry.drive_ids,
+        drives: entry.drives.into_iter().map(badge_json).collect(),
     }
 }
 
 fn search_item(candidate: MediaDeleteCandidate) -> MediaDirItemJson {
     MediaDirItemJson {
-        dir_id: candidate.dir_id,
+        dir_id: candidate.media_item_id.to_string(),
         display_name: candidate.display_name,
         deletable: true,
         relative_path: Some(candidate.relative_path),
+        media_item_id: Some(candidate.media_item_id),
+        media_type: Some(candidate.media_type),
+        tmdb_id: Some(candidate.tmdb_id),
+        title: Some(candidate.title),
+        year: candidate.year,
+        library_file_count: Some(candidate.library_file_count),
+        drive_ids: candidate.drive_ids,
+        drives: candidate.drives.into_iter().map(badge_json).collect(),
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
-
-    use axum::{Router, body::to_bytes, http::StatusCode};
-    use tower::ServiceExt;
-
-    use crate::{
-        application::{
-            delete_media::DeleteMediaService,
-            file_index::FileIndexService,
-            import_local_store::ImportLocalStore,
-            ports::{FileStore, LibraryGateway, LocalEntry, MediaDirectoryRecord},
-        },
-        domain::{import::LibraryFile, share::FileHash},
-        error::AppResult,
-        infrastructure::repo::{
-            file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
-        },
-        interface::http::console::ConsoleContext,
-        migration::{Migrator, MigratorTrait},
-    };
-
-    use super::*;
-
-    #[derive(Clone, Default)]
-    struct FakeLibraryGateway {
-        records: Arc<Vec<MediaDirectoryRecord>>,
-        trashed: Arc<Mutex<Vec<Vec<i64>>>>,
-        root_path: Option<String>,
-        root_id: Option<i64>,
-        children: Arc<HashMap<i64, Vec<LibraryFile>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl LibraryGateway for FakeLibraryGateway {
-        async fn list_library_files(&self, dir_id: i64) -> AppResult<Vec<LibraryFile>> {
-            Ok(self.children.get(&dir_id).cloned().unwrap_or_default())
-        }
-
-        async fn get_library_dir_id_by_path(&self, path: &str) -> AppResult<Option<i64>> {
-            Ok(self
-                .root_path
-                .as_deref()
-                .filter(|root| *root == path)
-                .and(self.root_id))
-        }
-
-        async fn ensure_dir(&self, _path: &str) -> AppResult<i64> {
-            unimplemented!()
-        }
-
-        async fn list_library_dir_ids(&self, _dir_id: i64) -> AppResult<HashMap<String, i64>> {
-            unimplemented!()
-        }
-
-        async fn mkdir_library_dir(
-            &self,
-            _parent_dir_id: i64,
-            _folder_name: &str,
-        ) -> AppResult<i64> {
-            unimplemented!()
-        }
-
-        async fn trash_library_files(&self, file_ids: &[i64]) -> AppResult<()> {
-            self.trashed.lock().unwrap().push(file_ids.to_vec());
-            Ok(())
-        }
-
-        async fn upload(
-            &self,
-            _parent_dir_id: i64,
-            _file_name: &str,
-            _hash: &FileHash,
-            _size: u64,
-        ) -> AppResult<Option<i64>> {
-            unimplemented!()
-        }
-
-        async fn download_library_file(&self, _file_id: i64, _local_path: &str) -> AppResult<()> {
-            unimplemented!()
-        }
-
-        async fn search_media_dirs(&self, _keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>> {
-            Ok(self.records.as_ref().clone())
-        }
-    }
-
-    #[derive(Clone, Default)]
-    struct RecordingFileStore {
-        removed_dirs: Arc<Mutex<Vec<String>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl FileStore for RecordingFileStore {
-        async fn read_to_string_if_exists(&self, _path: &str) -> AppResult<Option<String>> {
-            Ok(None)
-        }
-        async fn metadata_len_if_exists(&self, _path: &str) -> AppResult<Option<u64>> {
-            Ok(None)
-        }
-        async fn ensure_parent_dir(&self, _path: &str) -> AppResult<()> {
-            Ok(())
-        }
-        async fn write(&self, _path: &str, _content: &[u8]) -> AppResult<()> {
-            Ok(())
-        }
-        async fn read_dir(&self, _path: &str) -> AppResult<Vec<LocalEntry>> {
-            Ok(Vec::new())
-        }
-        async fn remove_file(&self, _path: &str) -> AppResult<()> {
-            Ok(())
-        }
-        async fn remove_dir_all(&self, _path: &str) -> AppResult<()> {
-            Ok(())
-        }
-        async fn remove_file_if_exists(&self, _path: &str) -> AppResult<()> {
-            Ok(())
-        }
-        async fn remove_dir_all_if_exists(&self, path: &str) -> AppResult<()> {
-            self.removed_dirs.lock().unwrap().push(path.to_owned());
-            Ok(())
-        }
-    }
-
-    async fn fresh_db() -> sea_orm::DatabaseConnection {
-        let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-        options.sqlx_logging(false);
-        let db = sea_orm::Database::connect(options).await.unwrap();
-        Migrator::up(&db, None).await.unwrap();
-        db
-    }
-
-    fn dir_file(file_id: i64, file_name: &str) -> LibraryFile {
-        LibraryFile {
-            file_id,
-            file_name: file_name.to_owned(),
-            is_dir: true,
-            size: 0,
-            hash: String::new(),
-        }
-    }
-
-    fn service_with(library: FakeLibraryGateway) -> DeleteMediaService {
-        DeleteMediaService::new(
-            library,
-            ImportLocalStore::new(
-                RecordingFileStore::default(),
-                "/remote".into(),
-                "/local".into(),
-                "http://d".into(),
-            ),
-            "/remote".into(),
-            std::sync::Arc::new(crate::application::ports::NoopLibraryUpdateNotifier),
-        )
-    }
-
-    async fn router_with_service(service: DeleteMediaService) -> Router {
-        let db = fresh_db().await;
-        let repo = SeaOrmImportRecordRepository::new(db.clone());
-        let file_service = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
-        crate::interface::http::console::new_router(ConsoleContext::new_with_delete_media(
-            repo,
-            file_service,
-            service,
-        ))
-    }
-
-    fn browse_library() -> FakeLibraryGateway {
-        let mut children = HashMap::new();
-        children.insert(1, vec![dir_file(2, "电影"), dir_file(3, "电视剧")]);
-        children.insert(2, vec![dir_file(21, "Inception (2010) {tmdb-27205}")]);
-        FakeLibraryGateway {
-            root_path: Some("/remote".into()),
-            root_id: Some(1),
-            children: Arc::new(children),
-            records: Arc::new(vec![MediaDirectoryRecord {
-                dir_id: 21,
-                display_name: "Inception (2010) {tmdb-27205}".into(),
-                remote_path: "/remote/电影/Inception (2010) {tmdb-27205}".into(),
-            }]),
-            ..FakeLibraryGateway::default()
-        }
-    }
-
-    fn request(uri: &str) -> axum::http::Request<axum::body::Body> {
-        axum::http::Request::builder()
-            .uri(uri)
-            .body(axum::body::Body::empty())
-            .unwrap()
-    }
-
-    async fn json_body(response: Response) -> serde_json::Value {
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        serde_json::from_slice(&bytes).unwrap()
-    }
-
-    #[tokio::test]
-    async fn list_without_service_returns_503() {
-        let db = fresh_db().await;
-        let repo = SeaOrmImportRecordRepository::new(db.clone());
-        let file_service = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
-        let router = crate::interface::http::console::new_router(
-            ConsoleContext::new_without_import(repo, file_service),
-        );
-        let response = router.oneshot(request("/api/media-dirs")).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    }
-
-    #[tokio::test]
-    async fn delete_without_service_returns_503() {
-        let db = fresh_db().await;
-        let repo = SeaOrmImportRecordRepository::new(db.clone());
-        let file_service = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
-        let router = crate::interface::http::console::new_router(
-            ConsoleContext::new_without_import(repo, file_service),
-        );
-        let response = router
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/api/media-dirs/delete")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(r#"{"items":[]}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    }
-
-    #[tokio::test]
-    async fn list_root_returns_children() {
-        let router = router_with_service(service_with(browse_library())).await;
-        let response = router.oneshot(request("/api/media-dirs")).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let json = json_body(response).await;
-        assert_eq!(json["items"][0]["display_name"], "电影");
-        assert_eq!(json["items"][0]["deletable"], false);
-        assert!(json["items"][0].get("relative_path").is_none());
-        assert_eq!(json["items"][1]["display_name"], "电视剧");
-    }
-
-    #[tokio::test]
-    async fn list_parent_id_returns_child_dir() {
-        let router = router_with_service(service_with(browse_library())).await;
-        let response = router
-            .oneshot(request("/api/media-dirs?parent_id=2"))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let json = json_body(response).await;
-        assert_eq!(json["items"].as_array().unwrap().len(), 1);
-        assert_eq!(json["items"][0]["dir_id"], 21);
-        assert_eq!(json["items"][0]["deletable"], true);
-    }
-
-    #[tokio::test]
-    async fn search_query_ignores_parent_id() {
-        let router = router_with_service(service_with(browse_library())).await;
-        let response = router
-            .oneshot(request("/api/media-dirs?q=Inception&parent_id=999"))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let json = json_body(response).await;
-        assert_eq!(json["items"].as_array().unwrap().len(), 1);
-        assert_eq!(
-            json["items"][0]["relative_path"],
-            "电影/Inception (2010) {tmdb-27205}"
-        );
-        assert_eq!(json["items"][0]["deletable"], true);
-    }
-
-    #[tokio::test]
-    async fn delete_returns_204() {
-        let library = browse_library();
-        let router = router_with_service(service_with(library.clone())).await;
-        let response = router
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/api/media-dirs/delete")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        r#"{"items":[{"dir_id":21,"relative_path":"电影/Inception (2010) {tmdb-27205}"}]}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        assert_eq!(library.trashed.lock().unwrap().as_slice(), &[vec![21]]);
-    }
-
-    #[tokio::test]
-    async fn delete_rejects_non_media_path() {
-        let router = router_with_service(service_with(browse_library())).await;
-        let response = router
-            .oneshot(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/api/media-dirs/delete")
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        r#"{"items":[{"dir_id":2,"relative_path":"电影"}]}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    }
-}
+#[path = "media_dirs_tests.rs"]
+mod tests;

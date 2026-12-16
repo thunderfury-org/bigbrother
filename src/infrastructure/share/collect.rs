@@ -39,7 +39,10 @@ pub(crate) fn collect_pan115_directory_entries(
     for entry in entries {
         if entry.is_file() {
             raw_files.push(RawFile {
-                id: None,
+                id: entry
+                    .fid
+                    .as_deref()
+                    .and_then(|s| s.trim().parse::<i64>().ok()),
                 name: entry.name.to_owned(),
                 hash: entry.sha.as_deref().unwrap_or_default().into(),
                 size: entry.size,
@@ -113,6 +116,17 @@ mod tests {
             vec![("child".into(), "/root/dir".into())]
         );
         assert_eq!(collected.raw_files.len(), 1);
+        assert_eq!(collected.raw_files[0].id, None);
         assert_eq!(collected.raw_files[0].name, "subtitle.srt");
+
+        let numeric = vec![pan115::FileEntry {
+            cid: None,
+            fid: Some("7001".into()),
+            name: "Inception.2010.mkv".into(),
+            size: 5000,
+            sha: Some("sha1".into()),
+        }];
+        let collected_num = collect_pan115_directory_entries(&numeric, "/root");
+        assert_eq!(collected_num.raw_files[0].id, Some(7001));
     }
 }

@@ -8,29 +8,34 @@ use std::sync::{Arc, Mutex};
 
 use tracing::info;
 
+use crate::application::library_locks::{DriveSharedGuard, MediaLockGuard};
 use crate::application::ports::{
     LibraryMediaUpdate, LibraryUpdateNotifier, notify_library_updates,
 };
 use crate::domain::import::inner::{Media, MediaFile};
+use crate::domain::media::MediaType;
 use crate::error::AppResult;
 
 use super::identify::UnmatchedFile;
-use super::{ImportedMedia, TransferWorkflow};
+use super::{ImportRouteContext, ImportedMedia, TransferWorkflow};
 
 impl TransferWorkflow {
-    pub(crate) async fn import_groups(
+    pub(crate) async fn import_groups_with_route(
         &self,
         groups: Vec<Media>,
         unmatched: Vec<UnmatchedFile>,
+        route: ImportRouteContext,
     ) -> AppResult<Vec<ImportedMedia>> {
         let buffer = BufferingLibraryUpdateNotifier::default();
         let scoped = Self {
-            library_gateway: self.library_gateway.clone(),
+            drive_registry: self.drive_registry.clone(),
+            media_library: self.media_library.clone(),
             local: self.local.clone(),
             metadata_lookup: self.metadata_lookup.clone(),
             notifier: Arc::new(buffer.clone()),
+            lock_coordinator: self.lock_coordinator.clone(),
         };
-        let result = scoped.execute_import_plan(&groups).await;
+        let result = scoped.execute_import_plan(&groups, &route).await;
         notify_library_updates(self.notifier.as_ref(), &buffer.take()).await;
         let mut results = result?;
         info!(
@@ -52,24 +57,40 @@ impl TransferWorkflow {
         Ok(results)
     }
 
-    async fn execute_import_plan(&self, medias: &[Media]) -> AppResult<Vec<ImportedMedia>> {
+    async fn execute_import_plan(
+        &self,
+        medias: &[Media],
+        route: &ImportRouteContext,
+    ) -> AppResult<Vec<ImportedMedia>> {
         let mut results = Vec::with_capacity(medias.len());
         for media in medias {
             match media {
                 Media::Movie { detail, files } => {
                     let refs: Vec<&MediaFile> = files.iter().collect();
-                    if let Some(imported) = self.transfer_movie(detail, &refs).await? {
+                    if let Some(imported) = self.transfer_movie(detail, &refs, route).await? {
                         results.push(imported);
                     }
                 }
                 Media::Tv { detail, files } => {
                     let refs = borrow_tv_files(files);
-                    results.extend(self.transfer_tv(detail, &refs).await?);
+                    results.extend(self.transfer_tv(detail, &refs, route).await?);
                 }
             }
         }
 
         Ok(results)
+    }
+
+    pub(super) async fn acquire_import_media_locks(
+        &self,
+        media_type: MediaType,
+        tmdb_id: u32,
+    ) -> AppResult<(Vec<DriveSharedGuard>, MediaLockGuard)> {
+        let enabled = self.drive_registry.list_enabled_drives();
+        let drive_ids: Vec<&str> = enabled.iter().map(|d| d.drive_id.as_str()).collect();
+        self.lock_coordinator
+            .acquire_drives_and_media(&drive_ids, media_type, tmdb_id)
+            .await
     }
 }
 

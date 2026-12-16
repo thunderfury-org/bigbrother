@@ -2,6 +2,7 @@ pub mod emby;
 pub mod openai;
 pub mod pan1;
 pub mod pan115;
+pub mod pan115_drive;
 pub mod pan123;
 pub mod telegram;
 pub mod tmdb;
@@ -89,7 +90,7 @@ pub(crate) fn redact_query_param_value(text: &mut String, param: &str) {
             .find(|c: char| {
                 matches!(
                     c,
-                    '&' | ' ' | '\t' | '\r' | '\n' | '"' | '\'' | ']' | ')' | ','
+                    '&' | ';' | ' ' | '\t' | '\r' | '\n' | '"' | '\'' | ']' | ')' | ','
                 )
             })
             .unwrap_or(after_eq.len());

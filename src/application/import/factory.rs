@@ -3,18 +3,19 @@ use std::sync::Arc;
 use crate::{
     application::{
         import_local_store::ImportLocalStore,
+        library_locks::LibraryLockCoordinator,
         ports::{
-            LibraryGateway, LibraryGatewayHandle, LibraryMediaUpdate, LibraryMediaUpdateKind,
-            LibraryUpdateNotifierHandle, notify_library_updates,
+            DriveRegistryHandle, LibraryMediaUpdate, LibraryMediaUpdateKind,
+            LibraryUpdateNotifierHandle, MediaLibraryRepo, notify_library_updates,
         },
     },
     domain::import::inner::Media,
     error::AppResult,
 };
 
-use super::ImportedMedia;
 use super::identify::UnmatchedFile;
 use super::metadata::MetadataLookup;
+use super::{ImportRouteContext, ImportedMedia};
 
 #[async_trait::async_trait]
 pub trait MediaImporter: Send + Sync {
@@ -23,38 +24,49 @@ pub trait MediaImporter: Send + Sync {
         groups: Vec<Media>,
         unmatched: Vec<UnmatchedFile>,
     ) -> AppResult<Vec<ImportedMedia>>;
+
+    async fn import_groups_with_route(
+        &self,
+        groups: Vec<Media>,
+        unmatched: Vec<UnmatchedFile>,
+        _route: ImportRouteContext,
+    ) -> AppResult<Vec<ImportedMedia>> {
+        self.import_groups(groups, unmatched).await
+    }
 }
 
 pub type MediaImporterHandle = Arc<dyn MediaImporter>;
 
 #[derive(Clone)]
 pub(crate) struct TransferWorkflow {
-    pub(super) library_gateway: LibraryGatewayHandle,
+    pub(super) drive_registry: DriveRegistryHandle,
+    pub(super) media_library: MediaLibraryRepo,
     pub(super) local: ImportLocalStore,
     pub(super) metadata_lookup: MetadataLookup,
     pub(super) notifier: LibraryUpdateNotifierHandle,
+    pub(super) lock_coordinator: LibraryLockCoordinator,
 }
 
 impl TransferWorkflow {
     pub(crate) fn new(
-        library_gateway: impl LibraryGateway + 'static,
+        drive_registry: DriveRegistryHandle,
+        media_library: MediaLibraryRepo,
+        lock_coordinator: LibraryLockCoordinator,
         local: ImportLocalStore,
         notifier: LibraryUpdateNotifierHandle,
     ) -> Self {
         Self {
-            library_gateway: Arc::new(library_gateway),
+            drive_registry,
+            media_library,
             local,
             metadata_lookup: MetadataLookup::default(),
             notifier,
+            lock_coordinator,
         }
     }
 
     pub(super) fn local(&self) -> &ImportLocalStore {
         &self.local
-    }
-
-    pub(super) fn library_gateway(&self) -> &dyn LibraryGateway {
-        self.library_gateway.as_ref()
     }
 
     pub(super) async fn queue_library_update(&self, path: String, kind: LibraryMediaUpdateKind) {
@@ -69,6 +81,21 @@ impl MediaImporter for TransferWorkflow {
         groups: Vec<Media>,
         unmatched: Vec<UnmatchedFile>,
     ) -> AppResult<Vec<ImportedMedia>> {
-        TransferWorkflow::import_groups(self, groups, unmatched).await
+        TransferWorkflow::import_groups_with_route(
+            self,
+            groups,
+            unmatched,
+            ImportRouteContext::hash_only(),
+        )
+        .await
+    }
+
+    async fn import_groups_with_route(
+        &self,
+        groups: Vec<Media>,
+        unmatched: Vec<UnmatchedFile>,
+        route: ImportRouteContext,
+    ) -> AppResult<Vec<ImportedMedia>> {
+        TransferWorkflow::import_groups_with_route(self, groups, unmatched, route).await
     }
 }

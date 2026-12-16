@@ -1,16 +1,22 @@
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use tokio::sync::{Mutex, Notify};
+use chrono::Utc;
+use tokio::sync::Notify;
 use tracing::{debug, error, warn};
+use url::Url;
 
-use crate::error::{AppError, AppResult};
+use crate::{
+    domain::{drive::DriveProviderKind, library::StrmTarget},
+    error::{AppError, AppResult},
+};
 
 use super::ports::{
-    DownloadUrlCache, DownloadUrlCacheHandle, DownloadUrlSource, DownloadUrlSourceHandle,
+    DownloadUrlCache, DownloadUrlCacheHandle, DownloadUrlRequest, DownloadUrlSource,
+    DownloadUrlSourceHandle, DriveFileSyncState, DriveRegistryHandle, MediaLibraryRepo,
 };
 
 type SharedResolveResult = AppResult<String>;
@@ -35,7 +41,12 @@ impl InflightResolve {
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            if let Some(result) = self.result.lock().await.clone() {
+            if let Some(result) = self
+                .result
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+            {
                 return result;
             }
 
@@ -43,9 +54,52 @@ impl InflightResolve {
         }
     }
 
-    async fn complete(&self, result: SharedResolveResult) {
-        *self.result.lock().await = Some(result);
+    fn complete(&self, result: SharedResolveResult) {
+        *self
+            .result
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(result);
         self.notify.notify_waiters();
+    }
+}
+
+struct InflightOwnerGuard {
+    inflight: Arc<Mutex<HashMap<String, Arc<InflightResolve>>>>,
+    cache_key: String,
+    entry: Arc<InflightResolve>,
+    completed: bool,
+}
+
+impl InflightOwnerGuard {
+    fn finish(mut self, result: SharedResolveResult) {
+        self.completed = true;
+        self.remove_if_same_entry();
+        self.entry.complete(result);
+    }
+
+    fn remove_if_same_entry(&self) {
+        let mut inflight = self
+            .inflight
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inflight
+            .get(&self.cache_key)
+            .is_some_and(|current| Arc::ptr_eq(current, &self.entry))
+        {
+            inflight.remove(&self.cache_key);
+        }
+    }
+}
+
+impl Drop for InflightOwnerGuard {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        self.remove_if_same_entry();
+        self.entry.complete(Err(AppError::Internal(
+            "download url resolve cancelled".to_owned(),
+        )));
     }
 }
 
@@ -53,10 +107,13 @@ impl InflightResolve {
 pub struct ResolveDownloadUrlService {
     cache: DownloadUrlCacheHandle,
     source: DownloadUrlSourceHandle,
-    inflight: Arc<Mutex<HashMap<i64, Arc<InflightResolve>>>>,
+    media_library: Option<MediaLibraryRepo>,
+    drive_registry: Option<DriveRegistryHandle>,
+    inflight: Arc<Mutex<HashMap<String, Arc<InflightResolve>>>>,
 }
 
 impl ResolveDownloadUrlService {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(
         cache: impl DownloadUrlCache + 'static,
         source: impl DownloadUrlSource + 'static,
@@ -64,64 +121,269 @@ impl ResolveDownloadUrlService {
         Self {
             cache: Arc::new(cache),
             source: Arc::new(source),
+            media_library: None,
+            drive_registry: None,
+            inflight: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn new_with_library(
+        cache: impl DownloadUrlCache + 'static,
+        source: impl DownloadUrlSource + 'static,
+        media_library: MediaLibraryRepo,
+        drive_registry: DriveRegistryHandle,
+    ) -> Self {
+        Self {
+            cache: Arc::new(cache),
+            source: Arc::new(source),
+            media_library: Some(media_library),
+            drive_registry: Some(drive_registry),
             inflight: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
 
 impl ResolveDownloadUrlService {
-    /// Resolve a download URL for the given file_id.
+    /// Resolve a playback target (`?media_file_id=<id>` or legacy `?file_id=<id>`) using
+    /// DB-first lock-free lookup against `MediaLibraryRepository`, then per-drive URL cache
+    /// and singleflight resolution.
+    pub async fn resolve_target(
+        &self,
+        target: &StrmTarget,
+        user_agent: Option<&str>,
+    ) -> AppResult<String> {
+        let (Some(media_library), Some(drive_registry)) =
+            (&self.media_library, &self.drive_registry)
+        else {
+            return Err(AppError::Internal(
+                "media library playback resolver is not configured".to_owned(),
+            ));
+        };
+
+        match target {
+            StrmTarget::MediaFile { library_file_id } => {
+                let record = media_library
+                    .get_library_file_with_drive_file(*library_file_id)
+                    .await?
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!("library file {library_file_id} not found"))
+                    })?;
+
+                if record.drive_file.is_dir
+                    || record.drive_file.sync_state == DriveFileSyncState::Missing
+                {
+                    return Err(AppError::NotFound(format!(
+                        "library file {library_file_id} has no active drive file"
+                    )));
+                }
+
+                let drive_id = record.drive_file.drive_id.as_str();
+                if drive_registry.get_drive(drive_id).is_none() {
+                    return Err(AppError::NotFound(format!("drive '{drive_id}' not found")));
+                }
+                if !drive_registry
+                    .list_enabled_drives()
+                    .iter()
+                    .any(|drive| drive.drive_id == drive_id)
+                {
+                    return Err(AppError::InvalidParameter(format!(
+                        "drive '{drive_id}' is disabled"
+                    )));
+                }
+
+                self.resolve_with_meta(
+                    drive_id,
+                    &record.drive_file.remote_file_id,
+                    record.drive_file.provider_meta_json.as_deref(),
+                    user_agent,
+                )
+                .await
+            }
+            StrmTarget::LegacyFile { file_id } => {
+                let file_id = file_id.trim();
+                if file_id.is_empty() {
+                    return Err(AppError::InvalidParameter("file_id is required".to_owned()));
+                }
+
+                let enabled_drives = drive_registry.list_enabled_drives();
+                if enabled_drives.is_empty() {
+                    return Err(AppError::InvalidParameter(
+                        "no enabled drive configured".to_owned(),
+                    ));
+                }
+
+                let enabled_pan123_drives: Vec<_> = enabled_drives
+                    .into_iter()
+                    .filter(|drive| drive.provider == DriveProviderKind::Pan123)
+                    .collect();
+
+                let candidates = media_library.find_drive_files_by_remote_id(file_id).await?;
+                let mut disabled_pan123_match: Option<String> = None;
+
+                for enabled_drive in &enabled_pan123_drives {
+                    if let Some(matched) = candidates.iter().find(|candidate| {
+                        !candidate.is_dir
+                            && candidate.sync_state == DriveFileSyncState::Active
+                            && candidate.drive_id == enabled_drive.drive_id
+                    }) {
+                        return self
+                            .resolve_with_meta(
+                                &matched.drive_id,
+                                &matched.remote_file_id,
+                                matched.provider_meta_json.as_deref(),
+                                user_agent,
+                            )
+                            .await;
+                    }
+                }
+
+                for candidate in &candidates {
+                    if !candidate.is_dir
+                        && candidate.sync_state == DriveFileSyncState::Active
+                        && drive_registry
+                            .get_drive(&candidate.drive_id)
+                            .is_some_and(|drive| drive.provider == DriveProviderKind::Pan123)
+                    {
+                        disabled_pan123_match = Some(candidate.drive_id.clone());
+                        break;
+                    }
+                }
+                if let Some(disabled_drive_id) = disabled_pan123_match {
+                    return Err(AppError::InvalidParameter(format!(
+                        "drive '{disabled_drive_id}' is disabled"
+                    )));
+                }
+
+                let Some(default_pan123) = enabled_pan123_drives.first() else {
+                    return Err(AppError::NotFound(format!(
+                        "no enabled pan123 drive configured for legacy file_id {file_id}"
+                    )));
+                };
+
+                if !media_library
+                    .has_any_drive_files(&default_pan123.drive_id)
+                    .await?
+                {
+                    return self
+                        .resolve_with_meta(&default_pan123.drive_id, file_id, None, user_agent)
+                        .await;
+                }
+
+                Err(AppError::NotFound(format!(
+                    "legacy file_id {file_id} not found in media library"
+                )))
+            }
+        }
+    }
+
+    /// Resolve a download URL for the given `(drive_id, file_id)` and optional `user_agent`.
     ///
     /// Returns `Ok(url)` on success, or an `AppError`:
     /// - `AppError::Unauthorized` when the source reports unauthorized
     /// - `AppError::NotFound` when the file is not found
     /// - `AppError::ExternalService` when the source encounters an error
-    pub async fn resolve(&self, file_id: i64) -> AppResult<String> {
-        let cache_key = format!("pan123:download_url:{file_id}");
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub async fn resolve(
+        &self,
+        drive_id: &str,
+        file_id: &str,
+        user_agent: Option<&str>,
+    ) -> AppResult<String> {
+        self.resolve_with_meta(drive_id, file_id, None, user_agent)
+            .await
+    }
+
+    pub async fn resolve_with_meta(
+        &self,
+        drive_id: &str,
+        file_id: &str,
+        provider_meta_json: Option<&str>,
+        user_agent: Option<&str>,
+    ) -> AppResult<String> {
+        let normalized_ua = user_agent.map(str::trim).filter(|ua| !ua.is_empty());
+        let scoped_ua = if self.scopes_by_user_agent(drive_id) {
+            normalized_ua
+        } else {
+            None
+        };
+        let cache_key = build_download_url_cache_key(drive_id, file_id, scoped_ua);
         if let Some(cached_url) = self.cache.get_download_url(&cache_key).await? {
             return Ok(cached_url);
         }
-        debug!("download url cache miss for file {file_id}");
+        debug!("download url cache miss for drive {drive_id} file {file_id}");
 
-        let (entry, owner) = {
-            let mut inflight = self.inflight.lock().await;
-            if let Some(entry) = inflight.get(&file_id) {
-                debug!("joining in-flight download url resolve for file {file_id}");
-                (entry.clone(), false)
+        let (entry, owner_guard) = {
+            let mut inflight = self
+                .inflight
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = inflight.get(&cache_key) {
+                debug!(
+                    "joining in-flight download url resolve for drive {drive_id} file {file_id}"
+                );
+                (entry.clone(), None)
             } else {
                 let entry = Arc::new(InflightResolve::new());
-                inflight.insert(file_id, entry.clone());
-                (entry, true)
+                inflight.insert(cache_key.clone(), entry.clone());
+                let guard = InflightOwnerGuard {
+                    inflight: self.inflight.clone(),
+                    cache_key: cache_key.clone(),
+                    entry: entry.clone(),
+                    completed: false,
+                };
+                (entry, Some(guard))
             }
         };
 
-        if !owner {
+        let Some(owner_guard) = owner_guard else {
             return entry.wait().await;
-        }
+        };
 
+        let request = DownloadUrlRequest {
+            drive_id: drive_id.to_owned(),
+            remote_file_id: file_id.to_owned(),
+            provider_meta_json: provider_meta_json.map(str::to_owned),
+            user_agent: scoped_ua.map(str::to_owned),
+        };
         let started_at = Instant::now();
-        let result = self.resolve_uncached(file_id, &cache_key).await;
+        let result = self.resolve_uncached(&request, &cache_key).await;
         match &result {
             Ok(_) => {
                 debug!(
-                    "resolved download url for file {file_id} in {:?}",
+                    "resolved download url for drive {} file {} in {:?}",
+                    request.drive_id,
+                    request.remote_file_id,
                     started_at.elapsed()
                 );
             }
             Err(err) => {
                 warn!(
-                    "download url resolve failed for file {file_id} after {:?}: {err}",
+                    "download url resolve failed for drive {} file {} after {:?}: {err}",
+                    request.drive_id,
+                    request.remote_file_id,
                     started_at.elapsed()
                 );
             }
         }
-        entry.complete(result.clone()).await;
-        self.inflight.lock().await.remove(&file_id);
+        owner_guard.finish(result.clone());
         result
     }
 
-    async fn resolve_uncached(&self, file_id: i64, cache_key: &str) -> SharedResolveResult {
-        let url = self.source.get_download_url(file_id).await?;
+    fn scopes_by_user_agent(&self, drive_id: &str) -> bool {
+        if let Some(registry) = &self.drive_registry
+            && let Some(drive) = registry.get_drive(drive_id)
+        {
+            return drive.capabilities.download_url_requires_user_agent;
+        }
+        self.source.scopes_download_url_by_user_agent(drive_id)
+    }
+
+    async fn resolve_uncached(
+        &self,
+        request: &DownloadUrlRequest,
+        cache_key: &str,
+    ) -> SharedResolveResult {
+        let url = self.source.get_download_url(request).await?;
         if url.is_empty() {
             return Err(AppError::ExternalService(
                 "download url source returned empty url".to_owned(),
@@ -129,260 +391,65 @@ impl ResolveDownloadUrlService {
             ));
         }
 
-        if let Err(err) = self
-            .cache
-            .set_download_url(cache_key, &url, Duration::from_mins(30))
-            .await
+        if let Some(ttl) = compute_download_url_cache_ttl(&url, Utc::now().timestamp())
+            && let Err(err) = self.cache.set_download_url(cache_key, &url, ttl).await
         {
-            error!("Failed to cache download url for file {file_id}, {err}");
+            error!(
+                "Failed to cache download url for drive {} file {}, {err}",
+                request.drive_id, request.remote_file_id
+            );
         }
 
         Ok(url)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::{
-        collections::HashMap,
-        sync::{
-            Arc, Mutex,
-            atomic::{AtomicUsize, Ordering},
-        },
-        time::Duration,
+pub(crate) fn compute_download_url_cache_ttl(url: &str, now_secs: i64) -> Option<Duration> {
+    let default_ttl = Duration::from_mins(30);
+    let Ok(parsed) = Url::parse(url) else {
+        return Some(default_ttl);
     };
+    let expires_at = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "t")
+        .and_then(|(_, v)| v.trim().parse::<i64>().ok());
 
-    use super::*;
-
-    #[derive(Clone, Default)]
-    struct FakeCache {
-        stored: Arc<Mutex<HashMap<String, String>>>,
-    }
-
-    impl FakeCache {
-        fn with_download_url(file_id: i64, url: &str) -> Self {
-            let cache = Self::default();
-            cache
-                .stored
-                .lock()
-                .unwrap()
-                .insert(format!("pan123:download_url:{file_id}"), url.to_owned());
-            cache
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl DownloadUrlCache for FakeCache {
-        async fn get_download_url(&self, key: &str) -> AppResult<Option<String>> {
-            Ok(self.stored.lock().unwrap().get(key).cloned())
-        }
-
-        async fn set_download_url(&self, key: &str, url: &str, _ttl: Duration) -> AppResult<()> {
-            self.stored
-                .lock()
-                .unwrap()
-                .insert(key.to_owned(), url.to_owned());
-            Ok(())
-        }
-    }
-
-    #[derive(Clone)]
-    struct FakeSource {
-        results: Arc<Mutex<HashMap<i64, Result<String, &'static str>>>>,
-        calls: Arc<AtomicUsize>,
-        delay: Duration,
-    }
-
-    impl FakeSource {
-        fn new(default_result: Result<String, &'static str>) -> Self {
-            Self {
-                results: Arc::new(Mutex::new(HashMap::from([(1, default_result)]))),
-                calls: Arc::new(AtomicUsize::new(0)),
-                delay: Duration::ZERO,
+    match expires_at {
+        Some(t) => {
+            let remaining = t.saturating_sub(now_secs).saturating_sub(300);
+            if remaining <= 0 {
+                None
+            } else {
+                Some(Duration::from_secs(u64::try_from(remaining).unwrap_or(0)).min(default_ttl))
             }
         }
-
-        fn with_results(
-            results: impl IntoIterator<Item = (i64, Result<String, &'static str>)>,
-        ) -> Self {
-            Self {
-                results: Arc::new(Mutex::new(results.into_iter().collect())),
-                calls: Arc::new(AtomicUsize::new(0)),
-                delay: Duration::ZERO,
-            }
-        }
-
-        fn with_delay(mut self, delay: Duration) -> Self {
-            self.delay = delay;
-            self
-        }
-
-        fn calls(&self) -> usize {
-            self.calls.load(Ordering::SeqCst)
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl DownloadUrlSource for FakeSource {
-        async fn get_download_url(&self, file_id: i64) -> AppResult<String> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            if !self.delay.is_zero() {
-                tokio::time::sleep(self.delay).await;
-            }
-
-            let result = self
-                .results
-                .lock()
-                .unwrap()
-                .get(&file_id)
-                .cloned()
-                .unwrap_or(Err("not_found"));
-
-            match result {
-                Ok(url) => Ok(url),
-                Err("not_found") => Err(AppError::NotFound("missing".to_string())),
-                Err("unauthorized") => Err(AppError::Unauthorized("unauthorized".to_string())),
-                Err(kind) => Err(AppError::ExternalService(kind.to_string(), false)),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn resolve_returns_cached_url() {
-        let cache = FakeCache::with_download_url(1, "https://cached");
-        let source = FakeSource::new(Ok("https://remote".to_string()));
-        let service = ResolveDownloadUrlService::new(cache, source.clone());
-
-        let result = service.resolve(1).await.unwrap();
-        assert_eq!(result, "https://cached");
-        assert_eq!(source.calls(), 0);
-    }
-
-    #[tokio::test]
-    async fn resolve_maps_not_found() {
-        let service =
-            ResolveDownloadUrlService::new(FakeCache::default(), FakeSource::new(Err("not_found")));
-
-        let error = service.resolve(1).await.unwrap_err();
-        assert!(matches!(error, AppError::NotFound(_)));
-    }
-
-    #[tokio::test]
-    async fn resolve_maps_unauthorized() {
-        let service = ResolveDownloadUrlService::new(
-            FakeCache::default(),
-            FakeSource::new(Err("unauthorized")),
-        );
-
-        let error = service.resolve(1).await.unwrap_err();
-        assert!(matches!(error, AppError::Unauthorized(_)));
-    }
-
-    #[tokio::test]
-    async fn resolve_maps_source_error_to_external_service_error() {
-        let service =
-            ResolveDownloadUrlService::new(FakeCache::default(), FakeSource::new(Err("boom")));
-
-        let error = service.resolve(1).await.unwrap_err();
-        assert!(matches!(error, AppError::ExternalService(_, _)));
-    }
-
-    #[tokio::test]
-    async fn resolve_maps_empty_source_url_to_external_service_error() {
-        let service = ResolveDownloadUrlService::new(
-            FakeCache::default(),
-            FakeSource::new(Ok(String::new())),
-        );
-
-        let error = service.resolve(1).await.unwrap_err();
-        assert!(matches!(error, AppError::ExternalService(_, false)));
-    }
-
-    #[tokio::test]
-    async fn resolve_coalesces_concurrent_cache_misses_for_same_file_id() {
-        let source =
-            FakeSource::new(Ok("https://remote".to_string())).with_delay(Duration::from_millis(50));
-        let service = Arc::new(ResolveDownloadUrlService::new(
-            FakeCache::default(),
-            source.clone(),
-        ));
-
-        let mut handles = Vec::new();
-        for _ in 0..8 {
-            let service = service.clone();
-            handles.push(tokio::spawn(async move { service.resolve(1).await }));
-        }
-
-        let mut urls = Vec::new();
-        for handle in handles {
-            match handle.await.unwrap() {
-                Ok(url) => urls.push(url),
-                Err(other) => panic!("expected ok, got {other:?}"),
-            }
-        }
-
-        assert_eq!(urls, vec!["https://remote".to_string(); 8]);
-        assert_eq!(source.calls(), 1);
-    }
-
-    #[tokio::test]
-    async fn resolve_does_not_coalesce_different_file_ids() {
-        let source = FakeSource::with_results([
-            (1, Ok("https://remote/1".to_string())),
-            (2, Ok("https://remote/2".to_string())),
-        ])
-        .with_delay(Duration::from_millis(20));
-        let service = Arc::new(ResolveDownloadUrlService::new(
-            FakeCache::default(),
-            source.clone(),
-        ));
-
-        let first = {
-            let service = service.clone();
-            tokio::spawn(async move { service.resolve(1).await })
-        };
-        let second = {
-            let service = service.clone();
-            tokio::spawn(async move { service.resolve(2).await })
-        };
-
-        let first = first.await.unwrap().unwrap();
-        let second = second.await.unwrap().unwrap();
-
-        assert_eq!(first, "https://remote/1");
-        assert_eq!(second, "https://remote/2");
-        assert_eq!(source.calls(), 2);
-    }
-
-    #[tokio::test]
-    async fn resolve_cleans_inflight_after_failure_and_allows_retry() {
-        let source = FakeSource::new(Err("boom")).with_delay(Duration::from_millis(50));
-        let service = Arc::new(ResolveDownloadUrlService::new(
-            FakeCache::default(),
-            source.clone(),
-        ));
-
-        let first = {
-            let service = service.clone();
-            tokio::spawn(async move { service.resolve(1).await })
-        };
-        let second = {
-            let service = service.clone();
-            tokio::spawn(async move { service.resolve(1).await })
-        };
-
-        assert!(matches!(
-            first.await.unwrap().unwrap_err(),
-            AppError::ExternalService(_, _)
-        ));
-        assert!(matches!(
-            second.await.unwrap().unwrap_err(),
-            AppError::ExternalService(_, _)
-        ));
-        assert_eq!(source.calls(), 1);
-
-        let retry = service.resolve(1).await.unwrap_err();
-        assert!(matches!(retry, AppError::ExternalService(_, _)));
-        assert_eq!(source.calls(), 2);
+        None => Some(default_ttl),
     }
 }
+
+pub(crate) fn build_download_url_cache_key(
+    drive_id: &str,
+    file_id: &str,
+    user_agent: Option<&str>,
+) -> String {
+    match user_agent.map(str::trim).filter(|ua| !ua.is_empty()) {
+        Some(ua) => format!(
+            "drive:{drive_id}:download_url:{file_id}:ua_{:016x}",
+            fnv1a_64(ua)
+        ),
+        None => format!("drive:{drive_id}:download_url:{file_id}"),
+    }
+}
+
+fn fnv1a_64(input: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in input.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+#[cfg(test)]
+#[path = "resolve_download_url_tests.rs"]
+mod tests;

@@ -1,64 +1,218 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use tracing::info;
 
-use crate::domain::{import::inner::MediaFile, share::RawFile};
-use crate::error::AppResult;
+use crate::application::ports::{DriveDirInput, LibraryFileWithDriveRecord, RegisteredDrive};
+use crate::domain::drive::DriveProviderKind;
+use crate::domain::import::policy::should_skip_existing_video_size;
+use crate::domain::library::LibraryFileRole;
+use crate::domain::library::path_mapping::normalize_remote_path;
+use crate::domain::share::FileHash;
+use crate::error::{AppError, AppResult};
 
-use super::TransferWorkflow;
+use super::{ImportRouteContext, TransferWorkflow};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TransferMethod {
+    ShareSave,
+    Upload,
+}
+
+#[derive(Clone)]
+pub(super) struct CandidateDriveAttempt {
+    pub drive: RegisteredDrive,
+    pub method: TransferMethod,
+}
+
+pub(super) fn join_remote_dir(drive_remote_root: &str, rel_dir_path: &str) -> String {
+    let clean_root = normalize_remote_path(drive_remote_root);
+    let clean_rel = rel_dir_path.trim().trim_matches('/');
+    if clean_rel.is_empty() {
+        clean_root
+    } else if clean_root == "/" {
+        normalize_remote_path(&format!("/{clean_rel}"))
+    } else {
+        normalize_remote_path(&format!("{clean_root}/{clean_rel}"))
+    }
+}
+
+fn dir_leaf_name(normalized_remote_path: &str) -> String {
+    if normalized_remote_path == "/" {
+        String::new()
+    } else {
+        normalized_remote_path
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_owned()
+    }
+}
+
+pub(super) fn has_equal_or_larger_video(
+    records: &[LibraryFileWithDriveRecord],
+    incoming_size: u64,
+) -> bool {
+    should_skip_existing_video_size(
+        records
+            .iter()
+            .filter(|r| r.library_file.file_role == LibraryFileRole::Video)
+            .map(|r| r.library_file.size),
+        incoming_size,
+    )
+}
 
 impl TransferWorkflow {
-    pub(super) async fn list_episode_files_in_library(
+    pub(super) fn candidate_drives_for_route(
         &self,
-        season_dir_id: i64,
-    ) -> AppResult<HashMap<u32, Vec<MediaFile>>> {
-        let media_files = self.list_media_files_in_library(season_dir_id).await?;
+        route: &ImportRouteContext,
+        video_hash: &FileHash,
+    ) -> AppResult<Vec<CandidateDriveAttempt>> {
+        let mut enabled = self.drive_registry.list_enabled_drives();
+        if enabled.is_empty() {
+            return Err(AppError::InvalidParameter(
+                "no enabled library drive configured".into(),
+            ));
+        }
+        enabled.sort_by_key(|a| std::cmp::Reverse(a.priority));
 
-        let grouped_files = media_files
-            .into_iter()
-            .map(|f| (f.metadata.episode_number.unwrap_or_default(), f))
-            .fold(HashMap::new(), |mut acc, (episode, file)| {
-                acc.entry(episode).or_insert_with(Vec::new).push(file);
-                acc
-            });
+        let mut attempts = Vec::with_capacity(enabled.len());
+        let mut tried_drive_ids = HashSet::new();
+        let mut pan115_without_cookie = false;
 
-        Ok(grouped_files)
-    }
-
-    pub(super) async fn list_movie_files_in_library(
-        &self,
-        movie_dir_id: i64,
-    ) -> AppResult<Vec<MediaFile>> {
-        self.list_media_files_in_library(movie_dir_id).await
-    }
-
-    async fn list_media_files_in_library(&self, dir_id: i64) -> AppResult<Vec<MediaFile>> {
-        let files = self.library_gateway.list_library_files(dir_id).await?;
-
-        let mut raw_files = Vec::new();
-        for file in &files {
-            if file.is_dir {
-                continue;
+        if let Some(share_provider) = route.share_provider {
+            for drive in &enabled {
+                if drive.provider == share_provider
+                    && drive.capabilities.supports_same_provider_share_save
+                {
+                    if drive.gateway.is_share_save_ready() {
+                        tried_drive_ids.insert(drive.drive_id.clone());
+                        attempts.push(CandidateDriveAttempt {
+                            drive: drive.clone(),
+                            method: TransferMethod::ShareSave,
+                        });
+                    } else if share_provider == DriveProviderKind::Pan115 {
+                        pan115_without_cookie = true;
+                    }
+                }
             }
-
-            raw_files.push(RawFile {
-                id: Some(file.file_id),
-                name: file.file_name.to_owned(),
-                hash: file.hash.as_str().into(),
-                size: file.size,
-                path: "".to_owned(),
-            });
         }
 
-        Ok(self
-            .metadata_lookup
-            .build_media_files(raw_files, Vec::new()))
+        for drive in enabled {
+            if tried_drive_ids.contains(&drive.drive_id) {
+                continue;
+            }
+            if drive.capabilities.supports_hash(video_hash) {
+                attempts.push(CandidateDriveAttempt {
+                    drive,
+                    method: TransferMethod::Upload,
+                });
+            }
+        }
+
+        if attempts.is_empty() && pan115_without_cookie {
+            return Err(AppError::InvalidParameter(
+                "已启用 115 网盘未配置有效 Cookie，请先扫码授权或在设置中填写 Cookie 后再导入 115 分享链接"
+                    .to_owned(),
+            ));
+        }
+
+        Ok(attempts)
     }
 
-    pub(super) async fn get_or_create_dir_in_library(&self, path: &str) -> AppResult<i64> {
-        info!("Checking if dir {} exists in library", path);
-        let id = self.library_gateway.ensure_dir(path).await?;
-        info!("Dir {} ready in library, id: {}", path, id);
-        Ok(id)
+    pub(super) async fn resolve_or_ensure_drive_dir(
+        &self,
+        drive: &RegisteredDrive,
+        remote_dir: &str,
+    ) -> AppResult<String> {
+        let norm_dir = normalize_remote_path(remote_dir);
+        if let Some(dir_id) = self
+            .media_library
+            .resolve_drive_dir_id(&drive.drive_id, &norm_dir)
+            .await?
+        {
+            return Ok(dir_id);
+        }
+
+        let _dir_guard = self
+            .lock_coordinator
+            .acquire_drive_dir(&drive.drive_id, &norm_dir)
+            .await?;
+
+        if let Some(dir_id) = self
+            .media_library
+            .resolve_drive_dir_id(&drive.drive_id, &norm_dir)
+            .await?
+        {
+            return Ok(dir_id);
+        }
+
+        info!(
+            drive_id = %drive.drive_id,
+            remote_dir = %norm_dir,
+            "Ensuring remote directory in drive library"
+        );
+        let dir_id = drive.gateway.ensure_dir(&norm_dir).await?;
+        self.media_library
+            .upsert_drive_dirs(
+                &drive.drive_id,
+                &[DriveDirInput {
+                    remote_file_id: dir_id.clone(),
+                    parent_remote_file_id: None,
+                    file_name: dir_leaf_name(&norm_dir),
+                    remote_path: norm_dir,
+                }],
+            )
+            .await?;
+        Ok(dir_id)
+    }
+
+    pub(super) async fn heal_stale_drive_dir(
+        &self,
+        drive: &RegisteredDrive,
+        remote_dir: &str,
+        stale_dir_id: &str,
+    ) -> AppResult<String> {
+        let norm_dir = normalize_remote_path(remote_dir);
+        let _dir_guard = self
+            .lock_coordinator
+            .acquire_drive_dir(&drive.drive_id, &norm_dir)
+            .await?;
+
+        if let Some(current_id) = self
+            .media_library
+            .resolve_drive_dir_id(&drive.drive_id, &norm_dir)
+            .await?
+            && current_id != stale_dir_id
+        {
+            return Ok(current_id);
+        }
+
+        info!(
+            drive_id = %drive.drive_id,
+            remote_dir = %norm_dir,
+            stale_dir_id = %stale_dir_id,
+            "Healing stale remote directory cache"
+        );
+        self.media_library
+            .invalidate_drive_dir_subtree(&drive.drive_id, &norm_dir)
+            .await?;
+        drive
+            .gateway
+            .invalidate_dir_cache(stale_dir_id, &norm_dir)
+            .await;
+
+        let fresh_dir_id = drive.gateway.ensure_dir(&norm_dir).await?;
+        self.media_library
+            .upsert_drive_dirs(
+                &drive.drive_id,
+                &[DriveDirInput {
+                    remote_file_id: fresh_dir_id.clone(),
+                    parent_remote_file_id: None,
+                    file_name: dir_leaf_name(&norm_dir),
+                    remote_path: norm_dir,
+                }],
+            )
+            .await?;
+        Ok(fresh_dir_id)
     }
 }

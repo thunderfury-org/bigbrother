@@ -53,6 +53,7 @@
   }: Props = $props();
 </script>
 
+<div class="settings-grid">
 <SettingsSectionBand
   id="section-media-server"
   title="Media Server"
@@ -343,6 +344,7 @@
     并重启服务。
   </p>
 </SettingsSectionBand>
+</div>
 
 <style>
   .console-grid {

@@ -1,197 +1,585 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use tracing::warn;
+
 use crate::{
     application::{
-        import_local_store::ImportLocalStore,
+        library_locks::LibraryLockCoordinator,
         ports::{
-            LibraryGateway, LibraryGatewayHandle, LibraryMediaUpdate, LibraryMediaUpdateKind,
-            LibraryUpdateNotifierHandle, MediaDirectoryRecord, notify_library_updates,
+            DriveRegistryHandle, FileStoreHandle, LibraryMediaUpdate, LibraryMediaUpdateKind,
+            LibraryUpdateNotifierHandle, MediaItemSummary, MediaItemTree, MediaLibraryRepo,
+            RegisteredDrive, notify_library_updates,
         },
+    },
+    domain::{
+        drive::DriveProviderKind,
+        library::{
+            LibraryFileRole,
+            path_mapping::{SyncPathMapper, normalize_remote_path},
+        },
+        media::MediaType,
     },
     error::{AppError, AppResult},
 };
 
+const DEFAULT_SEARCH_LIMIT: u64 = 10;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaDriveBadge {
+    pub drive_id: String,
+    pub drive_name: String,
+    pub provider: Option<DriveProviderKind>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaDeleteCandidate {
-    pub dir_id: i64,
-    pub remote_path: String,
+    pub media_item_id: i64,
+    pub media_type: MediaType,
+    pub tmdb_id: u32,
+    pub title: String,
+    pub year: Option<String>,
     pub relative_path: String,
     pub display_name: String,
+    pub library_file_count: u64,
+    pub drive_ids: Vec<String>,
+    pub drives: Vec<MediaDriveBadge>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaDirEntry {
-    pub dir_id: i64,
+    pub dir_id: String,
     pub display_name: String,
     pub deletable: bool,
+    pub relative_path: Option<String>,
+    pub media_item_id: Option<i64>,
+    pub media_type: Option<MediaType>,
+    pub tmdb_id: Option<u32>,
+    pub title: Option<String>,
+    pub year: Option<String>,
+    pub library_file_count: Option<u64>,
+    pub drive_ids: Vec<String>,
+    pub drives: Vec<MediaDriveBadge>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MediaDirDeleteItem {
-    pub dir_id: i64,
-    pub relative_path: String,
+pub enum DeleteMediaTarget {
+    MediaItemId {
+        media_item_id: i64,
+        expected_relative_path: Option<String>,
+    },
+    Tmdb {
+        media_type: MediaType,
+        tmdb_id: u32,
+    },
+    RelativePath {
+        relative_path: String,
+    },
 }
 
 #[derive(Clone)]
 pub struct DeleteMediaService {
-    library: LibraryGatewayHandle,
-    local: ImportLocalStore,
+    repo: MediaLibraryRepo,
+    drives: DriveRegistryHandle,
+    locks: LibraryLockCoordinator,
+    file_store: FileStoreHandle,
+    local_path: String,
     notifier: LibraryUpdateNotifierHandle,
-    root_path: String,
 }
 
 impl DeleteMediaService {
     pub fn new(
-        library: impl LibraryGateway + 'static,
-        local: ImportLocalStore,
-        root_path: String,
+        repo: MediaLibraryRepo,
+        drives: DriveRegistryHandle,
+        locks: LibraryLockCoordinator,
+        file_store: FileStoreHandle,
+        local_path: impl Into<String>,
         notifier: LibraryUpdateNotifierHandle,
     ) -> Self {
         Self {
-            library: std::sync::Arc::new(library),
-            local,
+            repo,
+            drives,
+            locks,
+            file_store,
+            local_path: local_path.into(),
             notifier,
-            root_path,
         }
     }
-}
 
-impl DeleteMediaService {
     pub async fn search_candidates(&self, keyword: &str) -> AppResult<Vec<MediaDeleteCandidate>> {
         let keyword = keyword.trim();
         if keyword.is_empty() {
             return Err(AppError::InvalidParameter("keyword is empty".to_owned()));
         }
 
-        let root = normalize_root_path(self.root_path.as_str());
-        let mut candidates = self
-            .library
-            .search_media_dirs(keyword)
-            .await?
+        let summaries = self
+            .repo
+            .search_media_items(keyword, DEFAULT_SEARCH_LIMIT)
+            .await?;
+        Ok(summaries
             .into_iter()
-            .filter(|record| is_deletable_media_name(&record.display_name))
-            .filter_map(|record| to_candidate(record, root.as_str()))
-            .collect::<Vec<_>>();
-
-        candidates.sort_by(|left, right| {
-            left.display_name
-                .cmp(&right.display_name)
-                .then_with(|| left.relative_path.cmp(&right.relative_path))
-        });
-        candidates.truncate(10);
-
-        Ok(candidates)
+            .map(|summary| self.summary_to_candidate(summary))
+            .collect())
     }
 
-    pub async fn list_children(&self, parent_id: Option<i64>) -> AppResult<Vec<MediaDirEntry>> {
-        let dir_id = match parent_id {
-            Some(id) => id,
-            None => {
-                let root = normalize_root_path(self.root_path.as_str());
-                self.library
-                    .get_library_dir_id_by_path(root.as_str())
-                    .await?
-                    .ok_or_else(|| AppError::NotFound(format!("library root not found: {root}")))?
-            }
+    pub async fn get_candidate_by_id(
+        &self,
+        media_item_id: i64,
+    ) -> AppResult<Option<MediaDeleteCandidate>> {
+        if media_item_id <= 0 {
+            return Err(AppError::InvalidParameter(
+                "media_item_id must be positive".to_owned(),
+            ));
+        }
+        let Some(tree) = self.repo.get_media_item_tree_by_id(media_item_id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(self.tree_to_candidate(&tree)))
+    }
+
+    pub async fn list_children(&self, parent_path: Option<&str>) -> AppResult<Vec<MediaDirEntry>> {
+        let prefix = match parent_path
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && *p != "/")
+        {
+            Some(raw) => Some(normalize_relative_path(raw)?),
+            None => None,
         };
 
-        let mut entries = self
-            .library
-            .list_library_files(dir_id)
-            .await?
-            .into_iter()
-            .filter(|file| file.is_dir)
-            .map(|file| MediaDirEntry {
-                dir_id: file.file_id,
-                display_name: file.file_name.clone(),
-                deletable: is_deletable_media_name(&file.file_name),
-            })
-            .collect::<Vec<_>>();
-        entries.sort_by(|left, right| left.display_name.cmp(&right.display_name));
+        let summaries = self.repo.list_media_items().await?;
+        let mut folders: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut entries = Vec::new();
+
+        for summary in summaries {
+            let Ok(rel) = normalize_relative_path(&summary.item.library_dir_rel_path) else {
+                continue;
+            };
+            let rest = match prefix.as_deref() {
+                None => rel.as_str(),
+                Some(parent) => match rel.strip_prefix(parent).and_then(|s| s.strip_prefix('/')) {
+                    Some(rest) if !rest.is_empty() => rest,
+                    _ => continue,
+                },
+            };
+
+            if let Some((folder_name, _)) = rest.split_once('/') {
+                let set = folders.entry(folder_name.to_owned()).or_default();
+                for drive_id in &summary.drive_ids {
+                    set.insert(drive_id.clone());
+                }
+            } else {
+                let candidate = self.summary_to_candidate(summary);
+                entries.push(MediaDirEntry {
+                    dir_id: candidate.media_item_id.to_string(),
+                    display_name: rest.to_owned(),
+                    deletable: true,
+                    relative_path: Some(candidate.relative_path),
+                    media_item_id: Some(candidate.media_item_id),
+                    media_type: Some(candidate.media_type),
+                    tmdb_id: Some(candidate.tmdb_id),
+                    title: Some(candidate.title),
+                    year: candidate.year,
+                    library_file_count: Some(candidate.library_file_count),
+                    drive_ids: candidate.drive_ids,
+                    drives: candidate.drives,
+                });
+            }
+        }
+
+        for (folder_name, drive_set) in folders {
+            let dir_id = match prefix.as_deref() {
+                None => folder_name.clone(),
+                Some(parent) => format!("{parent}/{folder_name}"),
+            };
+            let drive_ids: Vec<String> = drive_set.into_iter().collect();
+            let drives = self.drive_badges(&drive_ids);
+            entries.push(MediaDirEntry {
+                dir_id,
+                display_name: folder_name,
+                deletable: false,
+                relative_path: None,
+                media_item_id: None,
+                media_type: None,
+                tmdb_id: None,
+                title: None,
+                year: None,
+                library_file_count: None,
+                drive_ids,
+                drives,
+            });
+        }
+
+        entries.sort_by(|left, right| {
+            left.deletable
+                .cmp(&right.deletable)
+                .then_with(|| left.display_name.cmp(&right.display_name))
+                .then_with(|| left.dir_id.cmp(&right.dir_id))
+        });
+
         Ok(entries)
     }
 
-    pub async fn delete_dirs(&self, items: &[MediaDirDeleteItem]) -> AppResult<()> {
-        if items.is_empty() {
+    pub async fn delete_media_items(&self, targets: &[DeleteMediaTarget]) -> AppResult<()> {
+        if targets.is_empty() {
             return Err(AppError::InvalidParameter("items is empty".to_owned()));
         }
 
-        let root = normalize_root_path(self.root_path.as_str());
-        let mut candidates = Vec::with_capacity(items.len());
-        for item in items {
-            candidates.push(candidate_from_relative_path(
-                item.dir_id,
-                item.relative_path.as_str(),
-                root.as_str(),
-            )?);
-        }
-
-        let dir_ids = candidates
-            .iter()
-            .map(|candidate| candidate.dir_id)
-            .collect::<Vec<_>>();
-        self.library.trash_library_files(&dir_ids).await?;
-
         let mut updates = Vec::new();
         let mut result = Ok(());
-        for candidate in &candidates {
-            let local_path = self
-                .local
-                .local_path_for_remote(candidate.remote_path.as_str());
-            match self
-                .local
-                .remove_local_dir_if_exists(local_path.as_str())
-                .await
-            {
-                Ok(()) => updates.push(LibraryMediaUpdate {
-                    path: local_path,
-                    kind: LibraryMediaUpdateKind::Deleted,
-                }),
-                Err(error) => {
-                    result = Err(error);
+
+        for target in targets {
+            match self.delete_single_target(target).await {
+                Ok(update) => updates.push(update),
+                Err(err) => {
+                    result = Err(err);
                     break;
                 }
             }
         }
+
         notify_library_updates(self.notifier.as_ref(), &updates).await;
         result
     }
+
+    async fn delete_single_target(
+        &self,
+        target: &DeleteMediaTarget,
+    ) -> AppResult<LibraryMediaUpdate> {
+        let initial_tree = self.resolve_target_tree(target).await?;
+        let media_type = initial_tree.item.media_type;
+        let tmdb_id = initial_tree.item.tmdb_id;
+        let mut lock_drive_ids = collect_tree_drive_ids(&initial_tree);
+
+        loop {
+            let drive_refs: Vec<&str> = lock_drive_ids.iter().map(String::as_str).collect();
+            let (_drive_guards, _media_guard) = self
+                .locks
+                .acquire_drives_and_media(&drive_refs, media_type, tmdb_id)
+                .await?;
+
+            let Some(locked_tree) = self.repo.get_media_item_tree(media_type, tmdb_id).await?
+            else {
+                return Err(AppError::NotFound(format!(
+                    "media item ({media_type}, {tmdb_id}) not found"
+                )));
+            };
+
+            let actual_drive_ids = collect_tree_drive_ids(&locked_tree);
+            if !actual_drive_ids.is_subset(&lock_drive_ids) {
+                lock_drive_ids.extend(actual_drive_ids);
+                continue;
+            }
+
+            return self.execute_locked_delete(&locked_tree).await;
+        }
+    }
+
+    async fn resolve_target_tree(&self, target: &DeleteMediaTarget) -> AppResult<MediaItemTree> {
+        match target {
+            DeleteMediaTarget::MediaItemId {
+                media_item_id,
+                expected_relative_path,
+            } => {
+                if *media_item_id <= 0 {
+                    return Err(AppError::InvalidParameter(
+                        "media_item_id must be positive".to_owned(),
+                    ));
+                }
+                let expected_norm = match expected_relative_path {
+                    Some(raw) => {
+                        let norm = normalize_relative_path(raw)?;
+                        ensure_media_relative_path(&norm)?;
+                        Some(norm)
+                    }
+                    None => None,
+                };
+                let tree = self
+                    .repo
+                    .get_media_item_tree_by_id(*media_item_id)
+                    .await?
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!("media item {media_item_id} not found"))
+                    })?;
+                if let Some(expected) = expected_norm {
+                    let actual = normalize_relative_path(&tree.item.library_dir_rel_path)?;
+                    if actual != expected {
+                        return Err(AppError::InvalidParameter(format!(
+                            "relative_path '{expected}' does not match media item {media_item_id} ('{actual}')"
+                        )));
+                    }
+                }
+                Ok(tree)
+            }
+            DeleteMediaTarget::Tmdb {
+                media_type,
+                tmdb_id,
+            } => self
+                .repo
+                .get_media_item_tree(*media_type, *tmdb_id)
+                .await?
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("media item ({media_type}, {tmdb_id}) not found"))
+                }),
+            DeleteMediaTarget::RelativePath { relative_path } => {
+                let norm = normalize_relative_path(relative_path)?;
+                ensure_media_relative_path(&norm)?;
+                let summaries = self.repo.list_media_items().await?;
+                let matched = summaries
+                    .into_iter()
+                    .find(|summary| {
+                        normalize_relative_path(&summary.item.library_dir_rel_path)
+                            .is_ok_and(|path| path == norm)
+                    })
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!("media directory not found: {norm}"))
+                    })?;
+                self.repo
+                    .get_media_item_tree_by_id(matched.item.id)
+                    .await?
+                    .ok_or_else(|| AppError::NotFound(format!("media directory not found: {norm}")))
+            }
+        }
+    }
+
+    async fn execute_locked_delete(&self, tree: &MediaItemTree) -> AppResult<LibraryMediaUpdate> {
+        let bound_records = collect_bound_records(tree);
+        let mut files_by_drive: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for record in &bound_records {
+            let ids = files_by_drive
+                .entry(record.drive_file.drive_id.clone())
+                .or_default();
+            if !ids.contains(&record.drive_file.remote_file_id) {
+                ids.push(record.drive_file.remote_file_id.clone());
+            }
+        }
+
+        let mut registered_drives: Vec<(String, RegisteredDrive, Vec<String>)> =
+            Vec::with_capacity(files_by_drive.len());
+        for (drive_id, file_ids) in files_by_drive {
+            let registered = self.drives.get_drive(&drive_id).ok_or_else(|| {
+                AppError::NotFound(format!("library drive '{drive_id}' not found in registry"))
+            })?;
+            registered_drives.push((drive_id, registered, file_ids));
+        }
+
+        for (drive_id, registered, file_ids) in &registered_drives {
+            if !file_ids.is_empty() {
+                registered.gateway.trash_library_files(file_ids).await?;
+            }
+
+            let remote_media_dir =
+                join_remote_subpath(&registered.remote_path, &tree.item.library_dir_rel_path);
+            self.trash_empty_remote_media_dir_if_cached(drive_id, registered, &remote_media_dir)
+                .await;
+        }
+
+        self.repo.delete_media_item(tree.item.id).await?;
+
+        for (drive_id, registered, _) in &registered_drives {
+            let remote_media_dir =
+                join_remote_subpath(&registered.remote_path, &tree.item.library_dir_rel_path);
+            self.repo
+                .invalidate_drive_dir_subtree(drive_id, &remote_media_dir)
+                .await?;
+            registered
+                .gateway
+                .invalidate_dir_cache("", &remote_media_dir)
+                .await;
+        }
+
+        let path_mapper = SyncPathMapper::new("", &self.local_path);
+        for record in &bound_records {
+            let local_file = match record.library_file.file_role {
+                LibraryFileRole::Video => path_mapper.logical_rel_to_local_strm_path(
+                    &record.library_file.logical_rel_path,
+                    &record.library_file.extension,
+                ),
+                LibraryFileRole::Subtitle => {
+                    path_mapper.logical_rel_to_local_path(&record.library_file.logical_rel_path)
+                }
+            };
+            self.file_store
+                .remove_file_if_exists(local_file.as_str())
+                .await?;
+        }
+
+        let local_media_dir =
+            path_mapper.logical_rel_to_local_path(&tree.item.library_dir_rel_path);
+        self.file_store
+            .remove_dir_all_if_exists(local_media_dir.as_str())
+            .await?;
+
+        Ok(LibraryMediaUpdate {
+            path: local_media_dir,
+            kind: LibraryMediaUpdateKind::Deleted,
+        })
+    }
+
+    async fn trash_empty_remote_media_dir_if_cached(
+        &self,
+        drive_id: &str,
+        drive: &RegisteredDrive,
+        remote_media_dir: &str,
+    ) {
+        let Ok(Some(media_dir_id)) = self
+            .repo
+            .resolve_drive_dir_id(drive_id, remote_media_dir)
+            .await
+        else {
+            return;
+        };
+
+        match is_remote_dir_empty_of_files(drive.gateway.as_ref(), &media_dir_id).await {
+            Ok(true) => {
+                if let Err(err) = drive
+                    .gateway
+                    .trash_library_files(std::slice::from_ref(&media_dir_id))
+                    .await
+                {
+                    warn!(
+                        drive_id,
+                        remote_media_dir,
+                        error = %err,
+                        "Failed to trash empty remote media directory after deleting files"
+                    );
+                } else {
+                    drive
+                        .gateway
+                        .invalidate_dir_cache(&media_dir_id, remote_media_dir)
+                        .await;
+                }
+            }
+            Ok(false) => {}
+            Err(err) => {
+                warn!(
+                    drive_id,
+                    remote_media_dir,
+                    error = %err,
+                    "Failed to inspect remote media directory emptiness after deleting files"
+                );
+            }
+        }
+    }
+
+    fn summary_to_candidate(&self, summary: MediaItemSummary) -> MediaDeleteCandidate {
+        let display_name =
+            display_name_from_rel_path(&summary.item.library_dir_rel_path, &summary.item.title);
+        let drives = self.drive_badges(&summary.drive_ids);
+        MediaDeleteCandidate {
+            media_item_id: summary.item.id,
+            media_type: summary.item.media_type,
+            tmdb_id: summary.item.tmdb_id,
+            title: summary.item.title,
+            year: summary.item.year,
+            relative_path: summary.item.library_dir_rel_path,
+            display_name,
+            library_file_count: summary.library_file_count,
+            drive_ids: summary.drive_ids,
+            drives,
+        }
+    }
+
+    fn tree_to_candidate(&self, tree: &MediaItemTree) -> MediaDeleteCandidate {
+        let drive_ids: Vec<String> = collect_tree_drive_ids(tree).into_iter().collect();
+        let file_count = u64::try_from(collect_bound_records(tree).len()).unwrap_or(u64::MAX);
+        let display_name =
+            display_name_from_rel_path(&tree.item.library_dir_rel_path, &tree.item.title);
+        let drives = self.drive_badges(&drive_ids);
+        MediaDeleteCandidate {
+            media_item_id: tree.item.id,
+            media_type: tree.item.media_type,
+            tmdb_id: tree.item.tmdb_id,
+            title: tree.item.title.clone(),
+            year: tree.item.year.clone(),
+            relative_path: tree.item.library_dir_rel_path.clone(),
+            display_name,
+            library_file_count: file_count,
+            drive_ids,
+            drives,
+        }
+    }
+
+    fn drive_badges(&self, drive_ids: &[String]) -> Vec<MediaDriveBadge> {
+        drive_ids
+            .iter()
+            .map(|drive_id| match self.drives.get_drive(drive_id) {
+                Some(registered) => MediaDriveBadge {
+                    drive_id: registered.drive_id,
+                    drive_name: registered.name,
+                    provider: Some(registered.provider),
+                },
+                None => MediaDriveBadge {
+                    drive_id: drive_id.clone(),
+                    drive_name: drive_id.clone(),
+                    provider: None,
+                },
+            })
+            .collect()
+    }
 }
 
-fn is_deletable_media_name(name: &str) -> bool {
-    name.contains("tmdb-")
+async fn is_remote_dir_empty_of_files(
+    gateway: &dyn crate::application::ports::LibraryGateway,
+    root_dir_id: &str,
+) -> AppResult<bool> {
+    let mut stack = vec![root_dir_id.to_owned()];
+    let mut visited = BTreeSet::new();
+    while let Some(dir_id) = stack.pop() {
+        if !visited.insert(dir_id.clone()) {
+            continue;
+        }
+        let children = gateway.list_library_files(&dir_id).await?;
+        for child in children {
+            if !child.is_dir {
+                return Ok(false);
+            }
+            stack.push(child.file_id);
+        }
+    }
+    Ok(true)
 }
 
-fn candidate_from_relative_path(
-    dir_id: i64,
-    relative_path: &str,
-    root_path: &str,
-) -> AppResult<MediaDeleteCandidate> {
-    let relative_path = normalize_relative_path(relative_path)?;
-    let display_name = relative_path
+fn collect_bound_records(
+    tree: &MediaItemTree,
+) -> Vec<&crate::application::ports::LibraryFileWithDriveRecord> {
+    let mut out = Vec::with_capacity(tree.movie_files.len());
+    out.extend(tree.movie_files.iter());
+    for season in &tree.seasons {
+        for episode in &season.episodes {
+            out.extend(episode.files.iter());
+        }
+    }
+    out
+}
+
+fn collect_tree_drive_ids(tree: &MediaItemTree) -> BTreeSet<String> {
+    collect_bound_records(tree)
+        .into_iter()
+        .map(|rec| rec.drive_file.drive_id.clone())
+        .collect()
+}
+
+fn display_name_from_rel_path(rel_path: &str, fallback_title: &str) -> String {
+    rel_path
+        .trim()
+        .trim_matches('/')
         .rsplit('/')
         .next()
-        .unwrap_or(relative_path.as_str())
-        .to_owned();
-    if !is_deletable_media_name(&display_name) {
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_title)
+        .to_owned()
+}
+
+fn ensure_media_relative_path(relative_path: &str) -> AppResult<()> {
+    let display_name = relative_path.rsplit('/').next().unwrap_or(relative_path);
+    if !display_name.contains("tmdb-") {
         return Err(AppError::InvalidParameter(format!(
             "not a media directory: {relative_path}"
         )));
     }
-
-    let remote_path = if root_path == "/" {
-        format!("/{relative_path}")
-    } else {
-        format!("{root_path}/{relative_path}")
-    };
-
-    Ok(MediaDeleteCandidate {
-        dir_id,
-        remote_path,
-        relative_path,
-        display_name,
-    })
+    Ok(())
 }
 
-fn normalize_relative_path(path: &str) -> AppResult<String> {
+pub(crate) fn normalize_relative_path(path: &str) -> AppResult<String> {
     let trimmed = path.trim().trim_matches('/');
     if trimmed.is_empty() {
         return Err(AppError::InvalidParameter(
@@ -212,436 +600,18 @@ fn normalize_relative_path(path: &str) -> AppResult<String> {
     Ok(parts.join("/"))
 }
 
-fn to_candidate(record: MediaDirectoryRecord, root_path: &str) -> Option<MediaDeleteCandidate> {
-    let normalized_remote_path = normalize_root_path(record.remote_path.as_str());
-    let relative_path = strip_root_prefix(normalized_remote_path.as_str(), root_path)?.to_owned();
-
-    Some(MediaDeleteCandidate {
-        dir_id: record.dir_id,
-        remote_path: normalized_remote_path,
-        relative_path,
-        display_name: record.display_name,
-    })
-}
-
-fn strip_root_prefix<'a>(path: &'a str, root_path: &str) -> Option<&'a str> {
-    if root_path == "/" {
-        let relative = path.trim_start_matches('/');
-        return (!relative.is_empty()).then_some(relative);
-    }
-
-    let remainder = path.strip_prefix(root_path)?;
-    let relative = remainder.strip_prefix('/')?;
-    (!relative.is_empty()).then_some(relative)
-}
-
-fn normalize_root_path(path: &str) -> String {
-    let trimmed = path.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        "/".to_string()
-    } else if trimmed.starts_with('/') {
-        trimmed.to_owned()
+fn join_remote_subpath(remote_root: &str, rel_path: &str) -> String {
+    let norm_root = normalize_remote_path(remote_root);
+    let clean_rel = rel_path.trim().trim_matches('/');
+    if clean_rel.is_empty() {
+        norm_root
+    } else if norm_root == "/" {
+        format!("/{clean_rel}")
     } else {
-        format!("/{trimmed}")
+        format!("{norm_root}/{clean_rel}")
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use super::*;
-    use crate::application::ports::{
-        FileStore, LocalEntry, MediaDirectoryRecord, NoopLibraryUpdateNotifier,
-        library_update::test_support::RecordingLibraryUpdateNotifier,
-    };
-    use crate::domain::import::LibraryFile;
-    use crate::domain::share::FileHash;
-
-    #[derive(Clone, Default)]
-    struct FakeLibraryGateway {
-        records: Arc<Vec<MediaDirectoryRecord>>,
-        trashed: Arc<Mutex<Vec<Vec<i64>>>>,
-        root_path: Option<String>,
-        root_id: Option<i64>,
-        children: Arc<std::collections::HashMap<i64, Vec<LibraryFile>>>,
-        path_lookups: Arc<Mutex<Vec<String>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl LibraryGateway for FakeLibraryGateway {
-        async fn list_library_files(&self, dir_id: i64) -> AppResult<Vec<LibraryFile>> {
-            Ok(self.children.get(&dir_id).cloned().unwrap_or_default())
-        }
-
-        async fn get_library_dir_id_by_path(&self, path: &str) -> AppResult<Option<i64>> {
-            self.path_lookups.lock().unwrap().push(path.to_owned());
-            if self.root_path.as_deref() == Some(path) {
-                return Ok(self.root_id);
-            }
-            Ok(None)
-        }
-
-        async fn ensure_dir(&self, _path: &str) -> AppResult<i64> {
-            unimplemented!()
-        }
-
-        async fn list_library_dir_ids(
-            &self,
-            _dir_id: i64,
-        ) -> AppResult<std::collections::HashMap<String, i64>> {
-            unimplemented!()
-        }
-
-        async fn mkdir_library_dir(
-            &self,
-            _parent_dir_id: i64,
-            _folder_name: &str,
-        ) -> AppResult<i64> {
-            unimplemented!()
-        }
-
-        async fn trash_library_files(&self, file_ids: &[i64]) -> AppResult<()> {
-            self.trashed.lock().unwrap().push(file_ids.to_vec());
-            Ok(())
-        }
-
-        async fn upload(
-            &self,
-            _parent_dir_id: i64,
-            _file_name: &str,
-            _hash: &FileHash,
-            _size: u64,
-        ) -> AppResult<Option<i64>> {
-            unimplemented!()
-        }
-
-        async fn download_library_file(&self, _file_id: i64, _local_path: &str) -> AppResult<()> {
-            unimplemented!()
-        }
-
-        async fn search_media_dirs(&self, _keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>> {
-            Ok(self.records.as_ref().clone())
-        }
-    }
-
-    #[derive(Clone, Default)]
-    struct RecordingFileStore {
-        removed_dirs: Arc<Mutex<Vec<String>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl FileStore for RecordingFileStore {
-        async fn read_to_string_if_exists(&self, _path: &str) -> AppResult<Option<String>> {
-            Ok(None)
-        }
-        async fn metadata_len_if_exists(&self, _path: &str) -> AppResult<Option<u64>> {
-            Ok(None)
-        }
-        async fn ensure_parent_dir(&self, _path: &str) -> AppResult<()> {
-            Ok(())
-        }
-        async fn write(&self, _path: &str, _content: &[u8]) -> AppResult<()> {
-            Ok(())
-        }
-        async fn read_dir(&self, _path: &str) -> AppResult<Vec<LocalEntry>> {
-            Ok(Vec::new())
-        }
-        async fn remove_file(&self, _path: &str) -> AppResult<()> {
-            Ok(())
-        }
-        async fn remove_dir_all(&self, _path: &str) -> AppResult<()> {
-            Ok(())
-        }
-        async fn remove_file_if_exists(&self, _path: &str) -> AppResult<()> {
-            Ok(())
-        }
-        async fn remove_dir_all_if_exists(&self, path: &str) -> AppResult<()> {
-            self.removed_dirs.lock().unwrap().push(path.to_owned());
-            Ok(())
-        }
-    }
-
-    fn local_store(file_store: RecordingFileStore) -> ImportLocalStore {
-        ImportLocalStore::new(
-            file_store,
-            "/remote".into(),
-            "/local".into(),
-            "http://d".into(),
-        )
-    }
-
-    #[tokio::test]
-    async fn search_candidates_keeps_tmdb_dirs_under_root() {
-        let service = DeleteMediaService::new(
-            FakeLibraryGateway {
-                records: Arc::new(vec![
-                    MediaDirectoryRecord {
-                        dir_id: 1,
-                        display_name: "Breaking Bad (2008) {tmdb-1396}".to_string(),
-                        remote_path: "/remote/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}"
-                            .to_string(),
-                    },
-                    MediaDirectoryRecord {
-                        dir_id: 2,
-                        display_name: "not-media".to_string(),
-                        remote_path: "/remote/misc/not-media".to_string(),
-                    },
-                    MediaDirectoryRecord {
-                        dir_id: 3,
-                        display_name: "Alien (1979) {tmdb-348}".to_string(),
-                        remote_path: "/other/电影/欧美/Alien (1979) {tmdb-348}".to_string(),
-                    },
-                ]),
-                ..FakeLibraryGateway::default()
-            },
-            local_store(RecordingFileStore::default()),
-            "/remote".to_string(),
-            std::sync::Arc::new(NoopLibraryUpdateNotifier),
-        );
-
-        let candidates = service.search_candidates("bad").await.unwrap();
-
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].dir_id, 1);
-        assert_eq!(
-            candidates[0].relative_path,
-            "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}"
-        );
-    }
-
-    #[tokio::test]
-    async fn search_candidates_rejects_paths_outside_root_with_same_text_prefix() {
-        let service = DeleteMediaService::new(
-            FakeLibraryGateway {
-                records: Arc::new(vec![MediaDirectoryRecord {
-                    dir_id: 1,
-                    display_name: "Breaking Bad (2008) {tmdb-1396}".to_string(),
-                    remote_path: "/remote_backup/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}"
-                        .to_string(),
-                }]),
-                ..FakeLibraryGateway::default()
-            },
-            local_store(RecordingFileStore::default()),
-            "/remote".to_string(),
-            std::sync::Arc::new(NoopLibraryUpdateNotifier),
-        );
-
-        let candidates = service.search_candidates("bad").await.unwrap();
-
-        assert!(candidates.is_empty());
-    }
-
-    fn dir_file(file_id: i64, file_name: &str) -> LibraryFile {
-        LibraryFile {
-            file_id,
-            file_name: file_name.to_owned(),
-            is_dir: true,
-            size: 0,
-            hash: String::new(),
-        }
-    }
-
-    fn file_entry(file_id: i64, file_name: &str) -> LibraryFile {
-        LibraryFile {
-            file_id,
-            file_name: file_name.to_owned(),
-            is_dir: false,
-            size: 10,
-            hash: String::new(),
-        }
-    }
-
-    fn browse_gateway() -> FakeLibraryGateway {
-        let mut children = std::collections::HashMap::new();
-        children.insert(
-            1,
-            vec![
-                file_entry(11, "readme.txt"),
-                dir_file(3, "电视剧"),
-                dir_file(2, "电影"),
-            ],
-        );
-        children.insert(2, vec![dir_file(21, "欧美"), dir_file(22, "国产")]);
-        children.insert(
-            21,
-            vec![
-                dir_file(211, "Inception (2010) {tmdb-27205}"),
-                file_entry(212, "notes.txt"),
-                dir_file(213, "misc"),
-            ],
-        );
-        FakeLibraryGateway {
-            root_path: Some("/remote".into()),
-            root_id: Some(1),
-            children: Arc::new(children),
-            ..FakeLibraryGateway::default()
-        }
-    }
-
-    #[tokio::test]
-    async fn list_children_resolves_root_path_only_when_parent_id_is_absent() {
-        let library = browse_gateway();
-        let service = DeleteMediaService::new(
-            library.clone(),
-            local_store(RecordingFileStore::default()),
-            "/remote".to_string(),
-            std::sync::Arc::new(NoopLibraryUpdateNotifier),
-        );
-
-        let root_entries = service.list_children(None).await.unwrap();
-        assert_eq!(
-            library.path_lookups.lock().unwrap().as_slice(),
-            &["/remote".to_string()]
-        );
-        assert_eq!(
-            root_entries,
-            vec![
-                MediaDirEntry {
-                    dir_id: 2,
-                    display_name: "电影".into(),
-                    deletable: false,
-                },
-                MediaDirEntry {
-                    dir_id: 3,
-                    display_name: "电视剧".into(),
-                    deletable: false,
-                },
-            ]
-        );
-
-        let child_entries = service.list_children(Some(21)).await.unwrap();
-        assert_eq!(library.path_lookups.lock().unwrap().len(), 1);
-        assert_eq!(
-            child_entries,
-            vec![
-                MediaDirEntry {
-                    dir_id: 211,
-                    display_name: "Inception (2010) {tmdb-27205}".into(),
-                    deletable: true,
-                },
-                MediaDirEntry {
-                    dir_id: 213,
-                    display_name: "misc".into(),
-                    deletable: false,
-                },
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn list_children_returns_not_found_when_root_is_missing() {
-        let service = DeleteMediaService::new(
-            FakeLibraryGateway::default(),
-            local_store(RecordingFileStore::default()),
-            "/remote".to_string(),
-            std::sync::Arc::new(NoopLibraryUpdateNotifier),
-        );
-
-        let err = service.list_children(None).await.unwrap_err();
-        assert!(matches!(err, AppError::NotFound(_)));
-    }
-
-    #[tokio::test]
-    async fn delete_dirs_trashes_all_ids_once_and_removes_local_dirs() {
-        let library = FakeLibraryGateway::default();
-        let file_store = RecordingFileStore::default();
-        let notifier = RecordingLibraryUpdateNotifier::default();
-        let service = DeleteMediaService::new(
-            library.clone(),
-            local_store(file_store.clone()),
-            "/remote".to_string(),
-            std::sync::Arc::new(notifier.clone()),
-        );
-
-        service
-            .delete_dirs(&[
-                MediaDirDeleteItem {
-                    dir_id: 77,
-                    relative_path: "电影/欧美/Inception (2010) {tmdb-27205}".into(),
-                },
-                MediaDirDeleteItem {
-                    dir_id: 88,
-                    relative_path: "电视剧/欧美/Breaking Bad (2008) {tmdb-1396}".into(),
-                },
-            ])
-            .await
-            .unwrap();
-
-        assert_eq!(library.trashed.lock().unwrap().as_slice(), &[vec![77, 88]]);
-        assert_eq!(
-            file_store.removed_dirs.lock().unwrap().as_slice(),
-            &[
-                String::from("/local/电影/欧美/Inception (2010) {tmdb-27205}"),
-                String::from("/local/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}"),
-            ]
-        );
-        assert_eq!(
-            notifier.batches(),
-            vec![vec![
-                LibraryMediaUpdate {
-                    path: "/local/电影/欧美/Inception (2010) {tmdb-27205}".to_string(),
-                    kind: LibraryMediaUpdateKind::Deleted,
-                },
-                LibraryMediaUpdate {
-                    path: "/local/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}".to_string(),
-                    kind: LibraryMediaUpdateKind::Deleted,
-                },
-            ]]
-        );
-    }
-
-    #[tokio::test]
-    async fn delete_dirs_succeeds_when_library_notify_fails() {
-        let notifier = RecordingLibraryUpdateNotifier::failing();
-        let service = DeleteMediaService::new(
-            FakeLibraryGateway::default(),
-            local_store(RecordingFileStore::default()),
-            "/remote".to_string(),
-            std::sync::Arc::new(notifier.clone()),
-        );
-
-        service
-            .delete_dirs(&[MediaDirDeleteItem {
-                dir_id: 77,
-                relative_path: "电影/欧美/Inception (2010) {tmdb-27205}".into(),
-            }])
-            .await
-            .unwrap();
-        assert_eq!(notifier.flat_updates().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn delete_dirs_rejects_empty_items_parent_paths_and_non_media_names() {
-        let library = FakeLibraryGateway::default();
-        let service = DeleteMediaService::new(
-            library.clone(),
-            local_store(RecordingFileStore::default()),
-            "/remote".to_string(),
-            std::sync::Arc::new(NoopLibraryUpdateNotifier),
-        );
-
-        let empty = service.delete_dirs(&[]).await.unwrap_err();
-        assert!(matches!(empty, AppError::InvalidParameter(_)));
-
-        let parent = service
-            .delete_dirs(&[MediaDirDeleteItem {
-                dir_id: 2,
-                relative_path: "电影/../Inception (2010) {tmdb-27205}".into(),
-            }])
-            .await
-            .unwrap_err();
-        assert!(matches!(parent, AppError::InvalidParameter(_)));
-
-        let category = service
-            .delete_dirs(&[MediaDirDeleteItem {
-                dir_id: 2,
-                relative_path: "电影/欧美".into(),
-            }])
-            .await
-            .unwrap_err();
-        assert!(matches!(category, AppError::InvalidParameter(_)));
-
-        assert!(library.trashed.lock().unwrap().is_empty());
-    }
-}
+#[path = "delete_media_tests.rs"]
+mod tests;

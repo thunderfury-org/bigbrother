@@ -345,11 +345,25 @@ export async function rescanSubscription(id: number): Promise<SubscriptionRescan
 
 // ── Media dirs ──
 
+export interface MediaDriveBadge {
+  drive_id: string;
+  drive_name: string;
+  provider?: DriveProviderKind;
+}
+
 export interface MediaDirItem {
-  dir_id: number;
+  dir_id: string;
   display_name: string;
   deletable: boolean;
   relative_path?: string;
+  media_item_id?: number;
+  media_type?: 'movie' | 'tv';
+  tmdb_id?: number;
+  title?: string;
+  year?: string;
+  library_file_count?: number;
+  drive_ids?: string[];
+  drives?: MediaDriveBadge[];
 }
 
 export interface MediaDirPage {
@@ -357,13 +371,16 @@ export interface MediaDirPage {
 }
 
 export interface MediaDirDeleteItem {
-  dir_id: number;
-  relative_path: string;
+  dir_id?: string;
+  relative_path?: string;
+  media_item_id?: number;
+  media_type?: 'movie' | 'tv';
+  tmdb_id?: number;
 }
 
-export async function listMediaDirs(parentId?: number | null): Promise<MediaDirPage> {
+export async function listMediaDirs(parentId?: string | null): Promise<MediaDirPage> {
   const params = new URLSearchParams();
-  if (parentId != null) params.set('parent_id', String(parentId));
+  if (parentId != null && parentId !== '') params.set('parent_id', parentId);
   const qs = params.toString();
   return fetchJson<MediaDirPage>(qs ? `/api/media-dirs?${qs}` : '/api/media-dirs');
 }
@@ -389,14 +406,50 @@ export async function deleteMediaDirs(items: MediaDirDeleteItem[]): Promise<void
 
 export type LibrarySyncStatusName = 'idle' | 'running' | 'succeeded' | 'failed';
 
+export interface DriveSyncOutcome {
+  drive_id: string;
+  drive_name: string;
+  priority: number;
+  status: 'succeeded' | 'failed';
+  scanned_files: number;
+  upserted_files: number;
+  pruned_files: number;
+  error?: string | null;
+}
+
+export interface MediaConflictCandidate {
+  drive_id: string;
+  drive_name: string;
+  drive_priority: number;
+  remote_path: string;
+  size: number;
+}
+
+export interface MediaSyncConflict {
+  media_type: 'movie' | 'tv';
+  tmdb_id: number;
+  season_number: number | null;
+  episode_number: number | null;
+  file_role: 'video' | 'subtitle';
+  winner_drive_id: string;
+  winner_logical_rel_path: string;
+  winner_size: number;
+  candidates: MediaConflictCandidate[];
+}
+
 export interface LibrarySyncStatus {
   status: LibrarySyncStatusName;
   started_at: string | null;
   finished_at: string | null;
+  target_drive_id?: string | null;
   created: number;
   modified: number;
   deleted: number;
   unchanged: number;
+  skipped_unmatched?: number;
+  conflict_count?: number;
+  conflicts?: MediaSyncConflict[];
+  drives?: DriveSyncOutcome[];
   error?: string;
 }
 
@@ -404,8 +457,15 @@ export async function getLibrarySync(): Promise<LibrarySyncStatus> {
   return fetchJson<LibrarySyncStatus>('/api/library/sync');
 }
 
-export async function startLibrarySync(): Promise<LibrarySyncStatus> {
-  const res = await fetch('/api/library/sync', { method: 'POST' });
+export async function startLibrarySync(driveId?: string): Promise<LibrarySyncStatus> {
+  const init: RequestInit = driveId
+    ? {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ drive_id: driveId }),
+      }
+    : { method: 'POST' };
+  const res = await fetch('/api/library/sync', init);
   if (res.ok || res.status === 409) {
     return (await res.json()) as LibrarySyncStatus;
   }
@@ -425,10 +485,53 @@ export type SecretUpdate =
   | { action: 'set'; value: string }
   | { action: 'clear' };
 
-export interface Pan123ConfigView {
-  username: string;
-  password: SecretStatus;
-  auth_server_base_url: string;
+export type DriveProviderKind = 'pan123' | 'pan115' | 'quark';
+
+export interface DriveConfigBase {
+  id: string;
+  name: string;
+  enabled: boolean;
+  priority: number;
+  remote_path: string;
+}
+
+export type DriveConfigView =
+  | (DriveConfigBase & {
+      provider: 'pan123';
+      username: string;
+      password: SecretStatus;
+      auth_server_base_url: string;
+    })
+  | (DriveConfigBase & {
+      provider: 'pan115';
+      client_id: string;
+      refresh_token: SecretStatus;
+      cookie: SecretStatus;
+    })
+  | (DriveConfigBase & {
+      provider: 'quark';
+      cookie: SecretStatus;
+    });
+
+export type Pan123DriveConfigView = Extract<DriveConfigView, { provider: 'pan123' }>;
+
+export interface DriveListResponse {
+  drives: DriveConfigView[];
+}
+
+export interface DrivePatch {
+  id?: string;
+  name: string;
+  provider: DriveProviderKind;
+  enabled?: boolean;
+  priority?: number;
+  remote_path: string;
+  username?: string;
+  password?: SecretUpdate;
+  auth_server_base_url?: string | null;
+  client_id?: string;
+  refresh_token?: SecretUpdate;
+  cookie?: SecretUpdate;
 }
 
 export interface Pan115ConfigView {
@@ -458,7 +561,6 @@ export interface TelegramConfigView {
 }
 
 export interface LibraryConfigView {
-  remote_path: string;
   local_path: string;
 }
 
@@ -498,7 +600,7 @@ export interface ConsoleConfigView {
 }
 
 export interface ConfigSectionsView {
-  pan123: Pan123ConfigView;
+  drives: DriveConfigView[];
   pan115: Pan115ConfigView;
   pan1: Pan1ConfigView;
   tmdb: TmdbConfigView;
@@ -519,7 +621,7 @@ export interface ConfigResponse {
 }
 
 export type EditableConfigSection =
-  | 'pan123'
+  | 'drives'
   | 'pan115'
   | 'pan1'
   | 'tmdb'
@@ -531,10 +633,8 @@ export type EditableConfigSection =
   | 'emby_proxy';
 
 export interface ConfigSectionUpdateMap {
-  pan123: {
-    username: string;
-    password: SecretUpdate;
-    auth_server_base_url: string;
+  drives: {
+    drives: DrivePatch[];
   };
   pan115: {
     request_interval_ms: number;
@@ -558,7 +658,6 @@ export interface ConfigSectionUpdateMap {
     api_url: string | null;
   };
   library: {
-    remote_path: string;
     local_path: string;
   };
   emby: {
@@ -602,7 +701,61 @@ export async function updateConfigSection<K extends EditableConfigSection>(
   return (await res.json()) as ConfigResponse;
 }
 
-// ── Drive Auth (Pan123) ──
+export async function listDrives(): Promise<DriveListResponse> {
+  return fetchJson<DriveListResponse>('/api/drives');
+}
+
+export async function createDrive(payload: DrivePatch): Promise<ConfigResponse> {
+  const res = await fetch('/api/drives', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as ConfigResponse;
+}
+
+export async function updateDrive(driveId: string, payload: DrivePatch): Promise<ConfigResponse> {
+  const res = await fetch(`/api/drives/${encodeURIComponent(driveId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as ConfigResponse;
+}
+
+export async function deleteDrive(driveId: string): Promise<ConfigResponse> {
+  const res = await fetch(`/api/drives/${encodeURIComponent(driveId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as ConfigResponse;
+}
+
+export async function reorderDrives(driveIds: string[]): Promise<ConfigResponse> {
+  const res = await fetch('/api/drives/reorder', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ drive_ids: driveIds }),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as ConfigResponse;
+}
+
+// ── Drive Auth (per-drive) ──
 
 export type DriveAuthorizationState =
   | 'unconfigured'
@@ -621,13 +774,46 @@ export interface DriveAuthLastCheck {
   root_entry_count: number | null;
 }
 
-export interface Pan123AuthStatus {
+export interface DriveAuthStatus {
   credentials_configured: boolean;
   status: DriveAuthorizationState;
   expires_at: string | null;
   has_refresh_token: boolean;
+  has_cookie: boolean;
   last_check: DriveAuthLastCheck | null;
 }
+
+export type DriveQrAuthMode = 'hybrid' | 'openapi_only';
+
+export interface DriveQrSessionStart {
+  session_id: string;
+  mode: DriveQrAuthMode;
+  qrcode_url: string;
+  qrcode_svg: string;
+  expires_in: number;
+}
+
+export type DriveQrPollResult =
+  | { status: 'waiting'; drive_auth?: DriveAuthStatus | null }
+  | { status: 'scanned'; drive_auth?: DriveAuthStatus | null }
+  | {
+      status: 'confirmed';
+      mode: DriveQrAuthMode;
+      has_cookie: boolean;
+      drive_auth?: DriveAuthStatus | null;
+    }
+  | {
+      status: 'fallback_pkce';
+      mode: 'openapi_only';
+      qrcode_url: string;
+      qrcode_svg: string;
+      error?: string | null;
+      drive_auth?: DriveAuthStatus | null;
+    }
+  | { status: 'expired'; drive_auth?: DriveAuthStatus | null }
+  | { status: 'canceled'; drive_auth?: DriveAuthStatus | null };
+
+export type Pan123AuthStatus = DriveAuthStatus;
 
 async function postJsonEmpty<T>(url: string): Promise<T> {
   const res = await fetch(url, { method: 'POST' });
@@ -638,20 +824,49 @@ async function postJsonEmpty<T>(url: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-export async function getPan123AuthStatus(): Promise<Pan123AuthStatus> {
-  return fetchJson<Pan123AuthStatus>('/api/drive/pan123/auth');
+export async function getDriveAuthStatus(driveId: string): Promise<DriveAuthStatus> {
+  return fetchJson<DriveAuthStatus>(`/api/drives/${encodeURIComponent(driveId)}/auth`);
 }
 
-export async function testPan123Auth(): Promise<Pan123AuthStatus> {
-  return postJsonEmpty<Pan123AuthStatus>('/api/drive/pan123/auth/test');
+export async function testDriveAuth(driveId: string): Promise<DriveAuthStatus> {
+  return postJsonEmpty<DriveAuthStatus>(`/api/drives/${encodeURIComponent(driveId)}/auth/test`);
 }
 
-export async function reauthorizePan123Auth(): Promise<Pan123AuthStatus> {
-  return postJsonEmpty<Pan123AuthStatus>('/api/drive/pan123/auth/reauthorize');
+export async function reauthorizeDriveAuth(driveId: string): Promise<DriveAuthStatus> {
+  return postJsonEmpty<DriveAuthStatus>(
+    `/api/drives/${encodeURIComponent(driveId)}/auth/reauthorize`,
+  );
 }
 
-export async function clearPan123AuthCache(): Promise<Pan123AuthStatus> {
-  return postJsonEmpty<Pan123AuthStatus>('/api/drive/pan123/auth/cache/clear');
+export async function clearDriveAuthCache(driveId: string): Promise<DriveAuthStatus> {
+  return postJsonEmpty<DriveAuthStatus>(
+    `/api/drives/${encodeURIComponent(driveId)}/auth/cache/clear`,
+  );
+}
+
+export async function startDriveQrAuth(
+  driveId: string,
+  openapiOnly = false,
+): Promise<DriveQrSessionStart> {
+  const res = await fetch(`/api/drives/${encodeURIComponent(driveId)}/auth/qrcode`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ openapi_only: openapiOnly }),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as DriveQrSessionStart;
+}
+
+export async function pollDriveQrAuth(
+  driveId: string,
+  sessionId: string,
+): Promise<DriveQrPollResult> {
+  return fetchJson<DriveQrPollResult>(
+    `/api/drives/${encodeURIComponent(driveId)}/auth/qrcode/${encodeURIComponent(sessionId)}`,
+  );
 }
 
 // ── Integration Connectivity Tests ──

@@ -135,15 +135,19 @@ mod tests {
         use crate::{
             application::{
                 import_local_store::ImportLocalStore,
+                library_locks::LibraryLockCoordinator,
                 ports::{
-                    ImportRecordFilter, ImportRecordPaging, ImportRecordRepository,
-                    NoopLibraryUpdateNotifier,
+                    DriveRegistry, DriveRegistryHandle, ImportRecordFilter, ImportRecordPaging,
+                    ImportRecordRepository, MediaLibraryRepo, NoopLibraryUpdateNotifier,
+                    RegisteredDrive,
                 },
             },
+            domain::drive::DriveProviderKind,
             infrastructure::{
                 client::{pan115, pan123, tmdb},
                 fs::tokio_file_store::TokioFileStore,
                 import::gateway::{PanLibraryGateway, TmdbMetadataGateway},
+                repo::media_library::SeaOrmMediaLibraryRepository,
                 share::{
                     pan115::Pan115ShareService, pan123::Pan123ShareService,
                     resolver::ShareResolverService,
@@ -153,13 +157,37 @@ mod tests {
             interface::runtime::{IdentifyService, ImportService, ShareResolverRuntimeService},
         };
 
+        struct SinglePan123DriveRegistry(RegisteredDrive);
+        impl DriveRegistry for SinglePan123DriveRegistry {
+            fn list_enabled_drives(&self) -> Vec<RegisteredDrive> {
+                vec![self.0.clone()]
+            }
+            fn get_drive(&self, drive_id: &str) -> Option<RegisteredDrive> {
+                (self.0.drive_id == drive_id).then(|| self.0.clone())
+            }
+        }
+
         let db = fresh_db().await;
         let repo = SeaOrmImportRecordRepository::new(db.clone());
         let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db.clone()));
         let pan123_client = pan123::Client::new("", "", "https://api.oplist.org", "/tmp/unused");
         let pan115_client = pan115::Client::new();
+        let drive_registry: DriveRegistryHandle =
+            Arc::new(SinglePan123DriveRegistry(RegisteredDrive {
+                drive_id: "pan123-main".to_owned(),
+                name: "Pan123".to_owned(),
+                provider: DriveProviderKind::Pan123,
+                priority: 100,
+                remote_path: "/remote".to_owned(),
+                capabilities: DriveProviderKind::Pan123.capabilities(),
+                gateway: Arc::new(PanLibraryGateway::new(pan123_client.clone())),
+            }));
+        let media_library: MediaLibraryRepo =
+            Arc::new(SeaOrmMediaLibraryRepository::new(db.clone()));
         let import_service = ImportService::new(
-            PanLibraryGateway::new(pan123_client.clone()),
+            drive_registry,
+            media_library,
+            LibraryLockCoordinator::new(),
             ImportLocalStore::new(
                 TokioFileStore,
                 "/remote".into(),

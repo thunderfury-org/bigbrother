@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use crate::{
     domain::{
@@ -9,25 +9,57 @@ use crate::{
     error::AppResult,
 };
 
-use super::MediaDirectoryRecord;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferSavedFile {
+    pub remote_file_id: String,
+    pub provider_meta_json: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareSaveFileRequest {
+    pub share_url: String,
+    pub source_file_id: Option<String>,
+    pub target_parent_dir_id: String,
+    pub target_file_name: String,
+    pub hash: FileHash,
+    pub size: u64,
+}
 
 #[async_trait::async_trait]
 pub trait LibraryGateway: Send + Sync {
-    async fn list_library_files(&self, dir_id: i64) -> AppResult<Vec<LibraryFile>>;
-    async fn get_library_dir_id_by_path(&self, path: &str) -> AppResult<Option<i64>>;
-    async fn ensure_dir(&self, path: &str) -> AppResult<i64>;
-    async fn list_library_dir_ids(&self, dir_id: i64) -> AppResult<HashMap<String, i64>>;
-    async fn mkdir_library_dir(&self, parent_dir_id: i64, folder_name: &str) -> AppResult<i64>;
-    async fn trash_library_files(&self, file_ids: &[i64]) -> AppResult<()>;
+    async fn list_library_files(&self, dir_id: &str) -> AppResult<Vec<LibraryFile>>;
+    async fn get_library_dir_id_by_path(&self, path: &str) -> AppResult<Option<String>>;
+    async fn ensure_dir(&self, path: &str) -> AppResult<String>;
+    async fn trash_library_files(&self, file_ids: &[String]) -> AppResult<()>;
     async fn upload(
         &self,
-        parent_dir_id: i64,
+        parent_dir_id: &str,
         file_name: &str,
         hash: &FileHash,
         size: u64,
-    ) -> AppResult<Option<i64>>;
-    async fn download_library_file(&self, file_id: i64, local_path: &str) -> AppResult<()>;
-    async fn search_media_dirs(&self, keyword: &str) -> AppResult<Vec<MediaDirectoryRecord>>;
+    ) -> AppResult<Option<String>>;
+    async fn save_from_share_with_meta(
+        &self,
+        request: &ShareSaveFileRequest,
+    ) -> AppResult<Option<TransferSavedFile>> {
+        Ok(self
+            .upload(
+                &request.target_parent_dir_id,
+                &request.target_file_name,
+                &request.hash,
+                request.size,
+            )
+            .await?
+            .map(|remote_file_id| TransferSavedFile {
+                remote_file_id,
+                provider_meta_json: None,
+            }))
+    }
+    fn is_share_save_ready(&self) -> bool {
+        true
+    }
+    async fn invalidate_dir_cache(&self, _dir_id: &str, _remote_path: &str) {}
+    async fn download_library_file(&self, file_id: &str, local_path: &str) -> AppResult<()>;
 }
 
 pub type LibraryGatewayHandle = Arc<dyn LibraryGateway>;

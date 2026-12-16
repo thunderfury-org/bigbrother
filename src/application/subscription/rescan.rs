@@ -4,7 +4,9 @@ use std::time::Duration;
 use crate::application::file_index::FileIndexService;
 use crate::application::file_index_import::identify_files_with_fallback;
 use crate::application::import::MetadataLookup;
-use crate::application::import::{ImportedMedia, MediaIdentifier, MediaImporter};
+use crate::application::import::{
+    ImportRouteContext, ImportedMedia, MediaIdentifier, MediaImporter,
+};
 use crate::application::ports::{SubscriptionRecord, SubscriptionRepository};
 use crate::application::recorded_import::{RecordedImportService, import_outcome_from};
 use crate::application::subscription::import_filter::media_matches_subscription;
@@ -142,7 +144,11 @@ pub(crate) async fn rescan_subscription(
                 Vec::new()
             } else {
                 importer
-                    .import_groups(filtered_groups, identified.unmatched)
+                    .import_groups_with_route(
+                        filtered_groups,
+                        identified.unmatched,
+                        ImportRouteContext::hash_only(),
+                    )
                     .await?
             };
             Ok(append_identify_failures(imported, &failed))

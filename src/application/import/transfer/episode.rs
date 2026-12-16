@@ -1,65 +1,71 @@
-use crate::domain::import::{
-    inner::TransferEpisodeArgs,
-    paths::get_year_from_date,
-    policy::{select_largest_media_file, should_skip_existing_media},
-};
+use crate::application::import::transfer_save::ImportTargetMedia;
+use crate::application::ports::{EpisodeSlotInput, LibraryFileWithDriveRecord, MediaItemUpsert};
+use crate::domain::import::{TvDetail, inner::MediaFile, paths::get_year_from_date};
+use crate::domain::library::import_paths::{get_subcategory, get_tv_category};
+use crate::domain::media::MediaType;
 use crate::error::AppResult;
-use tracing::info;
 
-use super::TransferWorkflow;
+use super::{ImportRouteContext, TransferWorkflow};
+
+pub(super) struct TransferEpisodePlan<'a> {
+    pub detail: &'a TvDetail,
+    pub season_number: u32,
+    pub episode_number: u32,
+    pub media_file: &'a MediaFile,
+    pub tv_rel_dir: &'a str,
+    pub season_rel_dir: &'a str,
+    pub existing_records: &'a [LibraryFileWithDriveRecord],
+    pub route: &'a ImportRouteContext,
+}
 
 impl TransferWorkflow {
     pub(super) async fn transfer_episode(
         &self,
-        args: &TransferEpisodeArgs<'_>,
+        args: &TransferEpisodePlan<'_>,
     ) -> AppResult<Option<(bool, u64)>> {
-        let media_file = select_largest_media_file(
-            args.files,
-            format!(
-                "tv series {} season {} episode {}",
-                args.detail.name, args.season_number, args.episode_number
-            )
-            .as_str(),
-        )?;
-
-        if args
-            .existing_episode_files
-            .get(&args.episode_number)
-            .is_some_and(|existing_files| should_skip_existing_media(existing_files, media_file))
-        {
-            info!(
-                "Skipping {} S{:02}E{:02} because an equal or larger file already exists in library",
-                args.detail.name, args.season_number, args.episode_number
-            );
-            return Ok(None);
-        }
-
+        let candidates =
+            self.candidate_drives_for_route(args.route, &args.media_file.video.hash)?;
+        let year = get_year_from_date(args.detail.first_air_date.as_str());
+        let genre_ids: Vec<u32> = args.detail.genres.iter().map(|g| g.id).collect();
+        let target = ImportTargetMedia {
+            media_item: MediaItemUpsert {
+                media_type: MediaType::Tv,
+                tmdb_id: args.detail.id,
+                title: args.detail.name.clone(),
+                original_title: (!args.detail.original_name.trim().is_empty())
+                    .then(|| args.detail.original_name.clone()),
+                year: (!year.trim().is_empty()).then(|| year.to_owned()),
+                category: Some(get_tv_category(&genre_ids).to_owned()),
+                subcategory: Some(get_subcategory(&args.detail.origin_country).to_owned()),
+                library_dir_rel_path: args.tv_rel_dir.to_owned(),
+            },
+            episode: Some(EpisodeSlotInput {
+                season_number: args.season_number,
+                season_rel_path: args.season_rel_dir.to_owned(),
+                episode_number: args.episode_number,
+                second_episode_number: args.media_file.metadata.second_episode_number,
+            }),
+        };
         let name_prefix = format!(
             "{}.{}.S{:02}E{:02}.",
-            args.detail.name,
-            get_year_from_date(args.detail.first_air_date.as_str()),
-            args.season_number,
-            args.episode_number
+            args.detail.name, year, args.season_number, args.episode_number
         );
-        let saved_filename = self
+        let saved = self
             .transfer_media_file(
-                args.season_full_path,
-                args.season_dir_id,
+                &candidates,
+                &target,
+                args.season_rel_dir,
                 name_prefix.as_str(),
-                media_file,
+                args.media_file,
+                args.route,
             )
             .await?;
 
-        match saved_filename {
-            Some(name) => {
-                self.cleanup_replaced_episode_files(
-                    args.season_full_path,
-                    args.existing_episode_files.get(&args.episode_number),
-                    name.as_str(),
-                )
-                .await?;
-
-                Ok(Some((true, media_file.video.size)))
+        match saved {
+            Some(saved) => {
+                self.cleanup_replaced_media_files(args.existing_records, &saved)
+                    .await?;
+                Ok(Some((true, args.media_file.video.size)))
             }
             None => Ok(Some((false, 0))),
         }

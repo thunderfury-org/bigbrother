@@ -46,6 +46,7 @@
   }: Props = $props();
 </script>
 
+<div class="settings-single-col">
 <SettingsSectionBand
   id="section-telegram"
   title="Telegram 机器人"
@@ -116,3 +117,4 @@
     result={integrationResults.telegram ?? null}
   />
 </SettingsSectionBand>
+</div>

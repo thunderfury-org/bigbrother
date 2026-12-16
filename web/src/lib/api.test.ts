@@ -1,5 +1,32 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { ApiError, clearPan123AuthCache, deleteMediaDirs, getConfig, getImport, getLibrarySync, getPan123AuthStatus, importCommunityThreads, importShareUrl, listImports, listMediaDirs, reauthorizePan123Auth, searchCommunityThreads, searchFiles, searchMediaDirs, startLibrarySync, testIntegrationConnection, testPan123Auth, updateConfigSection } from './api';
+import {
+  ApiError,
+  clearDriveAuthCache,
+  createDrive,
+  deleteDrive,
+  deleteMediaDirs,
+  getConfig,
+  getDriveAuthStatus,
+  getImport,
+  getLibrarySync,
+  importCommunityThreads,
+  importShareUrl,
+  listDrives,
+  listImports,
+  listMediaDirs,
+  pollDriveQrAuth,
+  reauthorizeDriveAuth,
+  reorderDrives,
+  searchCommunityThreads,
+  searchFiles,
+  searchMediaDirs,
+  startDriveQrAuth,
+  startLibrarySync,
+  testDriveAuth,
+  testIntegrationConnection,
+  updateConfigSection,
+  updateDrive,
+} from './api';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -178,7 +205,7 @@ describe('listMediaDirs', () => {
   test('serializes parent_id', async () => {
     const fetchMock = stubFetchOnce({ items: [] });
 
-    await listMediaDirs(12);
+    await listMediaDirs('12');
 
     const [url] = fetchMock.mock.calls[0];
     expect(url).toBe('/api/media-dirs?parent_id=12');
@@ -197,12 +224,18 @@ describe('searchMediaDirs', () => {
 });
 
 describe('deleteMediaDirs', () => {
-  test('posts items to /api/media-dirs/delete', async () => {
+  test('posts items including media_item_id, media_type, and tmdb_id to /api/media-dirs/delete', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);
 
     await deleteMediaDirs([
-      { dir_id: 21, relative_path: '电影/Inception (2010) {tmdb-27205}' },
+      {
+        dir_id: '21',
+        relative_path: '电影/Inception (2010) {tmdb-27205}',
+        media_item_id: 21,
+        media_type: 'movie',
+        tmdb_id: 27205,
+      },
     ]);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -210,15 +243,50 @@ describe('deleteMediaDirs', () => {
     expect(url).toBe('/api/media-dirs/delete');
     expect(init).toMatchObject({ method: 'POST' });
     expect(JSON.parse(String(init?.body))).toEqual({
-      items: [{ dir_id: 21, relative_path: '电影/Inception (2010) {tmdb-27205}' }],
+      items: [
+        {
+          dir_id: '21',
+          relative_path: '电影/Inception (2010) {tmdb-27205}',
+          media_item_id: 21,
+          media_type: 'movie',
+          tmdb_id: 27205,
+        },
+      ],
     });
+  });
+
+  test('listMediaDirs and searchMediaDirs preserve multi-drive badges', async () => {
+    const page = {
+      items: [
+        {
+          dir_id: '42',
+          display_name: '盗梦空间 (2010)',
+          deletable: true,
+          relative_path: '电影/盗梦空间 (2010) {tmdb-27205}',
+          media_item_id: 42,
+          media_type: 'movie',
+          tmdb_id: 27205,
+          library_file_count: 2,
+          drive_ids: ['pan123-main', 'quark-main'],
+          drives: [
+            { drive_id: 'pan123-main', drive_name: '主 123', provider: 'pan123' },
+            { drive_id: 'quark-main', drive_name: '夸克库', provider: 'quark' },
+          ],
+        },
+      ],
+    };
+    stubFetchOnce(page);
+    await expect(listMediaDirs('电影')).resolves.toEqual(page);
+
+    stubFetchOnce(page);
+    await expect(searchMediaDirs('盗梦')).resolves.toEqual(page);
   });
 
   test('rejects non-2xx with ApiError', async () => {
     stubFetchPlainOnce('not a media directory', { status: 400 });
 
     await expect(
-      deleteMediaDirs([{ dir_id: 2, relative_path: '电影' }]),
+      deleteMediaDirs([{ dir_id: '2', relative_path: '电影' }]),
     ).rejects.toMatchObject({
       status: 400,
       body: 'not a media directory',
@@ -260,6 +328,32 @@ describe('librarySync', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('/api/library/sync');
     expect(init).toMatchObject({ method: 'POST' });
+  });
+
+  test('startLibrarySync sends target drive_id JSON when provided', async () => {
+    const payload = {
+      status: 'running',
+      started_at: '2026-08-27T12:00:00Z',
+      finished_at: null,
+      target_drive_id: 'pan115-main',
+      created: 0,
+      modified: 0,
+      deleted: 0,
+      unchanged: 0,
+      conflict_count: 0,
+      conflicts: [],
+      drives: [],
+    };
+    const fetchMock = stubFetchOnce(payload, { status: 202 });
+
+    await expect(startLibrarySync('pan115-main')).resolves.toEqual(payload);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/library/sync');
+    expect(init).toMatchObject({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    expect(JSON.parse(String(init?.body))).toEqual({ drive_id: 'pan115-main' });
   });
 
   test('startLibrarySync treats 409 as current running status', async () => {
@@ -321,17 +415,131 @@ describe('config settings API', () => {
       pending_restart_sections: [],
       readonly_sections: ['console'],
       sections: {
-        pan123: {
-          username: 'alice',
-          password: { configured: true, preview: null },
-          auth_server_base_url: 'https://api.oplist.org',
-        },
+        drives: [
+          {
+            id: 'pan123-main',
+            name: '主 123 网盘',
+            provider: 'pan123',
+            enabled: true,
+            priority: 100,
+            remote_path: '/Media',
+            username: 'alice',
+            password: { configured: true, preview: null },
+            auth_server_base_url: 'https://api.oplist.org',
+          },
+        ],
       },
     };
     const fetchMock = stubFetchOnce(payload);
 
     await expect(getConfig()).resolves.toEqual(payload);
     expect(fetchMock.mock.calls[0][0]).toBe('/api/config');
+  });
+
+  test('drives CRUD and reorder endpoints call /api/drives*', async () => {
+    const listMock = stubFetchOnce({ drives: [] });
+    await expect(listDrives()).resolves.toEqual({ drives: [] });
+    expect(listMock.mock.calls[0][0]).toBe('/api/drives');
+
+    const cfgResp = {
+      config_path: './data/config/config.yaml',
+      pending_restart_sections: [],
+      readonly_sections: ['console'],
+      sections: { drives: [] },
+    };
+    const createMock = stubFetchOnce(cfgResp, { status: 201 });
+    await createDrive({
+      id: 'pan123-main',
+      name: '主 123',
+      provider: 'pan123',
+      enabled: true,
+      priority: 100,
+      remote_path: '/Media',
+      username: 'alice',
+      password: { action: 'set', value: 'pw' },
+      auth_server_base_url: 'https://api.oplist.org',
+    });
+    expect(createMock.mock.calls[0][0]).toBe('/api/drives');
+    expect(createMock.mock.calls[0][1]).toMatchObject({ method: 'POST' });
+
+    const updateMock = stubFetchOnce(cfgResp);
+    await updateDrive('pan123-main', {
+      name: '主 123',
+      provider: 'pan123',
+      enabled: true,
+      priority: 100,
+      remote_path: '/Media',
+      username: 'alice',
+      password: { action: 'keep' },
+      auth_server_base_url: 'https://api.oplist.org',
+    });
+    expect(updateMock.mock.calls[0][0]).toBe('/api/drives/pan123-main');
+    expect(updateMock.mock.calls[0][1]).toMatchObject({ method: 'PUT' });
+
+    const reorderMock = stubFetchOnce(cfgResp);
+    await reorderDrives(['pan123-b', 'pan123-main']);
+    expect(reorderMock.mock.calls[0][0]).toBe('/api/drives/reorder');
+    expect(reorderMock.mock.calls[0][1]).toMatchObject({ method: 'PUT' });
+    expect(JSON.parse(String(reorderMock.mock.calls[0][1]?.body))).toEqual({
+      drive_ids: ['pan123-b', 'pan123-main'],
+    });
+
+    const deleteMock = stubFetchOnce(cfgResp);
+    await deleteDrive('pan123-main');
+    expect(deleteMock.mock.calls[0][0]).toBe('/api/drives/pan123-main');
+    expect(deleteMock.mock.calls[0][1]).toMatchObject({ method: 'DELETE' });
+  });
+
+  test('createDrive and updateDrive support pan115 and quark payloads', async () => {
+    const cfgResp = {
+      config_path: './data/config/config.yaml',
+      pending_restart_sections: [],
+      readonly_sections: ['console'],
+      sections: { drives: [] },
+    };
+
+    const pan115Mock = stubFetchOnce(cfgResp, { status: 201 });
+    await createDrive({
+      id: 'pan115-main',
+      name: '115 主盘',
+      provider: 'pan115',
+      enabled: true,
+      priority: 90,
+      remote_path: '/Media',
+      client_id: 'cid-115',
+      refresh_token: { action: 'set', value: 'rt-secret' },
+      cookie: { action: 'set', value: 'UID=1; CID=2; SEID=3' },
+    });
+    expect(JSON.parse(String(pan115Mock.mock.calls[0][1]?.body))).toEqual({
+      id: 'pan115-main',
+      name: '115 主盘',
+      provider: 'pan115',
+      enabled: true,
+      priority: 90,
+      remote_path: '/Media',
+      client_id: 'cid-115',
+      refresh_token: { action: 'set', value: 'rt-secret' },
+      cookie: { action: 'set', value: 'UID=1; CID=2; SEID=3' },
+    });
+
+    const quarkMock = stubFetchOnce(cfgResp);
+    await updateDrive('quark-main', {
+      name: '夸克盘',
+      provider: 'quark',
+      enabled: true,
+      priority: 80,
+      remote_path: '/Video',
+      cookie: { action: 'clear' },
+    });
+    expect(quarkMock.mock.calls[0][0]).toBe('/api/drives/quark-main');
+    expect(JSON.parse(String(quarkMock.mock.calls[0][1]?.body))).toEqual({
+      name: '夸克盘',
+      provider: 'quark',
+      enabled: true,
+      priority: 80,
+      remote_path: '/Video',
+      cookie: { action: 'clear' },
+    });
   });
 
   test('updateConfigSection sends PUT /api/config/{section} with JSON payload', async () => {
@@ -381,12 +589,13 @@ describe('config settings API', () => {
   });
 });
 
-describe('pan123 drive auth API', () => {
+describe('per-drive auth API', () => {
   const sampleStatus = {
     credentials_configured: true,
     status: 'authorized',
     expires_at: '2030-01-01T00:00:00Z',
     has_refresh_token: true,
+    has_cookie: false,
     last_check: {
       action: 'test',
       ok: true,
@@ -397,44 +606,45 @@ describe('pan123 drive auth API', () => {
     },
   };
 
-  test('getPan123AuthStatus calls GET /api/drive/pan123/auth', async () => {
+  test('getDriveAuthStatus calls GET /api/drives/{drive_id}/auth', async () => {
     const fetchMock = stubFetchOnce(sampleStatus);
 
-    await expect(getPan123AuthStatus()).resolves.toEqual(sampleStatus);
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/drive/pan123/auth');
+    await expect(getDriveAuthStatus('pan123-main')).resolves.toEqual(sampleStatus);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/drives/pan123-main/auth');
   });
 
-  test('testPan123Auth posts to /api/drive/pan123/auth/test', async () => {
+  test('testDriveAuth posts to /api/drives/{drive_id}/auth/test', async () => {
     const fetchMock = stubFetchOnce(sampleStatus);
 
-    await expect(testPan123Auth()).resolves.toEqual(sampleStatus);
+    await expect(testDriveAuth('pan123-main')).resolves.toEqual(sampleStatus);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('/api/drive/pan123/auth/test');
+    expect(url).toBe('/api/drives/pan123-main/auth/test');
     expect(init).toMatchObject({ method: 'POST' });
   });
 
-  test('reauthorizePan123Auth posts to /api/drive/pan123/auth/reauthorize', async () => {
+  test('reauthorizeDriveAuth posts to /api/drives/{drive_id}/auth/reauthorize', async () => {
     const fetchMock = stubFetchOnce(sampleStatus);
 
-    await expect(reauthorizePan123Auth()).resolves.toEqual(sampleStatus);
+    await expect(reauthorizeDriveAuth('pan123-main')).resolves.toEqual(sampleStatus);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('/api/drive/pan123/auth/reauthorize');
+    expect(url).toBe('/api/drives/pan123-main/auth/reauthorize');
     expect(init).toMatchObject({ method: 'POST' });
   });
 
-  test('clearPan123AuthCache posts to /api/drive/pan123/auth/cache/clear', async () => {
+  test('clearDriveAuthCache posts to /api/drives/{drive_id}/auth/cache/clear', async () => {
     const cleared = {
       credentials_configured: true,
       status: 'unauthorized',
       expires_at: null,
       has_refresh_token: false,
+      has_cookie: false,
       last_check: null,
     };
     const fetchMock = stubFetchOnce(cleared);
 
-    await expect(clearPan123AuthCache()).resolves.toEqual(cleared);
+    await expect(clearDriveAuthCache('pan123-main')).resolves.toEqual(cleared);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('/api/drive/pan123/auth/cache/clear');
+    expect(url).toBe('/api/drives/pan123-main/auth/cache/clear');
     expect(init).toMatchObject({ method: 'POST' });
   });
 
@@ -445,10 +655,36 @@ describe('pan123 drive auth API', () => {
     });
     stubFetchPlainOnce(body, { status: 401 });
 
-    await expect(testPan123Auth()).rejects.toMatchObject({
+    await expect(testDriveAuth('pan123-main')).rejects.toMatchObject({
       status: 401,
       body,
     });
+  });
+
+  test('startDriveQrAuth and pollDriveQrAuth call pan115 QR endpoints', async () => {
+    const startPayload = {
+      session_id: 'sess-1',
+      mode: 'hybrid',
+      qrcode_url: 'https://115.com/qr/1',
+      qrcode_svg: '<svg/>',
+      expires_in: 300,
+    };
+    const startMock = stubFetchOnce(startPayload);
+    await expect(startDriveQrAuth('pan115-main', true)).resolves.toEqual(startPayload);
+    const [startUrl, startInit] = startMock.mock.calls[0];
+    expect(startUrl).toBe('/api/drives/pan115-main/auth/qrcode');
+    expect(startInit).toMatchObject({ method: 'POST' });
+    expect(JSON.parse(String(startInit?.body))).toEqual({ openapi_only: true });
+
+    const pollPayload = {
+      status: 'confirmed',
+      mode: 'hybrid',
+      has_cookie: true,
+      drive_auth: { ...sampleStatus, has_cookie: true },
+    };
+    const pollMock = stubFetchOnce(pollPayload);
+    await expect(pollDriveQrAuth('pan115-main', 'sess-1')).resolves.toEqual(pollPayload);
+    expect(pollMock.mock.calls[0][0]).toBe('/api/drives/pan115-main/auth/qrcode/sess-1');
   });
 });
 

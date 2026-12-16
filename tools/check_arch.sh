@@ -39,27 +39,20 @@ done < <(find src/interface -type f -name '*.rs' | sort)
 MAX_INLINE_TEST_LINES=300
 MAX_LEGACY_INLINE_TEST_GROWTH=15
 LEGACY_INLINE_TEST_ALLOWLIST=(
-    "src/application/delete_media.rs"
     "src/application/file_index_import.rs"
     "src/application/media_source_observation.rs"
     "src/application/share_import.rs"
     "src/application/subscription/import_filter.rs"
     "src/application/subscription/manage.rs"
     "src/application/subscription/rescan.rs"
-    "src/application/sync_strm.rs"
     "src/domain/import/policy.rs"
     "src/infrastructure/client/http.rs"
     "src/infrastructure/client/pan115.rs"
-    "src/infrastructure/import/gateway.rs"
     "src/infrastructure/repo/file_index.rs"
     "src/infrastructure/repo/import_record.rs"
-    "src/interface/cli/config.rs"
     "src/interface/cli/telegram_export.rs"
-    "src/interface/http/config.rs"
     "src/interface/http/console.rs"
     "src/interface/http/emby_proxy.rs"
-    "src/interface/http/library.rs"
-    "src/interface/http/media_dirs.rs"
     "src/interface/telegram/file_index.rs"
 )
 

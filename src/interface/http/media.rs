@@ -3,14 +3,16 @@ use std::{collections::HashMap, sync::Arc};
 use axum::{
     Router,
     extract::{Path, Query, State},
-    response::{IntoResponse, Redirect, Response},
+    http::HeaderMap,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use reqwest::StatusCode;
 use tracing::error;
 
 use crate::{
-    application::resolve_download_url::ResolveDownloadUrlService, error::AppError,
+    application::resolve_download_url::ResolveDownloadUrlService,
+    domain::library::parse_strm_target_from_query_params, error::AppError,
     interface::runtime::MediaDownloadUrlService,
 };
 
@@ -38,220 +40,64 @@ pub(crate) fn new_router(ctx: MediaServerContext) -> Router {
 
 async fn redirect(
     State(ctx): State<MediaServerContext>,
+    headers: HeaderMap,
     Path(path): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    redirect_with_resolver(ctx.resolver.as_ref(), path, params).await
+    let user_agent = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    redirect_with_resolver(ctx.resolver.as_ref(), path, params, user_agent).await
 }
 
 async fn redirect_with_resolver(
     resolver: &ResolveDownloadUrlService,
     path: String,
     params: HashMap<String, String>,
+    user_agent: Option<&str>,
 ) -> Response {
-    let Some(file_id) = params.get("file_id") else {
-        return (StatusCode::BAD_REQUEST, "file_id is required").into_response();
+    let target = match parse_strm_target_from_query_params(&params) {
+        Ok(target) => target,
+        Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
     };
 
-    match file_id.parse::<i64>() {
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            format!("file_id is invalid: {}", e),
-        )
-            .into_response(),
-        Ok(id) => match resolver.resolve(id).await {
-            Ok(url) => Redirect::to(url.as_str()).into_response(),
-            Err(AppError::Unauthorized(_)) => {
-                error!(
-                    "Unauthorized to get download url of file {}, id: {}",
-                    path, id
-                );
-                (StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
-            }
-            Err(AppError::NotFound(_)) => {
-                error!("File {} not found, id: {}", path, id);
-                (StatusCode::NOT_FOUND, "File not found").into_response()
-            }
-            Err(e) => {
-                error!(
-                    "Failed to get download url of file {}, id: {}, {}",
-                    path, id, e
-                );
-                map_app_error_to_response(e)
-            }
-        },
+    match resolver.resolve_target(&target, user_agent).await {
+        Ok(url) => (StatusCode::FOUND, [(axum::http::header::LOCATION, url)]).into_response(),
+        Err(AppError::Unauthorized(_)) => {
+            error!(
+                "Unauthorized to get download url of file {}, target: {:?}",
+                path, target
+            );
+            (StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
+        }
+        Err(AppError::NotFound(_)) => {
+            error!("File {} not found, target: {:?}", path, target);
+            (StatusCode::NOT_FOUND, "File not found").into_response()
+        }
+        Err(e) => {
+            error!(
+                "Failed to get download url of file {}, target: {:?}, {}",
+                path, target, e
+            );
+            map_app_error_to_response(e)
+        }
     }
 }
 
 pub(crate) fn map_app_error_to_response(error: AppError) -> Response {
-    match &error {
-        AppError::InvalidParameter(_) => {
-            (StatusCode::BAD_REQUEST, error.to_string()).into_response()
-        }
-        AppError::NotFound(_) => (StatusCode::NOT_FOUND, error.to_string()).into_response(),
-        AppError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, error.to_string()).into_response(),
-        AppError::Database(_, _) | AppError::Network(_, _) | AppError::ExternalService(_, _) => {
-            (StatusCode::BAD_GATEWAY, error.to_string()).into_response()
-        }
-        AppError::Internal(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to get download url",
-        )
-            .into_response(),
-    }
+    let status = match &error {
+        AppError::Network(_, _) | AppError::ExternalService(_, _) => StatusCode::BAD_GATEWAY,
+        other => super::console::app_error_status(other),
+    };
+    let body = match &error {
+        AppError::Internal(_) => "Failed to get download url".to_owned(),
+        _ => error.to_string(),
+    };
+    (status, body).into_response()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        application::ports::{DownloadUrlCache, DownloadUrlSource},
-        error::AppResult,
-    };
-    use axum::http::StatusCode as HttpStatusCode;
-    use std::{
-        collections::HashMap,
-        sync::{Arc, Mutex},
-        time::Duration,
-    };
-
-    #[derive(Clone, Default)]
-    struct FakeCache {
-        stored: Arc<Mutex<HashMap<String, String>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl DownloadUrlCache for FakeCache {
-        async fn get_download_url(&self, key: &str) -> AppResult<Option<String>> {
-            Ok(self.stored.lock().unwrap().get(key).cloned())
-        }
-
-        async fn set_download_url(&self, key: &str, url: &str, _ttl: Duration) -> AppResult<()> {
-            self.stored
-                .lock()
-                .unwrap()
-                .insert(key.to_string(), url.to_string());
-            Ok(())
-        }
-    }
-
-    #[derive(Clone)]
-    enum FakeSourceResult {
-        Url(String),
-        NotFound,
-        Error,
-    }
-
-    #[derive(Clone)]
-    struct FakeSource {
-        result: FakeSourceResult,
-    }
-
-    #[async_trait::async_trait]
-    impl DownloadUrlSource for FakeSource {
-        async fn get_download_url(&self, _file_id: i64) -> AppResult<String> {
-            match &self.result {
-                FakeSourceResult::Url(url) => Ok(url.clone()),
-                FakeSourceResult::NotFound => Err(AppError::NotFound("missing".to_string())),
-                FakeSourceResult::Error => {
-                    Err(AppError::ExternalService("upstream failed".into(), false))
-                }
-            }
-        }
-    }
-
-    fn resolver(result: FakeSourceResult) -> ResolveDownloadUrlService {
-        ResolveDownloadUrlService::new(FakeCache::default(), FakeSource { result })
-    }
-
-    #[tokio::test]
-    async fn test_redirect_missing_file_id() {
-        let response = redirect_with_resolver(
-            &resolver(FakeSourceResult::Url("https://example.com".into())),
-            "test.mp4".to_string(),
-            HashMap::new(),
-        )
-        .await;
-
-        let (parts, _body) = response.into_parts();
-        assert_eq!(parts.status, HttpStatusCode::BAD_REQUEST);
-    }
-
-    #[tokio::test]
-    async fn test_redirect_invalid_file_id() {
-        let mut params = HashMap::new();
-        params.insert("file_id".to_string(), "not_a_number".to_string());
-
-        let response = redirect_with_resolver(
-            &resolver(FakeSourceResult::Url("https://example.com".into())),
-            "test.mp4".to_string(),
-            params,
-        )
-        .await;
-
-        let (parts, body) = response.into_parts();
-        assert_eq!(parts.status, HttpStatusCode::BAD_REQUEST);
-
-        let body_bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-        let body_str = String::from_utf8_lossy(&body_bytes);
-        assert!(body_str.contains("file_id is invalid"));
-    }
-
-    #[tokio::test]
-    async fn test_redirect_from_cache() {
-        let cache = FakeCache::default();
-        let test_url = "https://example.com/download/test.mp4";
-
-        // Resolve once to populate the cache via the service's public API.
-        let resolver = ResolveDownloadUrlService::new(
-            cache.clone(),
-            FakeSource {
-                result: FakeSourceResult::Url(test_url.to_string()),
-            },
-        );
-        resolver.resolve(12345).await.unwrap();
-
-        // Now resolve with a source that would fail — should hit cache.
-        let resolver = ResolveDownloadUrlService::new(
-            cache.clone(),
-            FakeSource {
-                result: FakeSourceResult::NotFound,
-            },
-        );
-
-        let mut params = HashMap::new();
-        params.insert("file_id".to_string(), "12345".to_string());
-
-        let response = redirect_with_resolver(&resolver, "test.mp4".to_string(), params).await;
-
-        let (parts, _body) = response.into_parts();
-        assert_eq!(parts.status, HttpStatusCode::SEE_OTHER);
-        assert_eq!(parts.headers.get("location").unwrap(), test_url);
-    }
-
-    #[tokio::test]
-    async fn test_redirect_not_found() {
-        let response = redirect_with_resolver(
-            &resolver(FakeSourceResult::NotFound),
-            "test.mp4".to_string(),
-            HashMap::from([("file_id".to_string(), "12345".to_string())]),
-        )
-        .await;
-
-        let (parts, _body) = response.into_parts();
-        assert_eq!(parts.status, HttpStatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn test_redirect_dependency_error_maps_to_bad_gateway() {
-        let response = redirect_with_resolver(
-            &resolver(FakeSourceResult::Error),
-            "test.mp4".to_string(),
-            HashMap::from([("file_id".to_string(), "12345".to_string())]),
-        )
-        .await;
-
-        let (parts, _body) = response.into_parts();
-        assert_eq!(parts.status, HttpStatusCode::BAD_GATEWAY);
-    }
-}
+#[path = "media_tests.rs"]
+mod tests;

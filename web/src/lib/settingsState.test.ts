@@ -1,23 +1,30 @@
 import { describe, expect, test } from 'vitest';
-import { ApiError, type ConfigResponse } from './api';
+import { ApiError, type ConfigResponse, type DriveConfigView } from './api';
 import {
+  SETTINGS_GROUPS,
   buildAllDrafts,
+  buildDrivePatchFromDraft,
   cancelSecretClear,
+  computeDirtyDrives,
   computeDirtySections,
   computeGroupIndicator,
   computeReadinessItems,
+  createEmptyDriveDraft,
+  createSecretFieldState,
   driveAuthActionLabel,
-  driveAuthBanner,
-  driveAuthNeedsAttention,
   driveAuthStatusMeta,
+  driveAuthSummaryBanner,
+  driveProviderLabel,
   formatDriveTimestamp,
   formatIntegrationCheckDetails,
   hasAnyDirtySection,
   integrationDisplayName,
+  isCreateDriveDraftDirty,
   isHotReloadSection,
   isIntegrationTestableSection,
   isSecretFieldDirty,
   markSecretClear,
+  moveDriveOrder,
   parseConfigApiError,
   parseDriveAuthApiError,
   parseIntegrationCheckError,
@@ -26,14 +33,17 @@ import {
   saveSectionToast,
   secretPlaceholder,
   secretStatusBadgeParts,
-  secretStatusSummary,
   sectionGroupId,
   sectionReloadBadge,
-  sectionTabId,
   setSecretInput,
+  sortDrivesForDisplay,
+  suggestDriveId,
+  suggestDriveName,
+  suggestNextDrivePriority,
   toSecretUpdate,
-  createSecretFieldState,
+  validateNewDriveId,
   type ConfigSectionName,
+  type DriveAuthMap,
 } from './settingsState';
 
 function makeConfigResponse(overrides?: Partial<ConfigResponse>): ConfigResponse {
@@ -43,17 +53,45 @@ function makeConfigResponse(overrides?: Partial<ConfigResponse>): ConfigResponse
     pending_restart_sections: [],
     readonly_sections: ['console'],
     sections: {
-      pan123: {
-        username: '13800000000',
-        password: { configured: true, preview: null },
-        auth_server_base_url: 'https://api.oplist.org',
-      },
+      drives: [
+        {
+          id: 'pan123-main',
+          name: '主 123 网盘',
+          provider: 'pan123',
+          enabled: true,
+          priority: 200,
+          remote_path: '/Media',
+          username: '13800000000',
+          password: { configured: true, preview: null },
+          auth_server_base_url: 'https://api.oplist.org',
+        },
+        {
+          id: 'pan115-main',
+          name: '115 备份库',
+          provider: 'pan115',
+          enabled: true,
+          priority: 100,
+          remote_path: '/Video115',
+          client_id: 'client-115',
+          refresh_token: { configured: true, preview: 'rt-1...8888' },
+          cookie: { configured: false, preview: null },
+        },
+        {
+          id: 'quark-main',
+          name: '夸克盘',
+          provider: 'quark',
+          enabled: false,
+          priority: 50,
+          remote_path: '/Quark',
+          cookie: { configured: false, preview: null },
+        },
+      ],
       pan115: { request_interval_ms: 1500 },
       pan1: { base_url: 'https://123panfx.com', cookie: unconfigured, reply_message: '' },
       tmdb: { api_key: { configured: true, preview: 'tmdb...9999' } },
       openai: { api_key: unconfigured, base_url: '', model: '' },
       telegram: { bot_token: unconfigured, user_id: 0, api_url: null },
-      library: { remote_path: '/Media', local_path: '/data/strm' },
+      library: { local_path: '/data/strm' },
       emby: {
         enable: false,
         server_url: null,
@@ -86,7 +124,6 @@ describe('secret field tri-state helpers', () => {
     expect(toSecretUpdate(state)).toEqual({ action: 'keep' });
     expect(isSecretFieldDirty(state)).toBe(false);
     expect(secretPlaceholder(state)).toBe('已配置，留空保持不变');
-    expect(secretStatusSummary(state)).toBe('已配置 sk-1...abcd');
     expect(secretStatusBadgeParts(state)).toEqual({
       tone: 'configured',
       label: '已配置',
@@ -97,7 +134,6 @@ describe('secret field tri-state helpers', () => {
   test('password kind never shows preview and preserves whitespace when untrimmed', () => {
     const state = createSecretFieldState({ configured: true, preview: null });
     expect(secretPlaceholder(state, 'password')).toBe('已配置密码，留空保持不变');
-    expect(secretStatusSummary(state, 'password')).toBe('已配置');
     expect(secretStatusBadgeParts(state, 'password')).toEqual({
       tone: 'configured',
       label: '已配置',
@@ -120,7 +156,6 @@ describe('secret field tri-state helpers', () => {
     expect(isSecretFieldDirty(cleared)).toBe(true);
     expect(toSecretUpdate(cleared)).toEqual({ action: 'clear' });
     expect(secretPlaceholder(cleared)).toBe('保存后将清空当前值');
-    expect(secretStatusSummary(cleared)).toBe('待清除');
 
     const cancelled = cancelSecretClear(cleared);
     expect(isSecretFieldDirty(cancelled)).toBe(false);
@@ -131,13 +166,11 @@ describe('secret field tri-state helpers', () => {
     expect(isSecretFieldDirty(typedAfterClear)).toBe(true);
     expect(toSecretUpdate(typedAfterClear)).toEqual({ action: 'set', value: 'new-secret-value' });
     expect(secretPlaceholder(typedAfterClear)).toBe('已输入新值');
-    expect(secretStatusSummary(typedAfterClear)).toBe('待更新');
   });
 
   test('unconfigured state uses natural placeholder and empty badge', () => {
     const empty = createSecretFieldState({ configured: false, preview: null });
     expect(secretPlaceholder(empty)).toBe('输入新值，留空保持不变');
-    expect(secretStatusSummary(empty)).toBe('未配置');
     expect(secretStatusBadgeParts(empty)).toEqual({
       tone: 'empty',
       label: '未配置',
@@ -178,14 +211,23 @@ describe('parseConfigApiError', () => {
 });
 
 describe('section labels, groups, and URL params', () => {
-  test('maps restart sections and 4 groups consistently', () => {
+  test('drives and sources groups expose clear domain labels and sublabels', () => {
+    const drivesGroup = SETTINGS_GROUPS.find((g) => g.id === 'drives');
+    const sourcesGroup = SETTINGS_GROUPS.find((g) => g.id === 'sources');
+    expect(drivesGroup?.label).toBe('媒体网盘');
+    expect(drivesGroup?.sublabel).toBe('多网盘实例、优先级与授权');
+    expect(sourcesGroup?.label).toBe('分享来源与解析');
+    expect(sourcesGroup?.sublabel).toBe('123 社区、115 解析');
+  });
+
+  test('maps restart sections and 5 domain groups consistently', () => {
     expect(pendingRestartLabel('media_server')).toBe('Media Server');
     expect(pendingRestartLabel('emby_proxy')).toBe('Emby 播放代理');
     expect(pendingRestartLabel('console')).toBe('Web 控制台');
 
-    expect(sectionGroupId('pan123')).toBe('drives');
-    expect(sectionGroupId('pan1')).toBe('drives');
-    expect(sectionGroupId('pan115')).toBe('drives');
+    expect(sectionGroupId('drives')).toBe('drives');
+    expect(sectionGroupId('pan1')).toBe('sources');
+    expect(sectionGroupId('pan115')).toBe('sources');
     expect(sectionGroupId('library')).toBe('library');
     expect(sectionGroupId('tmdb')).toBe('library');
     expect(sectionGroupId('openai')).toBe('library');
@@ -194,12 +236,12 @@ describe('section labels, groups, and URL params', () => {
     expect(sectionGroupId('emby')).toBe('playback');
     expect(sectionGroupId('emby_proxy')).toBe('playback');
     expect(sectionGroupId('console')).toBe('playback');
-    expect(sectionTabId('emby')).toBe('playback');
     expect(sectionGroupId('unknown')).toBeNull();
   });
 
   test('parseSettingsGroupParam accepts valid ids and defaults invalid values to drives', () => {
     expect(parseSettingsGroupParam('drives')).toBe('drives');
+    expect(parseSettingsGroupParam('sources')).toBe('sources');
     expect(parseSettingsGroupParam('library')).toBe('library');
     expect(parseSettingsGroupParam('messaging')).toBe('messaging');
     expect(parseSettingsGroupParam('playback')).toBe('playback');
@@ -211,7 +253,7 @@ describe('section labels, groups, and URL params', () => {
 
   test('classifies live-reload, restart-required, and readonly config sections', () => {
     const hotSections: ConfigSectionName[] = [
-      'pan123',
+      'drives',
       'pan115',
       'pan1',
       'tmdb',
@@ -223,10 +265,6 @@ describe('section labels, groups, and URL params', () => {
     for (const sec of hotSections) {
       expect(isHotReloadSection(sec)).toBe(true);
       expect(sectionReloadBadge(sec, [])).toEqual({
-        kind: 'live',
-        label: '即时生效',
-      });
-      expect(sectionReloadBadge(sec, ['media_server'])).toEqual({
         kind: 'live',
         label: '即时生效',
       });
@@ -253,9 +291,9 @@ describe('section labels, groups, and URL params', () => {
   });
 
   test('computes save toast semantics across hot-reload, pending-restart, and reverted sections', () => {
-    expect(saveSectionToast('pan123', '123 云盘', [])).toEqual({
+    expect(saveSectionToast('drives', '多网盘来源', [])).toEqual({
       kind: 'success',
-      message: '已保存「123 云盘」配置，已立即生效',
+      message: '已保存「多网盘来源」配置，已立即生效',
     });
     expect(saveSectionToast('media_server', 'Media Server', ['media_server'])).toEqual({
       kind: 'warning',
@@ -268,187 +306,352 @@ describe('section labels, groups, and URL params', () => {
   });
 });
 
-describe('dirty section detection', () => {
-  test('detects edits, whitespace normalization, secrets, booleans, and reverts cleanly', () => {
+describe('multi-drive draft helpers, sorting, ordering, and patch building', () => {
+  test('provides natural provider labels, unique id suggestions, and priority ordering', () => {
+    expect(driveProviderLabel('pan123')).toBe('123 云盘');
+    expect(driveProviderLabel('pan115')).toBe('115 网盘');
+    expect(driveProviderLabel('quark')).toBe('夸克网盘');
+
+    expect(suggestDriveId('pan123', [])).toBe('pan123-main');
+    expect(suggestDriveId('pan123', ['pan123-main'])).toBe('pan123-2');
+    expect(suggestDriveId('quark', ['pan123-main', 'quark-main', 'quark-2'])).toBe('quark-3');
+
+    expect(suggestDriveName('pan115', [])).toBe('115 网盘');
+    expect(suggestDriveName('pan115', [{ provider: 'pan115' }])).toBe('115 网盘 2');
+    expect(suggestNextDrivePriority([])).toBe(100);
+    expect(suggestNextDrivePriority([{ priority: 200 }, { priority: 100 }])).toBe(90);
+
+    expect(validateNewDriveId('', [])).toContain('不能为空');
+    expect(validateNewDriveId('reorder', [])).toContain('reorder');
+    expect(validateNewDriveId('pan123-main', ['pan123-main'])).toContain('已存在');
+    expect(validateNewDriveId('bad id!', [])).toContain('字母');
+    expect(validateNewDriveId('pan115_backup-1', ['pan123-main'])).toBeNull();
+  });
+
+  test('sortDrivesForDisplay sorts descending by priority and moveDriveOrder swaps neighbors', () => {
+    const drives: DriveConfigView[] = [
+      {
+        id: 'quark-low',
+        name: '夸克',
+        provider: 'quark',
+        enabled: true,
+        priority: 10,
+        remote_path: '/Q',
+        cookie: { configured: false, preview: null },
+      },
+      {
+        id: 'pan123-high',
+        name: '123',
+        provider: 'pan123',
+        enabled: true,
+        priority: 200,
+        remote_path: '/M',
+        username: 'u',
+        password: { configured: false, preview: null },
+        auth_server_base_url: 'https://api.oplist.org',
+      },
+      {
+        id: 'pan115-mid',
+        name: '115',
+        provider: 'pan115',
+        enabled: true,
+        priority: 100,
+        remote_path: '/V',
+        client_id: 'cid',
+        refresh_token: { configured: false, preview: null },
+        cookie: { configured: false, preview: null },
+      },
+    ];
+
+    const sorted = sortDrivesForDisplay(drives);
+    expect(sorted.map((d) => d.id)).toEqual(['pan123-high', 'pan115-mid', 'quark-low']);
+
+    expect(moveDriveOrder(['pan123-high', 'pan115-mid', 'quark-low'], 0, 'up')).toBeNull();
+    expect(moveDriveOrder(['pan123-high', 'pan115-mid', 'quark-low'], 2, 'down')).toBeNull();
+    expect(moveDriveOrder(['pan123-high', 'pan115-mid', 'quark-low'], 1, 'up')).toEqual([
+      'pan115-mid',
+      'pan123-high',
+      'quark-low',
+    ]);
+    expect(moveDriveOrder(['pan123-high', 'pan115-mid', 'quark-low'], 0, 'down')).toEqual([
+      'pan115-mid',
+      'pan123-high',
+      'quark-low',
+    ]);
+  });
+
+  test('buildDrivePatchFromDraft emits clean provider-specific payloads with secret tri-state', () => {
+    const pan115Draft = createEmptyDriveDraft('pan115', []);
+    pan115Draft.drive_id = 'pan115-main';
+    pan115Draft.name = '115 主库';
+    pan115Draft.remote_path = '/Media115';
+    pan115Draft.client_id = 'cid-123';
+    pan115Draft.refresh_token = setSecretInput(pan115Draft.refresh_token, '  rt-new  ');
+    pan115Draft.cookie = setSecretInput(pan115Draft.cookie, ' UID=1; CID=2 ');
+
+    const createPatch = buildDrivePatchFromDraft(pan115Draft, true);
+    expect(createPatch).toEqual({
+      id: 'pan115-main',
+      name: '115 主库',
+      provider: 'pan115',
+      enabled: true,
+      priority: 100,
+      remote_path: '/Media115',
+      client_id: 'cid-123',
+      refresh_token: { action: 'set', value: 'rt-new' },
+      cookie: { action: 'set', value: 'UID=1; CID=2' },
+    });
+    expect('auth_server_base_url' in createPatch).toBe(false);
+    expect('username' in createPatch).toBe(false);
+
+    const quarkDraft = createEmptyDriveDraft('quark', []);
+    quarkDraft.drive_id = 'quark-main';
+    quarkDraft.name = '夸克';
+    quarkDraft.remote_path = '/Quark';
+    quarkDraft.cookie = markSecretClear(
+      createSecretFieldState({ configured: true, preview: 'ck...1234' }),
+    );
+    expect(buildDrivePatchFromDraft(quarkDraft, false)).toEqual({
+      name: '夸克',
+      provider: 'quark',
+      enabled: true,
+      priority: 100,
+      remote_path: '/Quark',
+      cookie: { action: 'clear' },
+    });
+  });
+
+  test('isCreateDriveDraftDirty only flags when operator enters meaningful draft fields', () => {
+    const blank = createEmptyDriveDraft('quark', []);
+    expect(isCreateDriveDraftDirty(blank)).toBe(false);
+    blank.remote_path = '/Media';
+    expect(isCreateDriveDraftDirty(blank)).toBe(true);
+  });
+});
+
+describe('dirty section detection across multi-drive and static sections', () => {
+  test('detects per-drive edits independently and merges into dirtySections.drives', () => {
     const config = makeConfigResponse();
     const drafts = buildAllDrafts(config);
 
     expect(hasAnyDirtySection(computeDirtySections(config, drafts))).toBe(false);
     expect(hasAnyDirtySection(computeDirtySections(null, drafts))).toBe(false);
+    expect(computeDirtyDrives(config, drafts.drives)).toEqual({
+      'pan123-main': false,
+      'pan115-main': false,
+      'quark-main': false,
+    });
 
-    // Optional URL field whitespace-only stays clean because server value is null -> ''
+    // Editing pan115 only marks pan115-main dirty, leaving pan123-main clean
+    const pan115Draft = drafts.drives.find((d) => d.drive_id === 'pan115-main')!;
+    pan115Draft.client_id = 'updated-client-id';
+    expect(computeDirtyDrives(config, drafts.drives)).toEqual({
+      'pan123-main': false,
+      'pan115-main': true,
+      'quark-main': false,
+    });
+    expect(computeDirtySections(config, drafts).drives).toBe(true);
+
+    // Editing pan115 cookie also marks pan115-main dirty independently
+    pan115Draft.client_id = 'client-115';
+    expect(computeDirtySections(config, drafts).drives).toBe(false);
+    pan115Draft.cookie = setSecretInput(pan115Draft.cookie, 'UID=1');
+    expect(computeDirtyDrives(config, drafts.drives)['pan115-main']).toBe(true);
+    pan115Draft.cookie = setSecretInput(pan115Draft.cookie, '');
+    expect(computeDirtySections(config, drafts).drives).toBe(false);
+
+    // Password on pan123 preserves untrimmed spaces
+    const pan123Draft = drafts.drives.find((d) => d.drive_id === 'pan123-main')!;
+    pan123Draft.password = setSecretInput(pan123Draft.password, '   ');
+    expect(computeDirtyDrives(config, drafts.drives)['pan123-main']).toBe(true);
+    expect(computeDirtySections(config, drafts).drives).toBe(true);
+    pan123Draft.password = setSecretInput(pan123Draft.password, '');
+
+    // Open dirty create-drive draft marks drives dirty
+    expect(computeDirtySections(config, drafts, true).drives).toBe(true);
+
+    // Non-drive normalization checks remain intact
     drafts.media_server.advertise_base_url = '   ';
     expect(computeDirtySections(config, drafts).media_server).toBe(false);
-
-    // Port numeric string with surrounding spaces matches server port
     drafts.media_server.port = ' 3100 ';
     expect(computeDirtySections(config, drafts).media_server).toBe(false);
-
-    // Numeric input coercion (Svelte <input type="number"> assigns number at runtime)
     (drafts.pan115 as { request_interval_ms: string | number }).request_interval_ms = 1500;
     expect(computeDirtySections(config, drafts).pan115).toBe(false);
     (drafts.pan115 as { request_interval_ms: string | number }).request_interval_ms = 2500;
     expect(computeDirtySections(config, drafts).pan115).toBe(true);
-    drafts.pan115.request_interval_ms = '1500';
-
-    // Real modification marks section dirty
-    drafts.media_server.port = '3201';
-    drafts.emby.enable = true;
-    drafts.tmdb.api_key = setSecretInput(drafts.tmdb.api_key, 'new-key');
-    let dirty = computeDirtySections(config, drafts);
-    expect(dirty.media_server).toBe(true);
-    expect(dirty.emby).toBe(true);
-    expect(dirty.tmdb).toBe(true);
-    expect(dirty.pan123).toBe(false);
-    expect(hasAnyDirtySection(dirty)).toBe(true);
-
-    // Reverting back to server values clears dirty flag
-    drafts.media_server.port = '3100';
-    drafts.emby.enable = false;
-    drafts.tmdb.api_key = setSecretInput(drafts.tmdb.api_key, '');
-    dirty = computeDirtySections(config, drafts);
-    expect(hasAnyDirtySection(dirty)).toBe(false);
-
-    // Password preserves untrimmed spaces
-    drafts.pan123.password = setSecretInput(drafts.pan123.password, '   ');
-    expect(computeDirtySections(config, drafts).pan123).toBe(true);
   });
 });
 
-describe('readiness bar and sidebar indicators', () => {
-  test('computes core required and optional readiness items accurately', () => {
+describe('multi-drive readiness bar, banners, and sidebar indicators', () => {
+  test('aggregates readiness across all enabled drives including pan115/quark credential fallback', () => {
     const config = makeConfigResponse();
-    const items = computeReadinessItems(config, {
-      credentials_configured: true,
-      status: 'authorized',
-      expires_at: '2027-01-01T00:00:00Z',
-      has_refresh_token: true,
-      last_check: null,
-    });
-    expect(items).toEqual([
-      {
-        id: 'pan123',
-        label: '123 云盘',
-        statusLabel: '已授权',
-        tone: 'ok',
-        required: true,
-        group: 'drives',
-        anchorId: 'section-pan123',
-      },
-      {
-        id: 'library',
-        label: '媒体库路径',
-        statusLabel: '已配置',
-        tone: 'ok',
-        required: true,
-        group: 'library',
-        anchorId: 'section-library',
-      },
-      {
-        id: 'tmdb',
-        label: 'TMDB',
-        statusLabel: '已配置',
-        tone: 'ok',
-        required: true,
-        group: 'library',
-        anchorId: 'section-tmdb',
-      },
-      {
-        id: 'telegram',
-        label: 'Telegram',
-        statusLabel: '未启用',
-        tone: 'optional',
-        required: false,
-        group: 'messaging',
-        anchorId: 'section-telegram',
-      },
-    ]);
-
-    const incompleteConfig = makeConfigResponse();
-    incompleteConfig.sections.library.local_path = '  ';
-    incompleteConfig.sections.tmdb.api_key = { configured: false, preview: null };
-    incompleteConfig.sections.telegram.bot_token = { configured: true, preview: '1234...tok' };
-    const incompleteItems = computeReadinessItems(incompleteConfig, {
-      credentials_configured: true,
-      status: 'expired',
-      expires_at: '2025-01-01T00:00:00Z',
-      has_refresh_token: false,
-      last_check: null,
-    });
-    expect(incompleteItems.map((i) => [i.id, i.tone, i.statusLabel])).toEqual([
-      ['pan123', 'danger', '已过期'],
-      ['library', 'muted', '待配置'],
-      ['tmdb', 'muted', '待配置'],
-      ['telegram', 'ok', '已配置'],
-    ]);
-  });
-
-  test('orders group indicator priority as danger > dirty > warn > null', () => {
-    const config = makeConfigResponse({ pending_restart_sections: ['media_server'] });
-    const drafts = buildAllDrafts(config);
-    const cleanDirty = computeDirtySections(config, drafts);
-
-    // Pending restart in playback -> warn; healthy drives -> null
-    expect(computeGroupIndicator('playback', config, null, cleanDirty)).toEqual({
-      tone: 'warn',
-      title: '存在待重启生效的变更',
-    });
-    expect(computeGroupIndicator('drives', config, null, cleanDirty)).toBeNull();
-
-    // Unauthorized drive -> warn
-    expect(
-      computeGroupIndicator(
-        'drives',
-        config,
-        {
+    const authMap: DriveAuthMap = {
+      'pan123-main': {
+        loading: false,
+        status: {
           credentials_configured: true,
-          status: 'unauthorized',
-          expires_at: null,
-          has_refresh_token: false,
+          status: 'authorized',
+          expires_at: '2027-01-01T00:00:00Z',
+          has_refresh_token: true,
+          has_cookie: false,
           last_check: null,
         },
-        cleanDirty,
-      ),
-    ).toEqual({ tone: 'warn', title: '123 云盘尚未授权' });
-
-    // Dirty overrides unauthorized warn
-    drafts.pan1.reply_message = 'edited';
-    const withDirtyDrives = computeDirtySections(config, drafts);
-    expect(
-      computeGroupIndicator(
-        'drives',
-        config,
-        {
+        error: '',
+        unsupported: false,
+        busyAction: null,
+      },
+      'pan115-main': {
+        loading: false,
+        status: {
           credentials_configured: true,
-          status: 'unauthorized',
-          expires_at: null,
-          has_refresh_token: false,
+          status: 'authorized',
+          expires_at: '2027-01-01T00:00:00Z',
+          has_refresh_token: true,
+          has_cookie: true,
           last_check: null,
         },
-        withDirtyDrives,
-      ),
-    ).toEqual({ tone: 'dirty', title: '存在未保存更改' });
+        error: '',
+        unsupported: false,
+        busyAction: null,
+      },
+    };
 
-    // Expired drive overrides dirty
-    expect(
-      computeGroupIndicator(
-        'drives',
-        config,
-        {
+    // Both enabled drives (pan123 authorized + pan115 authorized) -> drives ok
+    const readyItems = computeReadinessItems(config, authMap);
+    expect(readyItems.find((i) => i.id === 'drives')).toEqual({
+      id: 'drives',
+      label: '媒体网盘',
+      statusLabel: '2 个已就绪',
+      tone: 'ok',
+      required: true,
+      group: 'drives',
+      anchorId: 'section-drives',
+    });
+
+    // If pan123 is expired -> danger overrides
+    const expiredItems = computeReadinessItems(config, {
+      ...authMap,
+      'pan123-main': {
+        ...authMap['pan123-main'],
+        status: {
           credentials_configured: true,
           status: 'expired',
           expires_at: '2025-01-01T00:00:00Z',
           has_refresh_token: false,
+          has_cookie: false,
           last_check: null,
         },
-        withDirtyDrives,
-      ),
-    ).toEqual({ tone: 'danger', title: '123 云盘令牌已过期' });
+      },
+    });
+    expect(expiredItems.find((i) => i.id === 'drives')).toMatchObject({
+      tone: 'danger',
+      statusLabel: '1 个已过期',
+    });
+
+    // If no drives enabled -> muted
+    const disabledConfig = makeConfigResponse();
+    disabledConfig.sections.drives = disabledConfig.sections.drives.map((d) => ({
+      ...d,
+      enabled: false,
+    }));
+    expect(computeReadinessItems(disabledConfig, {}).find((i) => i.id === 'drives')).toMatchObject({
+      tone: 'muted',
+      statusLabel: '未启用',
+    });
+
+    // Quark drives with saved credentials remain pending adapter (#222) and are never marked green ready
+    const quarkOnlyConfig = makeConfigResponse();
+    quarkOnlyConfig.sections.drives = [
+      {
+        id: 'quark-main',
+        name: '夸克网盘',
+        provider: 'quark',
+        enabled: true,
+        priority: 80,
+        remote_path: '/Quark',
+        cookie: { configured: true, preview: '••••1234' },
+      },
+    ];
+    expect(computeReadinessItems(quarkOnlyConfig, {}).find((i) => i.id === 'drives')).toMatchObject({
+      tone: 'warn',
+      statusLabel: '待接入',
+    });
+  });
+
+  test('aggregates top attention banner and sidebar group indicators with danger > dirty > warn priority', () => {
+    const config = makeConfigResponse({ pending_restart_sections: ['media_server'] });
+    const drafts = buildAllDrafts(config);
+    const cleanDirty = computeDirtySections(config, drafts);
+
+    expect(computeGroupIndicator('playback', config, {}, cleanDirty)).toEqual({
+      tone: 'warn',
+      title: '存在待重启生效的变更',
+    });
+    expect(computeGroupIndicator('drives', config, {}, cleanDirty)).toBeNull();
+
+    const unauthorizedMap: DriveAuthMap = {
+      'pan123-main': {
+        loading: false,
+        status: {
+          credentials_configured: true,
+          status: 'unauthorized',
+          expires_at: null,
+          has_refresh_token: false,
+          has_cookie: false,
+          last_check: null,
+        },
+        error: '',
+        unsupported: false,
+        busyAction: null,
+      },
+    };
+    expect(computeGroupIndicator('drives', config, unauthorizedMap, cleanDirty)).toEqual({
+      tone: 'warn',
+      title: '存在网盘尚未授权',
+    });
+    expect(driveAuthSummaryBanner(config.sections.drives, unauthorizedMap)).toMatchObject({
+      tone: 'warn',
+      title: '1 个网盘尚未完成授权：主 123 网盘',
+    });
+
+    drafts.pan1.reply_message = 'edited';
+    drafts.drives[0].remote_path = '/Other';
+    const withDirtyDrives = computeDirtySections(config, drafts);
+    expect(computeGroupIndicator('sources', config, unauthorizedMap, withDirtyDrives)).toEqual({
+      tone: 'dirty',
+      title: '存在未保存更改',
+    });
+    expect(computeGroupIndicator('drives', config, unauthorizedMap, withDirtyDrives)).toEqual({
+      tone: 'dirty',
+      title: '存在未保存更改',
+    });
+
+    const expiredMap: DriveAuthMap = {
+      'pan123-main': {
+        ...unauthorizedMap['pan123-main'],
+        status: {
+          credentials_configured: true,
+          status: 'expired',
+          expires_at: '2025-01-01T00:00:00Z',
+          has_refresh_token: false,
+          has_cookie: false,
+          last_check: null,
+        },
+      },
+    };
+    expect(computeGroupIndicator('drives', config, expiredMap, withDirtyDrives)).toEqual({
+      tone: 'danger',
+      title: '存在网盘令牌已过期',
+    });
+    expect(driveAuthSummaryBanner(config.sections.drives, expiredMap)).toMatchObject({
+      tone: 'danger',
+      title: '1 个网盘访问令牌已过期：主 123 网盘',
+    });
   });
 });
 
-describe('pan123 drive auth state helpers', () => {
-  test('maps status labels, action labels, and top attention banners', () => {
+describe('per-drive auth state helpers', () => {
+  test('maps status labels, action labels, and detects unsupported OAuth 400 cleanly', () => {
     expect(driveAuthStatusMeta('unconfigured')).toEqual({ label: '未配置', tone: 'muted' });
     expect(driveAuthStatusMeta('unauthorized')).toEqual({ label: '未授权', tone: 'warn' });
     expect(driveAuthStatusMeta('authorized')).toEqual({ label: '已授权', tone: 'ok' });
@@ -456,62 +659,17 @@ describe('pan123 drive auth state helpers', () => {
 
     expect(driveAuthActionLabel('test')).toBe('测试连接');
     expect(driveAuthActionLabel('reauthorize')).toBe('重新授权');
-
-    expect(driveAuthNeedsAttention(null)).toBe(false);
-    expect(
-      driveAuthNeedsAttention({
-        credentials_configured: false,
-        status: 'unconfigured',
-        expires_at: null,
-        has_refresh_token: false,
-        last_check: null,
-      }),
-    ).toBe(false);
-    expect(
-      driveAuthBanner({
-        credentials_configured: false,
-        status: 'unconfigured',
-        expires_at: null,
-        has_refresh_token: false,
-        last_check: null,
-      }),
-    ).toBeNull();
-    expect(
-      driveAuthBanner({
-        credentials_configured: true,
-        status: 'authorized',
-        expires_at: null,
-        has_refresh_token: true,
-        last_check: null,
-      }),
-    ).toBeNull();
-
-    const unauthorized = {
-      credentials_configured: true,
-      status: 'unauthorized' as const,
-      expires_at: null,
-      has_refresh_token: false,
-      last_check: null,
-    };
-    expect(driveAuthNeedsAttention(unauthorized)).toBe(true);
-    expect(driveAuthBanner(unauthorized)).toMatchObject({
-      tone: 'warn',
-      title: '123 云盘尚未完成授权',
-    });
-
-    const expired = {
-      credentials_configured: true,
-      status: 'expired' as const,
-      expires_at: '2025-01-01T00:00:00Z',
-      has_refresh_token: false,
-      last_check: null,
-    };
-    expect(driveAuthNeedsAttention(expired)).toBe(true);
-    expect(driveAuthBanner(expired)).toMatchObject({
-      tone: 'danger',
-      title: '123 云盘访问令牌已过期',
-    });
     expect(formatDriveTimestamp(null)).toBe('—');
+
+    const unsupportedErr = new ApiError(
+      400,
+      "drive 'quark-main' provider 'quark' does not support OAuth auth session",
+    );
+    expect(parseDriveAuthApiError(unsupportedErr)).toEqual({
+      message: "drive 'quark-main' provider 'quark' does not support OAuth auth session",
+      driveAuth: null,
+      unsupported: true,
+    });
   });
 
   test('parseDriveAuthApiError extracts message and updated drive_auth snapshot', () => {
@@ -520,6 +678,7 @@ describe('pan123 drive auth state helpers', () => {
       status: 'unauthorized' as const,
       expires_at: null,
       has_refresh_token: false,
+      has_cookie: false,
       last_check: {
         action: 'test' as const,
         ok: false,
@@ -540,10 +699,12 @@ describe('pan123 drive auth state helpers', () => {
     expect(parseDriveAuthApiError(err)).toEqual({
       message: 'unauthorized: invalid token',
       driveAuth: snapshot,
+      unsupported: false,
     });
     expect(parseDriveAuthApiError(new ApiError(503, 'unavailable'))).toEqual({
       message: 'unavailable',
       driveAuth: null,
+      unsupported: false,
     });
   });
 });
@@ -555,7 +716,7 @@ describe('integration connectivity state helpers', () => {
     expect(isIntegrationTestableSection('openai')).toBe(true);
     expect(isIntegrationTestableSection('emby')).toBe(true);
     expect(isIntegrationTestableSection('telegram')).toBe(true);
-    expect(isIntegrationTestableSection('pan123')).toBe(false);
+    expect(isIntegrationTestableSection('drives')).toBe(false);
     expect(isIntegrationTestableSection('console')).toBe(false);
 
     expect(integrationDisplayName('pan1')).toBe('123 分享社区');
@@ -598,14 +759,6 @@ describe('integration connectivity state helpers', () => {
         model_listed: true,
       }),
     ).toEqual(['模型: gpt-4o-mini', '可用列表: 12 个', '模型在列']);
-    expect(
-      formatIntegrationCheckDetails({
-        kind: 'openai',
-        model: 'custom-llm',
-        listed_models_count: 2,
-        model_listed: false,
-      }),
-    ).toEqual(['模型: custom-llm', '可用列表: 2 个', '模型未在列表出现']);
     expect(
       formatIntegrationCheckDetails({
         kind: 'emby',

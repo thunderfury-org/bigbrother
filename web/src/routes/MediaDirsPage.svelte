@@ -12,16 +12,20 @@
     ApiError,
     deleteMediaDirs,
     getLibrarySync,
+    listDrives,
     listMediaDirs,
     searchMediaDirs,
     startLibrarySync,
+    type DriveConfigView,
     type LibrarySyncStatus,
     type MediaDirItem,
   } from '../lib/api';
+  import LibrarySyncPanel from '../lib/LibrarySyncPanel.svelte';
+  import { buildMediaDeletePayloadItem, formatDriveBadge } from '../lib/mediaDisplay';
   import Skeleton from '../lib/Skeleton.svelte';
   import { toasts } from '../lib/toast.svelte';
 
-  type Crumb = { dir_id: number | null; name: string };
+  type Crumb = { dir_id: string | null; name: string };
 
   let keyword = $state('');
   let mode: 'browse' | 'search' = $state('browse');
@@ -29,22 +33,21 @@
   let items: MediaDirItem[] = $state([]);
   let loading = $state(false);
 
-  let selected = $state(new Map<number, string>());
+  let selected = $state(new Map<string, MediaDirItem>());
   let confirming = $state(false);
   let deleting = $state(false);
 
+  let configuredDrives = $state<DriveConfigView[]>([]);
   let syncStatus = $state<LibrarySyncStatus | null>(null);
   let confirmingSync = $state(false);
+  let selectedSyncDriveId = $state('');
   let startingSync = $state(false);
   let seenRunning = $state(false);
 
   const syncing = $derived(syncStatus?.status === 'running' || startingSync);
-
   const currentParentId = $derived(crumbs[crumbs.length - 1]?.dir_id ?? null);
   const deletableItems = $derived(items.filter((item) => item.deletable));
-  const selectedItems = $derived(
-    Array.from(selected.entries()).map(([dir_id, relative_path]) => ({ dir_id, relative_path })),
-  );
+  const selectedEntries = $derived(Array.from(selected.values()));
 
   function itemPath(item: MediaDirItem): string {
     if (item.relative_path) return item.relative_path;
@@ -57,7 +60,16 @@
     confirming = false;
   }
 
-  async function loadBrowse(parentId: number | null) {
+  async function loadConfiguredDrives() {
+    try {
+      const resp = await listDrives();
+      configuredDrives = resp.drives;
+    } catch {
+      // Non-fatal fallback: sync outcomes still provide per-drive actions.
+    }
+  }
+
+  async function loadBrowse(parentId: string | null) {
     loading = true;
     try {
       const page = await listMediaDirs(parentId);
@@ -98,7 +110,7 @@
     if (!query) return;
     mode = 'search';
     clearSelection();
-    loadSearch(query);
+    void loadSearch(query);
   }
 
   function reset() {
@@ -106,14 +118,14 @@
     mode = 'browse';
     crumbs = [{ dir_id: null, name: '库根' }];
     clearSelection();
-    loadBrowse(null);
+    void loadBrowse(null);
   }
 
   function openFolder(item: MediaDirItem) {
     if (item.deletable) return;
     crumbs = [...crumbs, { dir_id: item.dir_id, name: item.display_name }];
     clearSelection();
-    loadBrowse(item.dir_id);
+    void loadBrowse(item.dir_id);
   }
 
   function jumpTo(index: number) {
@@ -121,7 +133,7 @@
     crumbs = crumbs.slice(0, index + 1);
     mode = 'browse';
     clearSelection();
-    loadBrowse(crumbs[index].dir_id);
+    void loadBrowse(crumbs[index].dir_id);
   }
 
   function toggleSelect(item: MediaDirItem) {
@@ -130,14 +142,14 @@
     if (next.has(item.dir_id)) {
       next.delete(item.dir_id);
     } else {
-      next.set(item.dir_id, itemPath(item));
+      next.set(item.dir_id, item);
     }
     selected = next;
     confirming = false;
   }
 
   function selectAll() {
-    selected = new Map(deletableItems.map((item) => [item.dir_id, itemPath(item)]));
+    selected = new Map(deletableItems.map((item) => [item.dir_id, item]));
     confirming = false;
   }
 
@@ -146,13 +158,14 @@
   }
 
   async function confirmDelete() {
-    if (selectedItems.length === 0) return;
+    if (selectedEntries.length === 0) return;
     deleting = true;
+    const payload = selectedEntries.map((item) => buildMediaDeletePayloadItem(item, itemPath(item)));
     try {
-      await deleteMediaDirs(selectedItems);
-      const count = selectedItems.length;
+      await deleteMediaDirs(payload);
+      const count = payload.length;
       clearSelection();
-      toasts.success(`已成功删除 ${count} 个媒体目录及其关联文件`);
+      toasts.success(`已成功删除 ${count} 个媒体条目及其关联文件`);
       await refresh();
     } catch (err) {
       const msg = err instanceof ApiError ? `删除失败: ${err.body}` : String(err);
@@ -167,13 +180,6 @@
       event.preventDefault();
       openFolder(item);
     }
-  }
-
-  function formatSyncTime(value: string | null): string {
-    if (!value) return '';
-    const parsed = new Date(value);
-    if (Number.isNaN(parsed.getTime())) return value;
-    return parsed.toLocaleString();
   }
 
   function syncSummary(status: LibrarySyncStatus): string {
@@ -203,12 +209,14 @@
     }
   }
 
-  async function confirmSync() {
+  async function triggerSync(driveId?: string) {
+    if (syncing) return;
     confirmingSync = false;
     startingSync = true;
     seenRunning = true;
     try {
-      applySyncStatus(await startLibrarySync());
+      const target = driveId && driveId.trim().length > 0 ? driveId.trim() : undefined;
+      applySyncStatus(await startLibrarySync(target));
     } catch (err) {
       seenRunning = syncStatus?.status === 'running';
       const msg = err instanceof ApiError ? `启动同步失败: ${err.body}` : String(err);
@@ -236,7 +244,8 @@
   });
 
   void refreshSync();
-  loadBrowse(null);
+  void loadConfiguredDrives();
+  void loadBrowse(null);
 </script>
 
 <section>
@@ -252,7 +261,10 @@
         type="button"
         class="btn btn-primary"
         disabled={syncing}
-        onclick={() => { confirmingSync = true; }}
+        onclick={() => {
+          selectedSyncDriveId = '';
+          confirmingSync = true;
+        }}
       >
         <RefreshCw size={15} />
         <span>{syncing ? '同步中…' : '同步本地库'}</span>
@@ -279,40 +291,20 @@
     </button>
   </form>
 
-  {#if confirmingSync}
-    <div class="panel" style="border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.06);">
-      <div class="panel-header">
-        <h3 class="panel-title" style="display: flex; align-items: center; gap: 6px;">
-          <RefreshCw size={16} />
-          <span>确认同步本地库</span>
-        </h3>
-      </div>
-      <p class="confirm-copy">将按远程库对账本地 STRM 和字幕。远程没有的本地文件会被删除。</p>
-      <div class="confirm-actions">
-        <button type="button" class="btn btn-primary btn-sm" onclick={confirmSync} disabled={syncing}>
-          <RefreshCw size={13} />
-          <span>{syncing ? '同步中…' : '确认同步'}</span>
-        </button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick={() => { confirmingSync = false; }} disabled={startingSync}>
-          取消
-        </button>
-      </div>
-    </div>
-  {/if}
-
-  {#if syncStatus?.status === 'running'}
-    <div class="panel">
-      <p class="confirm-copy">正在同步本地库{syncStatus.started_at ? `，开始于 ${formatSyncTime(syncStatus.started_at)}` : '…'}</p>
-    </div>
-  {:else if syncStatus?.status === 'succeeded'}
-    <div class="panel">
-      <p class="confirm-copy">上次同步{syncStatus.finished_at ? ` ${formatSyncTime(syncStatus.finished_at)}` : ''}：{syncSummary(syncStatus)}</p>
-    </div>
-  {:else if syncStatus?.status === 'failed'}
-    <div class="panel" style="border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.05);">
-      <p class="confirm-copy">上次同步失败{syncStatus.finished_at ? ` ${formatSyncTime(syncStatus.finished_at)}` : ''}：{syncStatus.error || '未知错误'}</p>
-    </div>
-  {/if}
+  <LibrarySyncPanel
+    {syncStatus}
+    {configuredDrives}
+    {syncing}
+    {startingSync}
+    {confirmingSync}
+    selectedDriveId={selectedSyncDriveId}
+    onSelectDriveId={(id) => (selectedSyncDriveId = id)}
+    onCancelConfirm={() => {
+      confirmingSync = false;
+    }}
+    onConfirmSync={() => void triggerSync(selectedSyncDriveId || undefined)}
+    onSyncSingleDrive={(driveId) => void triggerSync(driveId)}
+  />
 
   {#if mode === 'browse'}
     <nav class="crumbs" aria-label="目录路径">
@@ -344,7 +336,7 @@
           <Square size={13} />
           <span>取消</span>
         </button>
-        <span class="work-count">{selected.size} 个媒体目录已选中</span>
+        <span class="work-count">{selected.size} 个媒体条目已选中</span>
       </div>
       <button
         type="button"
@@ -358,18 +350,37 @@
     </div>
   {/if}
 
-  {#if confirming && selectedItems.length > 0}
-    <div class="panel" style="border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.05);">
+  {#if confirming && selectedEntries.length > 0}
+    <div
+      class="panel"
+      role="region"
+      aria-label="确认删除媒体"
+      style="border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.05);"
+    >
       <div class="panel-header">
         <h3 class="panel-title" style="color: #fb7185; display: flex; align-items: center; gap: 6px;">
           <AlertTriangle size={16} />
-          <span>确认批量删除媒体目录</span>
+          <span>确认批量删除媒体条目</span>
         </h3>
       </div>
-      <p class="confirm-copy">将把选中的远程网盘目录移入回收站，并同时清理本地生成的 strm 索引文件：</p>
-      <ul class="confirm-list">
-        {#each selectedItems as item (item.dir_id)}
-          <li>{item.relative_path}</li>
+      <p class="confirm-copy">
+        将从所列关联网盘中删除对应远程媒体目录或文件，并同步清理本地媒体数据库与 STRM/字幕文件：
+      </p>
+      <ul class="delete-confirm-list">
+        {#each selectedEntries as entry (entry.dir_id)}
+          <li class="delete-confirm-item">
+            <div class="delete-confirm-main">
+              <strong>{entry.display_name}</strong>
+              <span class="mono cell-sub">{itemPath(entry)}</span>
+            </div>
+            {#if entry.drives && entry.drives.length > 0}
+              <div class="drive-badges">
+                {#each entry.drives as badge (badge.drive_id)}
+                  <span class="tag">{formatDriveBadge(badge)}</span>
+                {/each}
+              </div>
+            {/if}
+          </li>
         {/each}
       </ul>
       <div class="confirm-actions">
@@ -377,7 +388,12 @@
           <Trash2 size={13} />
           <span>{deleting ? '正在删除中…' : '确认删除'}</span>
         </button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick={() => { confirming = false; }} disabled={deleting}>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          onclick={() => { confirming = false; }}
+          disabled={deleting}
+        >
           取消
         </button>
       </div>
@@ -403,6 +419,7 @@
           <tr>
             <th class="col-check"></th>
             <th>目录 / 媒体名称</th>
+            <th>所属网盘</th>
             <th>完整相对路径</th>
           </tr>
         </thead>
@@ -419,10 +436,26 @@
                   />
                 </td>
                 <td>
-                  <button type="button" class="name-button" onclick={() => toggleSelect(item)}>
-                    <Clapperboard size={15} class="text-amber-400" />
-                    <span class="cell-title">{item.display_name}</span>
-                  </button>
+                  <div class="cell-stack">
+                    <button type="button" class="name-button" onclick={() => toggleSelect(item)}>
+                      <Clapperboard size={15} class="text-amber-400" />
+                      <span class="cell-title">{item.display_name}</span>
+                    </button>
+                    {#if item.library_file_count !== undefined}
+                      <span class="cell-sub">{item.library_file_count} 个本地文件</span>
+                    {/if}
+                  </div>
+                </td>
+                <td>
+                  {#if item.drives && item.drives.length > 0}
+                    <div class="drive-badges">
+                      {#each item.drives as badge (badge.drive_id)}
+                        <span class="tag">{formatDriveBadge(badge)}</span>
+                      {/each}
+                    </div>
+                  {:else}
+                    <span class="cell-sub">—</span>
+                  {/if}
                 </td>
                 <td class="mono cell-sub text-slate-400">{itemPath(item)}</td>
               </tr>
@@ -441,6 +474,17 @@
                     <ChevronRight size={14} class="text-slate-500" />
                   </div>
                 </td>
+                <td>
+                  {#if item.drives && item.drives.length > 0}
+                    <div class="drive-badges">
+                      {#each item.drives as badge (badge.drive_id)}
+                        <span class="tag">{formatDriveBadge(badge)}</span>
+                      {/each}
+                    </div>
+                  {:else}
+                    <span class="cell-sub">—</span>
+                  {/if}
+                </td>
                 <td class="mono cell-sub text-slate-500">—</td>
               </tr>
             {/if}
@@ -450,3 +494,76 @@
     </div>
   {/if}
 </section>
+
+<style>
+  .drive-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .delete-confirm-list {
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .delete-confirm-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(244, 63, 94, 0.24);
+    background: rgba(10, 14, 20, 0.55);
+  }
+
+  .delete-confirm-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .delete-confirm-main strong {
+    font-size: 13px;
+    color: #ffffff;
+  }
+
+  .name-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .name-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .confirm-copy {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--color-bb-muted);
+  }
+
+  .confirm-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+  }
+</style>

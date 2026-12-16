@@ -1,22 +1,27 @@
 pub mod community;
+pub mod drive;
 pub mod drive_auth;
 pub mod import;
 pub mod integration_check;
 pub mod library_update;
+pub mod media_library;
 pub mod notify;
 pub mod share;
 
 pub use community::{
     CommunityCatalog, CommunityCatalogHandle, CommunityThread, CommunityThreadShares,
 };
+pub use drive::{DriveRegistry, DriveRegistryHandle, RegisteredDrive};
 pub use drive_auth::{
     DriveAuthAction, DriveAuthGateway, DriveAuthGatewayHandle, DriveAuthInspection,
     DriveAuthSession, DriveAuthSessionHandle, DriveAuthTokenSnapshot, DriveAuthVerifyOutput,
-    DriveAuthorizationState,
+    DriveAuthorizationState, DriveQrAuthMode, DriveQrPollOutcome, DriveQrSessionStart,
 };
+#[allow(unused_imports)]
+pub use import::TransferSavedFile;
 pub use import::{
-    LibraryGateway, LibraryGatewayHandle, MetadataCatalog, MetadataCatalogHandle, TitleExtractor,
-    TitleExtractorHandle,
+    LibraryGateway, LibraryGatewayHandle, MetadataCatalog, MetadataCatalogHandle,
+    ShareSaveFileRequest, TitleExtractor, TitleExtractorHandle,
 };
 pub use integration_check::{
     IntegrationProbe, IntegrationProbeDetails, IntegrationProbeHandle, IntegrationProbeSuccess,
@@ -25,6 +30,13 @@ pub use integration_check::{
 pub use library_update::{
     LibraryMediaUpdate, LibraryMediaUpdateKind, LibraryUpdateNotifier, LibraryUpdateNotifierHandle,
     NoopLibraryUpdateNotifier, notify_library_updates,
+};
+pub use media_library::{
+    CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
+    DriveFileSyncState, DriveFileUpsert, EpisodeSlotInput, LibraryFileMetadataInput,
+    LibraryFileRecord, LibraryFileWithDriveRecord, MediaEpisodeRecord, MediaEpisodeTree,
+    MediaItemRecord, MediaItemSummary, MediaItemTree, MediaItemUpsert, MediaLibraryRepo,
+    MediaLibraryRepository, MediaSeasonRecord, MediaSeasonTree, ReconcileInventoryResult,
 };
 pub use notify::{Message, MessageSender};
 pub use share::{ShareResolver, ShareResolverHandle};
@@ -41,13 +53,6 @@ use crate::{
     error::AppResult,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MediaDirectoryRecord {
-    pub dir_id: i64,
-    pub display_name: String,
-    pub remote_path: String,
-}
-
 #[async_trait::async_trait]
 pub trait DownloadUrlCache: Send + Sync {
     async fn get_download_url(&self, key: &str) -> AppResult<Option<String>>;
@@ -56,9 +61,21 @@ pub trait DownloadUrlCache: Send + Sync {
 
 pub type DownloadUrlCacheHandle = Arc<dyn DownloadUrlCache>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadUrlRequest {
+    pub drive_id: String,
+    pub remote_file_id: String,
+    pub provider_meta_json: Option<String>,
+    pub user_agent: Option<String>,
+}
+
 #[async_trait::async_trait]
 pub trait DownloadUrlSource: Send + Sync {
-    async fn get_download_url(&self, file_id: i64) -> AppResult<String>;
+    fn scopes_download_url_by_user_agent(&self, _drive_id: &str) -> bool {
+        true
+    }
+
+    async fn get_download_url(&self, request: &DownloadUrlRequest) -> AppResult<String>;
 }
 
 pub type DownloadUrlSourceHandle = Arc<dyn DownloadUrlSource>;

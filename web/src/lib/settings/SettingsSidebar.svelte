@@ -3,6 +3,7 @@
   import Copy from '@lucide/svelte/icons/copy';
   import FolderCog from '@lucide/svelte/icons/folder-cog';
   import HardDrive from '@lucide/svelte/icons/hard-drive';
+  import Link2 from '@lucide/svelte/icons/link-2';
   import Send from '@lucide/svelte/icons/send';
   import Server from '@lucide/svelte/icons/server';
   import {
@@ -64,6 +65,8 @@
         <span class="rail-icon" aria-hidden="true">
           {#if group.id === 'drives'}
             <HardDrive size={16} />
+          {:else if group.id === 'sources'}
+            <Link2 size={16} />
           {:else if group.id === 'library'}
             <FolderCog size={16} />
           {:else if group.id === 'messaging'}
@@ -112,7 +115,7 @@
 
 <style>
   .sidebar {
-    width: 236px;
+    width: 264px;
     position: sticky;
     top: 84px;
     display: flex;
