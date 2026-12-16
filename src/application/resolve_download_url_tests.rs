@@ -12,6 +12,7 @@ use super::*;
 #[derive(Clone, Default)]
 struct FakeCache {
     stored: Arc<Mutex<HashMap<String, String>>>,
+    ttls: Arc<Mutex<Vec<(String, Duration)>>>,
 }
 
 impl FakeCache {
@@ -31,11 +32,12 @@ impl DownloadUrlCache for FakeCache {
         Ok(self.stored.lock().unwrap().get(key).cloned())
     }
 
-    async fn set_download_url(&self, key: &str, url: &str, _ttl: Duration) -> AppResult<()> {
+    async fn set_download_url(&self, key: &str, url: &str, ttl: Duration) -> AppResult<()> {
         self.stored
             .lock()
             .unwrap()
             .insert(key.to_owned(), url.to_owned());
+        self.ttls.lock().unwrap().push((key.to_owned(), ttl));
         Ok(())
     }
 }
@@ -731,5 +733,97 @@ mod target_resolution_tests {
             AppError::NotFound(_)
         ));
         assert_eq!(source.calls(), 0);
+    }
+
+    #[test]
+    fn compute_download_url_cache_ttl_caps_by_t_and_skips_near_expiry() {
+        let now = 1_700_000_000i64;
+        assert_eq!(
+            compute_download_url_cache_ttl("https://cdn.example/video.mkv", now),
+            Some(Duration::from_secs(30 * 60))
+        );
+        assert_eq!(
+            compute_download_url_cache_ttl(&format!("https://cdn.example/v?t={}", now + 3600), now),
+            Some(Duration::from_secs(30 * 60))
+        );
+        assert_eq!(
+            compute_download_url_cache_ttl(&format!("https://cdn.example/v?t={}", now + 1200), now),
+            Some(Duration::from_secs(900))
+        );
+        assert_eq!(
+            compute_download_url_cache_ttl(&format!("https://cdn.example/v?t={}", now + 300), now),
+            None
+        );
+        assert_eq!(
+            compute_download_url_cache_ttl(&format!("https://cdn.example/v?t={}", now + 100), now),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_uses_t_query_param_for_cache_ttl_and_skips_short_lived_urls() {
+        let now = Utc::now().timestamp();
+        let short_url = format!("https://cdn.example/short?t={}", now + 120);
+        let medium_url = format!("https://cdn.example/medium?t={}", now + 1200);
+        let cache = FakeCache::default();
+
+        #[derive(Clone)]
+        struct DynamicUrlSource {
+            urls: HashMap<String, String>,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait::async_trait]
+        impl DownloadUrlSource for DynamicUrlSource {
+            async fn get_download_url(&self, request: &DownloadUrlRequest) -> AppResult<String> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(self.urls[&request.remote_file_id].clone())
+            }
+        }
+
+        let dyn_source = DynamicUrlSource {
+            urls: HashMap::from([
+                ("short".to_owned(), short_url.clone()),
+                ("medium".to_owned(), medium_url.clone()),
+            ]),
+            calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let service = ResolveDownloadUrlService::new(cache.clone(), dyn_source.clone());
+
+        assert_eq!(
+            service
+                .resolve("pan115-main", "short", Some("Infuse"))
+                .await
+                .unwrap(),
+            short_url
+        );
+        assert_eq!(
+            service
+                .resolve("pan115-main", "medium", Some("Infuse"))
+                .await
+                .unwrap(),
+            medium_url
+        );
+        // Short URL was not cached -> hits source again
+        assert_eq!(
+            service
+                .resolve("pan115-main", "short", Some("Infuse"))
+                .await
+                .unwrap(),
+            short_url
+        );
+        // Medium URL was cached -> does not hit source again
+        assert_eq!(
+            service
+                .resolve("pan115-main", "medium", Some("Infuse"))
+                .await
+                .unwrap(),
+            medium_url
+        );
+
+        assert_eq!(dyn_source.calls.load(Ordering::SeqCst), 3);
+        let ttls = cache.ttls.lock().unwrap();
+        assert_eq!(ttls.len(), 1);
+        assert!(ttls[0].1 <= Duration::from_secs(900));
+        assert!(ttls[0].1 >= Duration::from_secs(895));
     }
 }

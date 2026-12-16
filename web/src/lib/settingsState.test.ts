@@ -75,9 +75,9 @@ function makeConfigResponse(overrides?: Partial<ConfigResponse>): ConfigResponse
           enabled: true,
           priority: 100,
           remote_path: '/Video115',
-          auth_server_base_url: 'https://api.oplist.org',
           client_id: 'client-115',
           refresh_token: { configured: true, preview: 'rt-1...8888' },
+          cookie: { configured: false, preview: null },
         },
         {
           id: 'quark-main',
@@ -361,9 +361,9 @@ describe('multi-drive draft helpers, sorting, ordering, and patch building', () 
         enabled: true,
         priority: 100,
         remote_path: '/V',
-        auth_server_base_url: 'https://api.oplist.org',
         client_id: 'cid',
         refresh_token: { configured: false, preview: null },
+        cookie: { configured: false, preview: null },
       },
     ];
 
@@ -391,6 +391,7 @@ describe('multi-drive draft helpers, sorting, ordering, and patch building', () 
     pan115Draft.remote_path = '/Media115';
     pan115Draft.client_id = 'cid-123';
     pan115Draft.refresh_token = setSecretInput(pan115Draft.refresh_token, '  rt-new  ');
+    pan115Draft.cookie = setSecretInput(pan115Draft.cookie, ' UID=1; CID=2 ');
 
     const createPatch = buildDrivePatchFromDraft(pan115Draft, true);
     expect(createPatch).toEqual({
@@ -400,11 +401,11 @@ describe('multi-drive draft helpers, sorting, ordering, and patch building', () 
       enabled: true,
       priority: 100,
       remote_path: '/Media115',
-      auth_server_base_url: 'https://api.oplist.org',
       client_id: 'cid-123',
       refresh_token: { action: 'set', value: 'rt-new' },
+      cookie: { action: 'set', value: 'UID=1; CID=2' },
     });
-    expect('cookie' in createPatch).toBe(false);
+    expect('auth_server_base_url' in createPatch).toBe(false);
     expect('username' in createPatch).toBe(false);
 
     const quarkDraft = createEmptyDriveDraft('quark', []);
@@ -455,8 +456,12 @@ describe('dirty section detection across multi-drive and static sections', () =>
     });
     expect(computeDirtySections(config, drafts).drives).toBe(true);
 
-    // Reverting pan115 clears dirty state
+    // Editing pan115 cookie also marks pan115-main dirty independently
     pan115Draft.client_id = 'client-115';
+    expect(computeDirtySections(config, drafts).drives).toBe(false);
+    pan115Draft.cookie = setSecretInput(pan115Draft.cookie, 'UID=1');
+    expect(computeDirtyDrives(config, drafts.drives)['pan115-main']).toBe(true);
+    pan115Draft.cookie = setSecretInput(pan115Draft.cookie, '');
     expect(computeDirtySections(config, drafts).drives).toBe(false);
 
     // Password on pan123 preserves untrimmed spaces
@@ -492,6 +497,7 @@ describe('multi-drive readiness bar, banners, and sidebar indicators', () => {
           status: 'authorized',
           expires_at: '2027-01-01T00:00:00Z',
           has_refresh_token: true,
+          has_cookie: false,
           last_check: null,
         },
         error: '',
@@ -500,14 +506,21 @@ describe('multi-drive readiness bar, banners, and sidebar indicators', () => {
       },
       'pan115-main': {
         loading: false,
-        status: null,
+        status: {
+          credentials_configured: true,
+          status: 'authorized',
+          expires_at: '2027-01-01T00:00:00Z',
+          has_refresh_token: true,
+          has_cookie: true,
+          last_check: null,
+        },
         error: '',
-        unsupported: true,
+        unsupported: false,
         busyAction: null,
       },
     };
 
-    // Both enabled drives (pan123 authorized + pan115 credentials configured) -> drives ok
+    // Both enabled drives (pan123 authorized + pan115 authorized) -> drives ok
     const readyItems = computeReadinessItems(config, authMap);
     expect(readyItems.find((i) => i.id === 'drives')).toEqual({
       id: 'drives',
@@ -529,6 +542,7 @@ describe('multi-drive readiness bar, banners, and sidebar indicators', () => {
           status: 'expired',
           expires_at: '2025-01-01T00:00:00Z',
           has_refresh_token: false,
+          has_cookie: false,
           last_check: null,
         },
       },
@@ -569,6 +583,7 @@ describe('multi-drive readiness bar, banners, and sidebar indicators', () => {
           status: 'unauthorized',
           expires_at: null,
           has_refresh_token: false,
+          has_cookie: false,
           last_check: null,
         },
         error: '',
@@ -600,6 +615,7 @@ describe('multi-drive readiness bar, banners, and sidebar indicators', () => {
           status: 'expired',
           expires_at: '2025-01-01T00:00:00Z',
           has_refresh_token: false,
+          has_cookie: false,
           last_check: null,
         },
       },
@@ -632,6 +648,7 @@ describe('per-drive auth state helpers', () => {
         status: 'unconfigured',
         expires_at: null,
         has_refresh_token: false,
+        has_cookie: false,
         last_check: null,
       }),
     ).toBe(false);
@@ -641,6 +658,7 @@ describe('per-drive auth state helpers', () => {
         status: 'expired',
         expires_at: '2025-01-01T00:00:00Z',
         has_refresh_token: false,
+        has_cookie: false,
         last_check: null,
       }),
     ).toBe(true);
@@ -648,10 +666,10 @@ describe('per-drive auth state helpers', () => {
 
     const unsupportedErr = new ApiError(
       400,
-      "drive 'pan115-main' provider 'pan115' does not support OAuth auth session",
+      "drive 'quark-main' provider 'quark' does not support OAuth auth session",
     );
     expect(parseDriveAuthApiError(unsupportedErr)).toEqual({
-      message: "drive 'pan115-main' provider 'pan115' does not support OAuth auth session",
+      message: "drive 'quark-main' provider 'quark' does not support OAuth auth session",
       driveAuth: null,
       unsupported: true,
     });
@@ -663,6 +681,7 @@ describe('per-drive auth state helpers', () => {
       status: 'unauthorized' as const,
       expires_at: null,
       has_refresh_token: false,
+      has_cookie: false,
       last_check: {
         action: 'test' as const,
         ok: false,

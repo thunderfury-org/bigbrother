@@ -25,7 +25,7 @@ pub struct PanLibraryGateway {
 }
 
 #[derive(Default)]
-struct LibraryDirCache {
+pub(super) struct LibraryDirCache {
     path_to_id: HashMap<String, String>,
     id_to_path: HashMap<String, String>,
     children: HashMap<String, HashMap<String, String>>,
@@ -182,22 +182,22 @@ impl PanLibraryGateway {
 }
 
 impl LibraryDirCache {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut cache = Self::default();
         cache.path_to_id.insert(String::new(), "0".to_owned());
         cache.id_to_path.insert("0".to_owned(), String::new());
         cache
     }
 
-    fn get_path(&self, path: &str) -> Option<String> {
+    pub(super) fn get_path(&self, path: &str) -> Option<String> {
         self.path_to_id.get(path).cloned()
     }
 
-    fn get_child(&self, parent_id: &str, name: &str) -> Option<String> {
+    pub(super) fn get_child(&self, parent_id: &str, name: &str) -> Option<String> {
         self.children.get(parent_id)?.get(name).cloned()
     }
 
-    fn put_dir(&mut self, path: &str, id: &str) {
+    pub(super) fn put_dir(&mut self, path: &str, id: &str) {
         if let Some(old_path) = self.id_to_path.insert(id.to_owned(), path.to_owned())
             && old_path != path
         {
@@ -206,7 +206,7 @@ impl LibraryDirCache {
         self.path_to_id.insert(path.to_owned(), id.to_owned());
     }
 
-    fn put_child(&mut self, parent_id: &str, name: &str, id: &str) {
+    pub(super) fn put_child(&mut self, parent_id: &str, name: &str, id: &str) {
         self.children
             .entry(parent_id.to_owned())
             .or_default()
@@ -216,7 +216,7 @@ impl LibraryDirCache {
         }
     }
 
-    fn put_children(&mut self, parent_id: &str, dirs: HashMap<String, String>) {
+    pub(super) fn put_children(&mut self, parent_id: &str, dirs: HashMap<String, String>) {
         if let Some(old) = self.children.remove(parent_id) {
             for (name, id) in old {
                 if dirs.get(&name) != Some(&id) {
@@ -230,7 +230,7 @@ impl LibraryDirCache {
         self.children.insert(parent_id.to_owned(), dirs);
     }
 
-    fn remove_ids(&mut self, ids: &[String]) {
+    pub(super) fn remove_ids(&mut self, ids: &[String]) {
         let mut to_remove = ids.to_vec();
         let mut index = 0;
         while index < to_remove.len() {
@@ -261,11 +261,11 @@ impl LibraryDirCache {
     }
 }
 
-fn path_parts(path: &str) -> Vec<&str> {
+pub(super) fn path_parts(path: &str) -> Vec<&str> {
     path.split('/').filter(|part| !part.is_empty()).collect()
 }
 
-fn normalize_dir_path(path: &str) -> String {
+pub(super) fn normalize_dir_path(path: &str) -> String {
     let parts = path_parts(path);
     if parts.is_empty() {
         String::new()
@@ -274,7 +274,7 @@ fn normalize_dir_path(path: &str) -> String {
     }
 }
 
-fn join_dir_path(parent: &str, name: &str) -> String {
+pub(super) fn join_dir_path(parent: &str, name: &str) -> String {
     if parent.is_empty() {
         format!("/{name}")
     } else {
@@ -423,6 +423,7 @@ impl From<pan123::File> for LibraryFile {
             is_dir,
             size: value.size,
             hash: value.etag,
+            provider_meta_json: None,
         }
     }
 }

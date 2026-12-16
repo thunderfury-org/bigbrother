@@ -156,6 +156,7 @@ async fn from_factory_isolates_inflight_sync_from_subsequent_factory_updates() {
             is_dir: true,
             size: 0,
             hash: String::new(),
+            provider_meta_json: None,
         }],
     );
     dirs.insert(
@@ -166,6 +167,7 @@ async fn from_factory_isolates_inflight_sync_from_subsequent_factory_updates() {
             is_dir: false,
             size: 100,
             hash: String::new(),
+            provider_meta_json: None,
         }],
     );
     dirs.insert(
@@ -176,6 +178,7 @@ async fn from_factory_isolates_inflight_sync_from_subsequent_factory_updates() {
             is_dir: true,
             size: 0,
             hash: String::new(),
+            provider_meta_json: None,
         }],
     );
     dirs.insert(
@@ -186,6 +189,7 @@ async fn from_factory_isolates_inflight_sync_from_subsequent_factory_updates() {
             is_dir: false,
             size: 200,
             hash: String::new(),
+            provider_meta_json: None,
         }],
     );
 

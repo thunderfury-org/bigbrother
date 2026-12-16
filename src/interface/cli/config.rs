@@ -62,6 +62,13 @@ impl DriveConfig {
             _ => None,
         }
     }
+
+    pub fn pan115(&self) -> Option<&Pan115DriveConfig> {
+        match &self.settings {
+            DriveProviderSettings::Pan115(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,21 +95,11 @@ impl Default for Pan123DriveConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Pan115DriveConfig {
-    pub auth_server_base_url: String,
     pub client_id: String,
     pub refresh_token: String,
-}
-
-impl Default for Pan115DriveConfig {
-    fn default() -> Self {
-        Self {
-            auth_server_base_url: DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL.to_owned(),
-            client_id: String::new(),
-            refresh_token: String::new(),
-        }
-    }
+    pub cookie: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -178,9 +175,9 @@ impl Serialize for DriveConfig {
                 raw.auth_server_base_url = Some(cfg.auth_server_base_url.clone());
             }
             DriveProviderSettings::Pan115(cfg) => {
-                raw.auth_server_base_url = Some(cfg.auth_server_base_url.clone());
                 raw.client_id = Some(cfg.client_id.clone());
                 raw.refresh_token = Some(cfg.refresh_token.clone());
+                raw.cookie = Some(cfg.cookie.clone());
             }
             DriveProviderSettings::Quark(cfg) => {
                 raw.cookie = Some(cfg.cookie.clone());
@@ -214,10 +211,9 @@ impl<'de> Deserialize<'de> for DriveConfig {
                     .unwrap_or_else(|| DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL.to_owned()),
             }),
             DriveProviderKind::Pan115 => DriveProviderSettings::Pan115(Pan115DriveConfig {
-                auth_server_base_url: normalized_url(raw.auth_server_base_url.as_deref())
-                    .unwrap_or_else(|| DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL.to_owned()),
                 client_id: raw.client_id.unwrap_or_default().trim().to_owned(),
                 refresh_token: raw.refresh_token.unwrap_or_default().trim().to_owned(),
+                cookie: raw.cookie.unwrap_or_default().trim().to_owned(),
             }),
             DriveProviderKind::Quark => DriveProviderSettings::Quark(QuarkDriveConfig {
                 cookie: raw.cookie.unwrap_or_default().trim().to_owned(),

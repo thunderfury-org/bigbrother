@@ -792,6 +792,7 @@ async fn cross_drive_delete_trashes_per_drive_cleans_local_files_and_notifies_em
             is_dir: false,
             size: 100,
             hash: String::new(),
+            provider_meta_json: None,
         }],
     );
     let mut children_b = HashMap::new();
@@ -804,6 +805,7 @@ async fn cross_drive_delete_trashes_per_drive_cleans_local_files_and_notifies_em
                 is_dir: false,
                 size: 100,
                 hash: String::new(),
+                provider_meta_json: None,
             },
             LibraryFile {
                 file_id: "r-stray-readme".to_owned(),
@@ -811,6 +813,7 @@ async fn cross_drive_delete_trashes_per_drive_cleans_local_files_and_notifies_em
                 is_dir: false,
                 size: 10,
                 hash: String::new(),
+                provider_meta_json: None,
             },
         ],
     );

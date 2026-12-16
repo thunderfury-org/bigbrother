@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 use crate::{
     application::ports::{
         DriveAuthAction, DriveAuthGatewayHandle, DriveAuthInspection, DriveAuthSession,
-        DriveAuthVerifyOutput, DriveAuthorizationState,
+        DriveAuthVerifyOutput, DriveAuthorizationState, DriveQrPollOutcome, DriveQrSessionStart,
     },
     error::{AppError, AppResult},
 };
@@ -32,6 +32,7 @@ pub struct DriveAuthStatus {
     pub status: DriveAuthorizationState,
     pub expires_at: Option<DateTime<Utc>>,
     pub has_refresh_token: bool,
+    pub has_cookie: bool,
     pub last_check: Option<DriveAuthLastCheck>,
 }
 
@@ -45,6 +46,12 @@ pub struct DriveAuthOutcome {
 pub struct DriveAuthFailure {
     pub error: AppError,
     pub status: Option<DriveAuthStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveQrPollResult {
+    pub outcome: DriveQrPollOutcome,
+    pub drive_auth: Option<DriveAuthStatus>,
 }
 
 struct DriveAuthEntryState {
@@ -135,18 +142,7 @@ impl DriveAuthorizationService {
             .await;
         }
 
-        if let Err(err) = session.clear_auth_cache().await {
-            return finish_check(
-                session.as_ref(),
-                &state,
-                DriveAuthAction::Reauthorize,
-                gen_at_start,
-                Err(err),
-            )
-            .await;
-        }
-
-        let result = session.verify_connection().await;
+        let result = session.reauthorize().await;
         finish_check(
             session.as_ref(),
             &state,
@@ -165,6 +161,45 @@ impl DriveAuthorizationService {
         write_last_check(&state, None);
         let inspection = session.inspect().await;
         Ok(build_status(&state, inspection))
+    }
+
+    pub async fn start_qr_auth(
+        &self,
+        drive_id: &str,
+        openapi_only: bool,
+    ) -> AppResult<DriveQrSessionStart> {
+        let state = self.entry_state(drive_id);
+        let _guard = state.op_lock.lock().await;
+        let session = self.gateway.snapshot_session(drive_id)?;
+        session.start_qr_auth(openapi_only).await
+    }
+
+    pub async fn poll_qr_auth(
+        &self,
+        drive_id: &str,
+        session_id: &str,
+    ) -> AppResult<DriveQrPollResult> {
+        let state = self.entry_state(drive_id);
+        let session = self.gateway.snapshot_session(drive_id)?;
+        let outcome = session.poll_qr_auth(session_id).await?;
+        let drive_auth = match &outcome {
+            DriveQrPollOutcome::Confirmed { .. } => {
+                state.config_generation.fetch_add(1, Ordering::SeqCst);
+                write_last_check(&state, None);
+                Some(build_status(&state, session.inspect().await))
+            }
+            DriveQrPollOutcome::FallbackPkce { .. } => {
+                Some(build_status(&state, session.inspect().await))
+            }
+            DriveQrPollOutcome::Waiting
+            | DriveQrPollOutcome::Scanned
+            | DriveQrPollOutcome::Expired
+            | DriveQrPollOutcome::Canceled => None,
+        };
+        Ok(DriveQrPollResult {
+            outcome,
+            drive_auth,
+        })
     }
 
     pub fn invalidate_drive_status_feedback(&self, drive_id: &str) {
@@ -259,6 +294,7 @@ fn build_status(state: &DriveAuthEntryState, inspection: DriveAuthInspection) ->
                 status,
                 expires_at: Some(token.expires_at),
                 has_refresh_token: inspection.has_refresh_token,
+                has_cookie: inspection.has_cookie,
                 last_check,
             }
         }
@@ -273,6 +309,7 @@ fn build_status(state: &DriveAuthEntryState, inspection: DriveAuthInspection) ->
                 status,
                 expires_at: None,
                 has_refresh_token: inspection.has_refresh_token,
+                has_cookie: inspection.has_cookie,
                 last_check,
             }
         }

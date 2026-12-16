@@ -500,6 +500,186 @@ async fn run_auth_pan123_with_ctx(
     Ok(())
 }
 
+pub(crate) async fn run_auth_pan115(
+    data_dir: &str,
+    drive_id: Option<&str>,
+    openapi_only: bool,
+) -> AppResult<()> {
+    logger::init_console();
+
+    let ctx = CliContext::new(data_dir)?;
+    run_auth_pan115_with_ctx(
+        &ctx,
+        drive_id,
+        openapi_only,
+        std::time::Duration::from_secs(2),
+    )
+    .await
+}
+
+fn resolve_pan115_drive<'a>(
+    drives: &'a [super::config::DriveConfig],
+    drive_id: Option<&str>,
+) -> AppResult<(&'a str, &'a super::config::Pan115DriveConfig)> {
+    if let Some(id) = drive_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let drive = drives
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| error::AppError::NotFound(format!("未找到网盘配置: {id}")))?;
+        let cfg = drive.pan115().ok_or_else(|| {
+            error::AppError::InvalidParameter(format!(
+                "网盘 '{id}' 类型为 {}，不是 pan115 网盘",
+                drive.provider
+            ))
+        })?;
+        return Ok((drive.id.as_str(), cfg));
+    }
+
+    let pan115_drives: Vec<(&str, &super::config::Pan115DriveConfig)> = drives
+        .iter()
+        .filter_map(|d| d.pan115().map(|cfg| (d.id.as_str(), cfg)))
+        .collect();
+    match pan115_drives.as_slice() {
+        [] => Err(error::AppError::InvalidParameter(
+            "未配置任何 pan115 网盘".to_owned(),
+        )),
+        [(id, cfg)] => Ok((*id, *cfg)),
+        _ => Err(error::AppError::InvalidParameter(
+            "存在多个 pan115 网盘，请使用 --drive <drive_id> 指定目标网盘".to_owned(),
+        )),
+    }
+}
+
+pub(crate) fn render_terminal_qr(content: &str) -> AppResult<String> {
+    let code = qrcode::QrCode::new(content.as_bytes())
+        .map_err(|e| error::AppError::Internal(format!("生成 115 授权二维码失败: {e}")))?;
+    Ok(code
+        .render::<qrcode::render::unicode::Dense1x2>()
+        .dark_color(qrcode::render::unicode::Dense1x2::Light)
+        .light_color(qrcode::render::unicode::Dense1x2::Dark)
+        .quiet_zone(true)
+        .build())
+}
+
+pub(crate) async fn run_auth_pan115_with_ctx(
+    ctx: &CliContext,
+    drive_id: Option<&str>,
+    openapi_only: bool,
+    poll_interval: std::time::Duration,
+) -> AppResult<()> {
+    use crate::application::ports::{DriveQrAuthMode, DriveQrPollOutcome};
+
+    let (resolved_id, pan115_config) = resolve_pan115_drive(ctx.config().get_drives(), drive_id)?;
+    let drive_auth = ctx.drive_auth_service();
+
+    let effective_client_id = {
+        let trimmed = pan115_config.client_id.trim();
+        if trimmed.is_empty() {
+            crate::infrastructure::client::pan115_drive::DEFAULT_PAN115_CLIENT_ID
+        } else {
+            trimmed
+        }
+    };
+
+    println!("==================================================");
+    println!("🔍 115 网盘（pan115）扫码授权");
+    println!("==================================================");
+    println!("配置信息：");
+    println!("  - 网盘 ID: {resolved_id}");
+    println!("  - Client ID: {effective_client_id}");
+    println!(
+        "  - 授权模式: {}",
+        if openapi_only {
+            "仅 OpenAPI（不保存 Cookie）"
+        } else {
+            "混合单次扫码（同时获取 Cookie 与 OpenAPI）"
+        }
+    );
+    println!("--------------------------------------------------");
+
+    let start = drive_auth.start_qr_auth(resolved_id, openapi_only).await?;
+    println!(
+        "请使用 115 App 扫描下方二维码（有效期 {} 秒）：",
+        start.expires_in
+    );
+    println!();
+    println!("{}", render_terminal_qr(&start.qrcode_url)?);
+    println!("二维码链接: {}", start.qrcode_url);
+
+    let mut notified_scanned = false;
+    loop {
+        if !poll_interval.is_zero() {
+            tokio::time::sleep(poll_interval).await;
+        }
+        let poll = drive_auth
+            .poll_qr_auth(resolved_id, &start.session_id)
+            .await?;
+        match poll.outcome {
+            DriveQrPollOutcome::Waiting => {}
+            DriveQrPollOutcome::Scanned => {
+                if !notified_scanned {
+                    println!("📱 已扫码，请在 115 App 中点击确认授权...");
+                    notified_scanned = true;
+                }
+            }
+            DriveQrPollOutcome::FallbackPkce {
+                qrcode_url, error, ..
+            } => {
+                notified_scanned = false;
+                println!("⚠️ 自动获取 OpenAPI Token 失败（已保存 Cookie）: {error}");
+                println!("请使用 115 App 再次扫描下方 PKCE 二维码完成 OpenAPI 授权：");
+                println!();
+                println!("{}", render_terminal_qr(&qrcode_url)?);
+                println!("PKCE 二维码链接: {qrcode_url}");
+            }
+            DriveQrPollOutcome::Confirmed { mode, has_cookie } => {
+                let mode_label = match mode {
+                    DriveQrAuthMode::Hybrid => "混合授权",
+                    DriveQrAuthMode::OpenApiOnly => "OpenAPI 授权",
+                };
+                println!(
+                    "✅ 115 扫码确认成功（{mode_label}，Cookie 状态: {}）",
+                    if has_cookie { "已就绪" } else { "未保存" }
+                );
+                break;
+            }
+            DriveQrPollOutcome::Expired => {
+                return Err(error::AppError::Unauthorized(
+                    "115 授权二维码已过期，请重新执行扫码命令".to_owned(),
+                ));
+            }
+            DriveQrPollOutcome::Canceled => {
+                return Err(error::AppError::Unauthorized(
+                    "已在 115 App 中取消本次扫码授权".to_owned(),
+                ));
+            }
+        }
+    }
+
+    println!("正在验证 OpenAPI 接口连接 (用户信息 & 根目录列表)...");
+    let outcome = drive_auth
+        .test_connection(resolved_id)
+        .await
+        .map_err(|failure| failure.error)?;
+    println!(
+        "✅ Access Token 获取成功: {}",
+        outcome
+            .verify
+            .masked_access_token
+            .as_deref()
+            .unwrap_or("***")
+    );
+    println!(
+        "✅ OpenAPI 调用成功！根目录下文件/目录数量: {}",
+        outcome.verify.root_entry_count
+    );
+    println!("==================================================");
+    println!("🎉 115 网盘授权验证通过！");
+    println!("==================================================");
+
+    Ok(())
+}
+
 pub(crate) async fn run_sync(data_dir: &str, drive_id: Option<&str>) -> AppResult<()> {
     logger::init_console();
 

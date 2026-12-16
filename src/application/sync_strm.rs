@@ -366,7 +366,7 @@ impl SyncStrmService {
                     is_dir: file.is_dir,
                     size: file.size,
                     hash,
-                    provider_meta_json: None,
+                    provider_meta_json: file.provider_meta_json,
                 });
             }
         }

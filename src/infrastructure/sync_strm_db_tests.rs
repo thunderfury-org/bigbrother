@@ -247,6 +247,7 @@ fn dir(id: &str, name: &str) -> LibraryFile {
         is_dir: true,
         size: 0,
         hash: String::new(),
+        provider_meta_json: None,
     }
 }
 
@@ -257,6 +258,7 @@ fn file(id: &str, name: &str, size: u64, hash: &str) -> LibraryFile {
         is_dir: false,
         size,
         hash: hash.to_owned(),
+        provider_meta_json: None,
     }
 }
 

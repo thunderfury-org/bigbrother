@@ -309,6 +309,31 @@
     return found?.name || driveId;
   }
 
+  async function handleDriveQrStatus(
+    driveId: string,
+    status: DriveAuthStatus | null,
+    confirmed: boolean,
+  ) {
+    const label = driveDisplayName(driveId);
+    if (status) {
+      driveAuthMap = {
+        ...driveAuthMap,
+        [driveId]: {
+          loading: false,
+          status,
+          error: '',
+          unsupported: false,
+          busyAction: null,
+        },
+      };
+    } else if (confirmed) {
+      await loadSingleDriveAuthStatus(driveId);
+    }
+    if (confirmed) {
+      toasts.success(`${label} 扫码授权成功`);
+    }
+  }
+
   async function runDriveAuthAction(driveId: string, action: 'test' | 'reauthorize' | 'clear') {
     const slot = driveAuthMap[driveId];
     if (loading || slot?.busyAction || slot?.loading || slot?.unsupported) return;
@@ -866,6 +891,8 @@
               onCancelCreateDrive={cancelCreateDrive}
               onSubmitCreateDrive={submitCreateDrive}
               onDriveAuthAction={(driveId, action) => void runDriveAuthAction(driveId, action)}
+              onDriveQrStatus={(driveId, status, confirmed) =>
+                void handleDriveQrStatus(driveId, status, confirmed)}
               onMoveDrive={(idx, dir) => void handleMoveDrive(idx, dir)}
               onDeleteDrive={(driveId) => void handleDeleteDrive(driveId)}
               onSubmitDrive={(driveId, e) => void submitDrive(driveId, e)}

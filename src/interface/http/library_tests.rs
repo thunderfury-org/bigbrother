@@ -197,6 +197,7 @@ fn movie_remote_with(file_id: &str, size: u64) -> FakeRemote {
             is_dir: true,
             size: 0,
             hash: String::new(),
+            provider_meta_json: None,
         }],
     );
     remote.dirs.lock().unwrap().insert(
@@ -207,6 +208,7 @@ fn movie_remote_with(file_id: &str, size: u64) -> FakeRemote {
             is_dir: false,
             size,
             hash: String::new(),
+            provider_meta_json: None,
         }],
     );
     remote
@@ -446,6 +448,7 @@ async fn post_library_sync_failure_allows_retry() {
             is_dir: true,
             size: 0,
             hash: String::new(),
+            provider_meta_json: None,
         }],
     );
     remote.dirs.lock().unwrap().insert(
@@ -456,6 +459,7 @@ async fn post_library_sync_failure_allows_retry() {
             is_dir: false,
             size: 100,
             hash: String::new(),
+            provider_meta_json: None,
         }],
     );
 

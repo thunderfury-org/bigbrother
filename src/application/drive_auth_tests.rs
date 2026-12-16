@@ -71,6 +71,7 @@ impl DriveAuthSession for FakeSession {
         DriveAuthInspection {
             credentials_configured: guard.credentials_configured,
             has_refresh_token: guard.has_refresh_token,
+            has_cookie: false,
             token: guard.token.clone(),
         }
     }

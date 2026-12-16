@@ -48,6 +48,8 @@ pub struct AuthArgs {
 pub enum AuthCommands {
     /// 测试 123 云盘（pan123）认证并获取/刷新 Token
     Pan123(Pan123AuthArgs),
+    /// 通过 115 App 扫码完成 115 网盘（pan115）授权并验证连接
+    Pan115(Pan115AuthArgs),
 }
 
 #[derive(Args)]
@@ -60,6 +62,18 @@ pub struct Pan123AuthArgs {
     /// 强制清除本地缓存并重新发起授权
     #[arg(short, long)]
     pub force: bool,
+}
+
+#[derive(Args)]
+pub struct Pan115AuthArgs {
+    #[command(flatten)]
+    pub data_dir: DataDirArgs,
+    /// 指定目标 pan115 网盘 ID（存在多个 pan115 网盘时必填）
+    #[arg(long)]
+    pub drive: Option<String>,
+    /// 仅授权 OpenAPI Token（不保存网页 Cookie；不用于 115 分享转存）
+    #[arg(long)]
+    pub openapi_only: bool,
 }
 
 #[derive(Args)]
@@ -197,6 +211,14 @@ pub async fn run(cli: Cli) -> AppResult<()> {
                     args.data_dir.data_dir.as_str(),
                     args.drive.as_deref(),
                     args.force,
+                )
+                .await
+            }
+            AuthCommands::Pan115(args) => {
+                handler::run_auth_pan115(
+                    args.data_dir.data_dir.as_str(),
+                    args.drive.as_deref(),
+                    args.openapi_only,
                 )
                 .await
             }

@@ -1,15 +1,19 @@
 use axum::{
+    body::Bytes,
     extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     application::{
-        drive_auth::{DriveAuthFailure, DriveAuthLastCheck, DriveAuthStatus},
-        ports::{DriveAuthAction, DriveAuthorizationState},
+        drive_auth::{DriveAuthFailure, DriveAuthLastCheck, DriveAuthStatus, DriveQrPollResult},
+        ports::{
+            DriveAuthAction, DriveAuthorizationState, DriveQrAuthMode, DriveQrPollOutcome,
+            DriveQrSessionStart,
+        },
     },
     error::AppError,
 };
@@ -34,6 +38,7 @@ pub(super) struct DriveAuthStatusView {
     pub status: &'static str,
     pub expires_at: Option<DateTime<Utc>>,
     pub has_refresh_token: bool,
+    pub has_cookie: bool,
     pub last_check: Option<DriveAuthLastCheckView>,
 }
 
@@ -81,6 +86,7 @@ impl From<&DriveAuthStatus> for DriveAuthStatusView {
             },
             expires_at: value.expires_at,
             has_refresh_token: value.has_refresh_token,
+            has_cookie: value.has_cookie,
             last_check: value.last_check.as_ref().map(DriveAuthLastCheckView::from),
         }
     }
@@ -132,6 +138,125 @@ fn drive_auth_error_status(error: &AppError) -> StatusCode {
     }
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct StartDriveQrAuthRequest {
+    #[serde(default)]
+    openapi_only: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+struct DriveQrSessionStartView {
+    session_id: String,
+    mode: &'static str,
+    qrcode_url: String,
+    qrcode_svg: String,
+    expires_in: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+struct DriveQrPollView {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_cookie: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qrcode_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qrcode_svg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drive_auth: Option<DriveAuthStatusView>,
+}
+
+fn qr_mode_str(mode: DriveQrAuthMode) -> &'static str {
+    match mode {
+        DriveQrAuthMode::Hybrid => "hybrid",
+        DriveQrAuthMode::OpenApiOnly => "openapi_only",
+    }
+}
+
+impl From<&DriveQrSessionStart> for DriveQrSessionStartView {
+    fn from(value: &DriveQrSessionStart) -> Self {
+        Self {
+            session_id: value.session_id.clone(),
+            mode: qr_mode_str(value.mode),
+            qrcode_url: value.qrcode_url.clone(),
+            qrcode_svg: value.qrcode_svg.clone(),
+            expires_in: value.expires_in,
+        }
+    }
+}
+
+impl From<&DriveQrPollResult> for DriveQrPollView {
+    fn from(value: &DriveQrPollResult) -> Self {
+        let drive_auth = value.drive_auth.as_ref().map(DriveAuthStatusView::from);
+        match &value.outcome {
+            DriveQrPollOutcome::Waiting => Self {
+                status: "waiting",
+                mode: None,
+                has_cookie: None,
+                qrcode_url: None,
+                qrcode_svg: None,
+                error: None,
+                drive_auth,
+            },
+            DriveQrPollOutcome::Scanned => Self {
+                status: "scanned",
+                mode: None,
+                has_cookie: None,
+                qrcode_url: None,
+                qrcode_svg: None,
+                error: None,
+                drive_auth,
+            },
+            DriveQrPollOutcome::Confirmed { mode, has_cookie } => Self {
+                status: "confirmed",
+                mode: Some(qr_mode_str(*mode)),
+                has_cookie: Some(*has_cookie),
+                qrcode_url: None,
+                qrcode_svg: None,
+                error: None,
+                drive_auth,
+            },
+            DriveQrPollOutcome::FallbackPkce {
+                qrcode_url,
+                qrcode_svg,
+                error,
+            } => Self {
+                status: "fallback_pkce",
+                mode: Some("openapi_only"),
+                has_cookie: None,
+                qrcode_url: Some(qrcode_url.clone()),
+                qrcode_svg: Some(qrcode_svg.clone()),
+                error: Some(error.clone()),
+                drive_auth,
+            },
+            DriveQrPollOutcome::Expired => Self {
+                status: "expired",
+                mode: None,
+                has_cookie: None,
+                qrcode_url: None,
+                qrcode_svg: None,
+                error: None,
+                drive_auth,
+            },
+            DriveQrPollOutcome::Canceled => Self {
+                status: "canceled",
+                mode: None,
+                has_cookie: None,
+                qrcode_url: None,
+                qrcode_svg: None,
+                error: None,
+                drive_auth,
+            },
+        }
+    }
+}
+
 pub(super) async fn clear_drive_auth_cache(
     State(ctx): State<ConsoleContext>,
     Path(drive_id): Path<String>,
@@ -141,6 +266,45 @@ pub(super) async fn clear_drive_auth_cache(
     };
     match service.clear_cache(&drive_id).await {
         Ok(status) => json_response(StatusCode::OK, &DriveAuthStatusView::from(&status)),
+        Err(err) => error_response(&err),
+    }
+}
+
+pub(super) async fn start_drive_qr_auth(
+    State(ctx): State<ConsoleContext>,
+    Path(drive_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let Some(service) = ctx.drive_auth.as_ref() else {
+        return unavailable();
+    };
+    let req: StartDriveQrAuthRequest = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        StartDriveQrAuthRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                return error_response(&AppError::InvalidParameter(format!(
+                    "invalid qr auth request json: {err}"
+                )));
+            }
+        }
+    };
+    match service.start_qr_auth(&drive_id, req.openapi_only).await {
+        Ok(start) => json_response(StatusCode::OK, &DriveQrSessionStartView::from(&start)),
+        Err(err) => error_response(&err),
+    }
+}
+
+pub(super) async fn poll_drive_qr_auth(
+    State(ctx): State<ConsoleContext>,
+    Path((drive_id, session_id)): Path<(String, String)>,
+) -> Response {
+    let Some(service) = ctx.drive_auth.as_ref() else {
+        return unavailable();
+    };
+    match service.poll_qr_auth(&drive_id, &session_id).await {
+        Ok(result) => json_response(StatusCode::OK, &DriveQrPollView::from(&result)),
         Err(err) => error_response(&err),
     }
 }

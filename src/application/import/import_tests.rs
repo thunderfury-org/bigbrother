@@ -1386,3 +1386,239 @@ async fn import_succeeds_when_library_notify_fails() {
 
     let _ = fs::remove_dir_all(local_dir);
 }
+
+#[tokio::test]
+async fn import_pan115_share_routes_cookie_gated_and_persists_provider_meta_json() {
+    use crate::application::ports::{
+        DriveRegistry, RegisteredDrive, ShareSaveFileRequest, TransferSavedFile,
+    };
+    use crate::domain::drive::DriveProviderKind;
+
+    #[derive(Clone)]
+    struct StubShareGateway {
+        cookie_ready: bool,
+        save_calls: Arc<Mutex<Vec<ShareSaveFileRequest>>>,
+        upload_calls: Arc<Mutex<Vec<String>>>,
+        dir_ids: Arc<Mutex<HashMap<String, String>>>,
+    }
+
+    impl StubShareGateway {
+        fn new(cookie_ready: bool) -> Self {
+            Self {
+                cookie_ready,
+                save_calls: Arc::new(Mutex::new(Vec::new())),
+                upload_calls: Arc::new(Mutex::new(Vec::new())),
+                dir_ids: Arc::new(Mutex::new(HashMap::new())),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LibraryGateway for StubShareGateway {
+        async fn list_library_files(&self, _dir_id: &str) -> AppResult<Vec<LibraryFile>> {
+            Ok(Vec::new())
+        }
+        async fn get_library_dir_id_by_path(&self, path: &str) -> AppResult<Option<String>> {
+            Ok(self.dir_ids.lock().unwrap().get(path).cloned())
+        }
+        async fn ensure_dir(&self, path: &str) -> AppResult<String> {
+            let mut dirs = self.dir_ids.lock().unwrap();
+            let next = (dirs.len() + 10).to_string();
+            Ok(dirs.entry(path.to_owned()).or_insert(next).clone())
+        }
+        async fn trash_library_files(&self, _file_ids: &[String]) -> AppResult<()> {
+            Ok(())
+        }
+        async fn upload(
+            &self,
+            _parent_dir_id: &str,
+            file_name: &str,
+            _hash: &FileHash,
+            _size: u64,
+        ) -> AppResult<Option<String>> {
+            self.upload_calls.lock().unwrap().push(file_name.to_owned());
+            Ok(Some("123-up-1".to_owned()))
+        }
+        async fn save_from_share_with_meta(
+            &self,
+            request: &ShareSaveFileRequest,
+        ) -> AppResult<Option<TransferSavedFile>> {
+            self.save_calls.lock().unwrap().push(request.clone());
+            Ok(Some(TransferSavedFile {
+                remote_file_id: "115-fid-1".to_owned(),
+                provider_meta_json: Some(r#"{"pickcode":"pc115meta"}"#.to_owned()),
+            }))
+        }
+        fn is_share_save_ready(&self) -> bool {
+            self.cookie_ready
+        }
+        async fn download_library_file(&self, _file_id: &str, _local_path: &str) -> AppResult<()> {
+            Ok(())
+        }
+    }
+
+    struct MultiDriveRegistry {
+        drives: Vec<RegisteredDrive>,
+    }
+
+    impl DriveRegistry for MultiDriveRegistry {
+        fn list_enabled_drives(&self) -> Vec<RegisteredDrive> {
+            self.drives.clone()
+        }
+        fn get_drive(&self, drive_id: &str) -> Option<RegisteredDrive> {
+            self.drives.iter().find(|d| d.drive_id == drive_id).cloned()
+        }
+    }
+
+    let route = ImportRouteContext::for_share(
+        DriveProviderKind::Pan115,
+        "https://115cdn.com/s/sw123?password=abcd",
+    );
+    let sha1_raw = vec![RawFile {
+        id: Some(777),
+        name: "Inception.2010.1080p.mkv".into(),
+        hash: FileHash::Sha1("0123456789abcdef0123456789abcdef01234567".into()),
+        size: 1234,
+        path: String::new(),
+    }];
+
+    // 1. Pan115 without cookie + Quark (does not support Sha1) -> explicit error
+    let local_dir = unique_temp_dir();
+    let gw115_nocookie = StubShareGateway::new(false);
+    let gw_quark = StubShareGateway::new(true);
+    let workflow_nocookie = TransferWorkflow::new(
+        Arc::new(MultiDriveRegistry {
+            drives: vec![
+                RegisteredDrive {
+                    drive_id: "pan115-main".into(),
+                    name: "115".into(),
+                    provider: DriveProviderKind::Pan115,
+                    priority: 100,
+                    remote_path: "/115lib".into(),
+                    capabilities: DriveProviderKind::Pan115.capabilities(),
+                    gateway: Arc::new(gw115_nocookie.clone()),
+                },
+                RegisteredDrive {
+                    drive_id: "quark-main".into(),
+                    name: "Quark".into(),
+                    provider: DriveProviderKind::Quark,
+                    priority: 50,
+                    remote_path: "/quarklib".into(),
+                    capabilities: DriveProviderKind::Quark.capabilities(),
+                    gateway: Arc::new(gw_quark.clone()),
+                },
+            ],
+        }),
+        Arc::new(InMemoryMediaLibraryRepository::default()),
+        LibraryLockCoordinator::new(),
+        local_store_for(&local_dir),
+        Arc::new(NoopLibraryUpdateNotifier),
+    );
+    let identify = MediaIdentifyService::new(FakeMetadataCatalog, FakeTitleExtractor);
+    let lookup = MetadataLookup::default();
+    let outcome = identify
+        .identify(lookup.build_media_files(sha1_raw.clone(), Vec::new()))
+        .await
+        .unwrap();
+    let err = workflow_nocookie
+        .import_groups_with_route(outcome.groups, outcome.unmatched, route.clone())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::InvalidParameter(_)));
+    assert!(err.to_string().contains("Cookie"));
+    assert!(gw115_nocookie.save_calls.lock().unwrap().is_empty());
+    let _ = fs::remove_dir_all(&local_dir);
+
+    // 2. Pan115 without cookie + MD5 source + Pan123 enabled -> skips Pan115 and falls back to Pan123 upload
+    let local_dir = unique_temp_dir();
+    let gw115_nocookie2 = StubShareGateway::new(false);
+    let gw123_fallback = StubShareGateway::new(true);
+    let repo2 = Arc::new(InMemoryMediaLibraryRepository::default());
+    let workflow_fallback = TransferWorkflow::new(
+        Arc::new(MultiDriveRegistry {
+            drives: vec![
+                RegisteredDrive {
+                    drive_id: "pan115-main".into(),
+                    name: "115".into(),
+                    provider: DriveProviderKind::Pan115,
+                    priority: 100,
+                    remote_path: "/115lib".into(),
+                    capabilities: DriveProviderKind::Pan115.capabilities(),
+                    gateway: Arc::new(gw115_nocookie2.clone()),
+                },
+                RegisteredDrive {
+                    drive_id: "pan123-main".into(),
+                    name: "123".into(),
+                    provider: DriveProviderKind::Pan123,
+                    priority: 50,
+                    remote_path: "/123lib".into(),
+                    capabilities: DriveProviderKind::Pan123.capabilities(),
+                    gateway: Arc::new(gw123_fallback.clone()),
+                },
+            ],
+        }),
+        repo2.clone(),
+        LibraryLockCoordinator::new(),
+        local_store_for(&local_dir),
+        Arc::new(NoopLibraryUpdateNotifier),
+    );
+    let md5_raw = vec![raw_file(
+        "Inception.2010.1080p.mkv",
+        "0123456789abcdef0123456789abcdef",
+        1234,
+    )];
+    let outcome = identify
+        .identify(lookup.build_media_files(md5_raw, Vec::new()))
+        .await
+        .unwrap();
+    let res2 = workflow_fallback
+        .import_groups_with_route(outcome.groups, outcome.unmatched, route.clone())
+        .await
+        .unwrap();
+    assert_eq!(res2.len(), 1);
+    assert!(gw115_nocookie2.save_calls.lock().unwrap().is_empty());
+    assert_eq!(gw123_fallback.upload_calls.lock().unwrap().len(), 1);
+    let _ = fs::remove_dir_all(&local_dir);
+
+    // 3. Pan115 with cookie -> executes ShareSave and commits provider_meta_json
+    let local_dir = unique_temp_dir();
+    let gw115_ready = StubShareGateway::new(true);
+    let repo3 = Arc::new(InMemoryMediaLibraryRepository::default());
+    let workflow_ready = TransferWorkflow::new(
+        Arc::new(MultiDriveRegistry {
+            drives: vec![RegisteredDrive {
+                drive_id: "pan115-main".into(),
+                name: "115".into(),
+                provider: DriveProviderKind::Pan115,
+                priority: 100,
+                remote_path: "/115lib".into(),
+                capabilities: DriveProviderKind::Pan115.capabilities(),
+                gateway: Arc::new(gw115_ready.clone()),
+            }],
+        }),
+        repo3.clone(),
+        LibraryLockCoordinator::new(),
+        local_store_for(&local_dir),
+        Arc::new(NoopLibraryUpdateNotifier),
+    );
+    let outcome = identify
+        .identify(lookup.build_media_files(sha1_raw, Vec::new()))
+        .await
+        .unwrap();
+    let res3 = workflow_ready
+        .import_groups_with_route(outcome.groups, outcome.unmatched, route)
+        .await
+        .unwrap();
+    assert_eq!(res3.len(), 1);
+    assert_eq!(gw115_ready.save_calls.lock().unwrap().len(), 1);
+    let files = repo3
+        .list_drive_files_by_drive("pan115-main")
+        .await
+        .unwrap();
+    let video_file = files.iter().find(|f| !f.is_dir).unwrap();
+    assert_eq!(
+        video_file.provider_meta_json.as_deref(),
+        Some(r#"{"pickcode":"pc115meta"}"#)
+    );
+    let _ = fs::remove_dir_all(&local_dir);
+}

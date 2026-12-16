@@ -504,9 +504,9 @@ export type DriveConfigView =
     })
   | (DriveConfigBase & {
       provider: 'pan115';
-      auth_server_base_url: string;
       client_id: string;
       refresh_token: SecretStatus;
+      cookie: SecretStatus;
     })
   | (DriveConfigBase & {
       provider: 'quark';
@@ -779,8 +779,39 @@ export interface DriveAuthStatus {
   status: DriveAuthorizationState;
   expires_at: string | null;
   has_refresh_token: boolean;
+  has_cookie: boolean;
   last_check: DriveAuthLastCheck | null;
 }
+
+export type DriveQrAuthMode = 'hybrid' | 'openapi_only';
+
+export interface DriveQrSessionStart {
+  session_id: string;
+  mode: DriveQrAuthMode;
+  qrcode_url: string;
+  qrcode_svg: string;
+  expires_in: number;
+}
+
+export type DriveQrPollResult =
+  | { status: 'waiting'; drive_auth?: DriveAuthStatus | null }
+  | { status: 'scanned'; drive_auth?: DriveAuthStatus | null }
+  | {
+      status: 'confirmed';
+      mode: DriveQrAuthMode;
+      has_cookie: boolean;
+      drive_auth?: DriveAuthStatus | null;
+    }
+  | {
+      status: 'fallback_pkce';
+      mode: 'openapi_only';
+      qrcode_url: string;
+      qrcode_svg: string;
+      error?: string | null;
+      drive_auth?: DriveAuthStatus | null;
+    }
+  | { status: 'expired'; drive_auth?: DriveAuthStatus | null }
+  | { status: 'canceled'; drive_auth?: DriveAuthStatus | null };
 
 export type Pan123AuthStatus = DriveAuthStatus;
 
@@ -810,6 +841,31 @@ export async function reauthorizeDriveAuth(driveId: string): Promise<DriveAuthSt
 export async function clearDriveAuthCache(driveId: string): Promise<DriveAuthStatus> {
   return postJsonEmpty<DriveAuthStatus>(
     `/api/drives/${encodeURIComponent(driveId)}/auth/cache/clear`,
+  );
+}
+
+export async function startDriveQrAuth(
+  driveId: string,
+  openapiOnly = false,
+): Promise<DriveQrSessionStart> {
+  const res = await fetch(`/api/drives/${encodeURIComponent(driveId)}/auth/qrcode`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ openapi_only: openapiOnly }),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as DriveQrSessionStart;
+}
+
+export async function pollDriveQrAuth(
+  driveId: string,
+  sessionId: string,
+): Promise<DriveQrPollResult> {
+  return fetchJson<DriveQrPollResult>(
+    `/api/drives/${encodeURIComponent(driveId)}/auth/qrcode/${encodeURIComponent(sessionId)}`,
   );
 }
 

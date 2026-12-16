@@ -1,5 +1,6 @@
 <script lang="ts">
   import type {
+    DriveAuthStatus,
     EditableConfigSection,
     IntegrationCheckResult,
     IntegrationTestTarget,
@@ -43,6 +44,11 @@
     onCancelCreateDrive: () => void;
     onSubmitCreateDrive: (e: SubmitEvent) => void;
     onDriveAuthAction: (driveId: string, action: 'test' | 'reauthorize' | 'clear') => void;
+    onDriveQrStatus?: (
+      driveId: string,
+      status: DriveAuthStatus | null,
+      confirmed: boolean,
+    ) => void | Promise<void>;
     onMoveDrive: (index: number, direction: 'up' | 'down') => void;
     onDeleteDrive: (driveId: string) => void;
     onSubmitDrive: (driveId: string, e: SubmitEvent) => void;
@@ -78,6 +84,7 @@
     onCancelCreateDrive,
     onSubmitCreateDrive,
     onDriveAuthAction,
+    onDriveQrStatus,
     onMoveDrive,
     onDeleteDrive,
     onSubmitDrive,
@@ -109,6 +116,7 @@
   onCancelCreate={onCancelCreateDrive}
   onSubmitCreate={onSubmitCreateDrive}
   onAuthAction={onDriveAuthAction}
+  onQrStatus={onDriveQrStatus}
   {onMoveDrive}
   {onDeleteDrive}
   {onSubmitDrive}

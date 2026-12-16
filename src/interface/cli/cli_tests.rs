@@ -309,7 +309,41 @@ fn parses_auth_pan123_command() {
                 assert_eq!(args.drive.as_deref(), Some("pan123-main"));
                 assert!(args.force);
             }
+            AuthCommands::Pan115(_) => panic!("expected pan123 subcommand"),
         },
         _ => panic!("expected auth pan123 command"),
     }
+}
+
+#[test]
+fn parses_auth_pan115_command() {
+    let cli = Cli::parse_from([
+        "bigbrother",
+        "auth",
+        "pan115",
+        "--data-dir",
+        "./custom-data",
+        "--drive",
+        "pan115-main",
+        "--openapi-only",
+    ]);
+
+    match cli.command {
+        Commands::Auth(args) => match args.command {
+            AuthCommands::Pan115(args) => {
+                assert_eq!(args.data_dir.data_dir, "./custom-data");
+                assert_eq!(args.drive.as_deref(), Some("pan115-main"));
+                assert!(args.openapi_only);
+            }
+            AuthCommands::Pan123(_) => panic!("expected pan115 subcommand"),
+        },
+        _ => panic!("expected auth pan115 command"),
+    }
+}
+
+#[test]
+fn render_terminal_qr_generates_unicode_blocks() {
+    let rendered = super::handler::render_terminal_qr("https://115.com/qr/test").unwrap();
+    assert!(!rendered.trim().is_empty());
+    assert!(rendered.lines().count() >= 10);
 }

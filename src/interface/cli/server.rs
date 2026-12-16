@@ -425,3 +425,7 @@ struct EmbyProxyConfig {
 #[cfg(test)]
 #[path = "server_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "pan115_server_tests.rs"]
+mod pan115_tests;

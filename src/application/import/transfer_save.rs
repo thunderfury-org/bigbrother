@@ -37,6 +37,7 @@ struct WinningVideoTransfer {
     remote_dir: String,
     parent_dir_id: String,
     remote_file_id: String,
+    provider_meta_json: Option<String>,
 }
 
 impl TransferWorkflow {
@@ -81,22 +82,30 @@ impl TransferWorkflow {
                 )
                 .await;
             match res {
-                Ok(Some(sub_id)) => uploaded_subtitles.push((
+                Ok(Some(sub_saved)) => uploaded_subtitles.push((
                     subtitle,
                     subtitle_file_name,
-                    sub_id,
+                    sub_saved,
                     winner.parent_dir_id.clone(),
                 )),
                 Ok(None) => {
                     log_file_not_saved(&subtitle_file_name);
                     let mut cleanup_ids = vec![winner.remote_file_id];
-                    cleanup_ids.extend(uploaded_subtitles.into_iter().map(|(_, _, id, _)| id));
+                    cleanup_ids.extend(
+                        uploaded_subtitles
+                            .into_iter()
+                            .map(|(_, _, saved, _)| saved.remote_file_id),
+                    );
                     let _ = winner.drive.gateway.trash_library_files(&cleanup_ids).await;
                     return Ok(None);
                 }
                 Err(err) => {
                     let mut cleanup_ids = vec![winner.remote_file_id];
-                    cleanup_ids.extend(uploaded_subtitles.into_iter().map(|(_, _, id, _)| id));
+                    cleanup_ids.extend(
+                        uploaded_subtitles
+                            .into_iter()
+                            .map(|(_, _, saved, _)| saved.remote_file_id),
+                    );
                     let _ = winner.drive.gateway.trash_library_files(&cleanup_ids).await;
                     return Err(err);
                 }
@@ -108,7 +117,7 @@ impl TransferWorkflow {
         let mut new_drive_file_ids = HashSet::new();
         let mut replaced_drive_files = Vec::new();
 
-        for (subtitle, subtitle_file_name, sub_id, sub_parent_dir_id) in uploaded_subtitles {
+        for (subtitle, subtitle_file_name, sub_saved, sub_parent_dir_id) in uploaded_subtitles {
             let (commit_res, local_path) = self
                 .persist_and_finish_subtitle_transfer(
                     &winner.drive,
@@ -117,7 +126,8 @@ impl TransferWorkflow {
                     target,
                     subtitle,
                     &subtitle_file_name,
-                    &sub_id,
+                    &sub_saved.remote_file_id,
+                    sub_saved.provider_meta_json,
                     &sub_parent_dir_id,
                 )
                 .await?;
@@ -138,6 +148,7 @@ impl TransferWorkflow {
                 media_file,
                 video_file_name.as_str(),
                 winner.remote_file_id.as_str(),
+                winner.provider_meta_json,
                 &video_parent_dir_id,
             )
             .await?;
@@ -180,13 +191,14 @@ impl TransferWorkflow {
                     route,
                 )
                 .await?;
-            if let Some(remote_file_id) = res {
+            if let Some(saved) = res {
                 return Ok(Some(WinningVideoTransfer {
                     drive: candidate.drive.clone(),
                     method: candidate.method,
                     remote_dir,
                     parent_dir_id,
-                    remote_file_id,
+                    remote_file_id: saved.remote_file_id,
+                    provider_meta_json: saved.provider_meta_json,
                 }));
             }
         }

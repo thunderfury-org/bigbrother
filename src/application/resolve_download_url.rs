@@ -4,8 +4,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use chrono::Utc;
 use tokio::sync::{Mutex, Notify};
 use tracing::{debug, error, warn};
+use url::Url;
 
 use crate::{
     domain::{drive::DriveProviderKind, library::StrmTarget},
@@ -333,10 +335,8 @@ impl ResolveDownloadUrlService {
             ));
         }
 
-        if let Err(err) = self
-            .cache
-            .set_download_url(cache_key, &url, Duration::from_mins(30))
-            .await
+        if let Some(ttl) = compute_download_url_cache_ttl(&url, Utc::now().timestamp())
+            && let Err(err) = self.cache.set_download_url(cache_key, &url, ttl).await
         {
             error!(
                 "Failed to cache download url for drive {} file {}, {err}",
@@ -345,6 +345,29 @@ impl ResolveDownloadUrlService {
         }
 
         Ok(url)
+    }
+}
+
+pub(crate) fn compute_download_url_cache_ttl(url: &str, now_secs: i64) -> Option<Duration> {
+    let default_ttl = Duration::from_mins(30);
+    let Ok(parsed) = Url::parse(url) else {
+        return Some(default_ttl);
+    };
+    let expires_at = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "t")
+        .and_then(|(_, v)| v.trim().parse::<i64>().ok());
+
+    match expires_at {
+        Some(t) => {
+            let remaining = t.saturating_sub(now_secs).saturating_sub(300);
+            if remaining <= 0 {
+                None
+            } else {
+                Some(Duration::from_secs(u64::try_from(remaining).unwrap_or(0)).min(default_ttl))
+            }
+        }
+        None => Some(default_ttl),
     }
 }
 

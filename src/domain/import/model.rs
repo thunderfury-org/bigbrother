@@ -65,4 +65,5 @@ pub struct LibraryFile {
     pub is_dir: bool,
     pub size: u64,
     pub hash: String,
+    pub provider_meta_json: Option<String>,
 }

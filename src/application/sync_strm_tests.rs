@@ -531,6 +531,7 @@ impl MediaLibraryRepository for InMemoryMediaLibraryRepo {
                 df.remote_path = entry.remote_path.clone();
                 df.size = entry.size;
                 df.hash = entry.hash.clone();
+                df.provider_meta_json = entry.provider_meta_json.clone();
                 df.sync_state = DriveFileSyncState::Active;
                 df.sync_generation = Some(sync_generation);
                 df.updated_at = now;
@@ -700,6 +701,7 @@ async fn execute_syncs_local_id_strm_rewrites_legacy_and_cleans_stale() {
                 is_dir: true,
                 size: 0,
                 hash: String::new(),
+                provider_meta_json: None,
             },
             LibraryFile {
                 file_id: "99".into(),
@@ -707,6 +709,7 @@ async fn execute_syncs_local_id_strm_rewrites_legacy_and_cleans_stale() {
                 is_dir: false,
                 size: 10,
                 hash: String::new(),
+                provider_meta_json: None,
             },
         ],
     );
@@ -718,6 +721,7 @@ async fn execute_syncs_local_id_strm_rewrites_legacy_and_cleans_stale() {
             is_dir: true,
             size: 0,
             hash: String::new(),
+            provider_meta_json: None,
         }],
     );
     remote.dirs.lock().unwrap().insert(
@@ -729,6 +733,7 @@ async fn execute_syncs_local_id_strm_rewrites_legacy_and_cleans_stale() {
                 is_dir: false,
                 size: 1000,
                 hash: "e10".into(),
+                provider_meta_json: None,
             },
             LibraryFile {
                 file_id: "11".into(),
@@ -736,6 +741,7 @@ async fn execute_syncs_local_id_strm_rewrites_legacy_and_cleans_stale() {
                 is_dir: false,
                 size: 80,
                 hash: "e11".into(),
+                provider_meta_json: None,
             },
         ],
     );
@@ -869,6 +875,7 @@ async fn execute_skips_when_existing_strm_and_subtitle_are_current() {
             is_dir: true,
             size: 0,
             hash: String::new(),
+            provider_meta_json: None,
         }],
     );
     remote.dirs.lock().unwrap().insert(
@@ -880,6 +887,7 @@ async fn execute_skips_when_existing_strm_and_subtitle_are_current() {
                 is_dir: false,
                 size: 1000,
                 hash: String::new(),
+                provider_meta_json: None,
             },
             LibraryFile {
                 file_id: "11".into(),
@@ -887,6 +895,7 @@ async fn execute_skips_when_existing_strm_and_subtitle_are_current() {
                 is_dir: false,
                 size: 8,
                 hash: String::new(),
+                provider_meta_json: None,
             },
         ],
     );
@@ -948,6 +957,7 @@ async fn execute_propagates_download_write_and_dir_errors_and_handles_notify_fai
                 is_dir: true,
                 size: 0,
                 hash: String::new(),
+                provider_meta_json: None,
             }],
         );
         remote.dirs.lock().unwrap().insert(
@@ -959,6 +969,7 @@ async fn execute_propagates_download_write_and_dir_errors_and_handles_notify_fai
                     is_dir: false,
                     size: 1000,
                     hash: String::new(),
+                    provider_meta_json: None,
                 },
                 LibraryFile {
                     file_id: "11".into(),
@@ -966,6 +977,7 @@ async fn execute_propagates_download_write_and_dir_errors_and_handles_notify_fai
                     is_dir: false,
                     size: 8,
                     hash: String::new(),
+                    provider_meta_json: None,
                 },
             ],
         );
@@ -1092,5 +1104,85 @@ fn build_media_file_strm_url_preserves_logical_path_suffix() {
         Some(crate::domain::library::StrmTarget::MediaFile {
             library_file_id: 88
         })
+    );
+}
+
+#[tokio::test]
+async fn execute_persists_provider_meta_json_from_library_files() {
+    let remote = FakeRemote::default();
+    remote
+        .root_ids
+        .lock()
+        .unwrap()
+        .insert("/remote".into(), "0".into());
+    remote.dirs.lock().unwrap().insert(
+        "0".into(),
+        vec![LibraryFile {
+            file_id: "501".into(),
+            file_name: "电影".into(),
+            is_dir: true,
+            size: 0,
+            hash: String::new(),
+            provider_meta_json: None,
+        }],
+    );
+    remote.dirs.lock().unwrap().insert(
+        "501".into(),
+        vec![LibraryFile {
+            file_id: "502".into(),
+            file_name: "欧美".into(),
+            is_dir: true,
+            size: 0,
+            hash: String::new(),
+            provider_meta_json: None,
+        }],
+    );
+    remote.dirs.lock().unwrap().insert(
+        "502".into(),
+        vec![LibraryFile {
+            file_id: "503".into(),
+            file_name: "Inception (2010) {tmdb-27205}".into(),
+            is_dir: true,
+            size: 0,
+            hash: String::new(),
+            provider_meta_json: None,
+        }],
+    );
+    remote.dirs.lock().unwrap().insert(
+        "503".into(),
+        vec![LibraryFile {
+            file_id: "f-115-1".into(),
+            file_name: "Inception.2010.mkv".into(),
+            is_dir: false,
+            size: 4096,
+            hash: "0123456789abcdef0123456789abcdef01234567".into(),
+            provider_meta_json: Some(r#"{"pickcode":"pc-sync-1"}"#.into()),
+        }],
+    );
+
+    let reg = FakeDriveRegistry::default();
+    reg.add_drive(FakeDriveSpec {
+        drive_id: "pan115-sync".into(),
+        name: "115".into(),
+        priority: 100,
+        enabled: true,
+        remote_path: "/remote".into(),
+        remote,
+    });
+    let repo = InMemoryMediaLibraryRepo::default();
+    let report = build_service(reg, repo.clone(), FakeFileStore::default(), noop_notifier())
+        .execute()
+        .await
+        .unwrap();
+
+    assert_eq!(report.created, 1);
+    let drive_files = repo.list_drive_files_by_drive("pan115-sync").await.unwrap();
+    let saved_video = drive_files
+        .iter()
+        .find(|f| f.remote_file_id == "f-115-1")
+        .unwrap();
+    assert_eq!(
+        saved_video.provider_meta_json.as_deref(),
+        Some(r#"{"pickcode":"pc-sync-1"}"#)
     );
 }

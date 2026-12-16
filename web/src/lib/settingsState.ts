@@ -331,17 +331,17 @@ export function driveDraftFromView(drive: DriveConfigView): DriveDraft {
         ...base,
         username: '',
         password: createSecretFieldState(UNCONFIGURED_SECRET),
-        auth_server_base_url: drive.auth_server_base_url,
+        auth_server_base_url: '',
         client_id: drive.client_id,
         refresh_token: createSecretFieldState(drive.refresh_token),
-        cookie: createSecretFieldState(UNCONFIGURED_SECRET),
+        cookie: createSecretFieldState(drive.cookie),
       };
     case 'quark':
       return {
         ...base,
         username: '',
         password: createSecretFieldState(UNCONFIGURED_SECRET),
-        auth_server_base_url: DEFAULT_AUTH_SERVER_BASE_URL,
+        auth_server_base_url: '',
         client_id: '',
         refresh_token: createSecretFieldState(UNCONFIGURED_SECRET),
         cookie: createSecretFieldState(drive.cookie),
@@ -366,7 +366,7 @@ export function createEmptyDriveDraft(
     remote_path: '',
     username: '',
     password: createSecretFieldState(UNCONFIGURED_SECRET),
-    auth_server_base_url: DEFAULT_AUTH_SERVER_BASE_URL,
+    auth_server_base_url: provider === 'pan123' ? DEFAULT_AUTH_SERVER_BASE_URL : '',
     client_id: '',
     refresh_token: createSecretFieldState(UNCONFIGURED_SECRET),
     cookie: createSecretFieldState(UNCONFIGURED_SECRET),
@@ -412,9 +412,9 @@ export function buildDrivePatchFromDraft(
     case 'pan115':
       return {
         ...base,
-        auth_server_base_url: draft.auth_server_base_url,
         client_id: draft.client_id,
         refresh_token: toSecretUpdate(draft.refresh_token, true),
+        cookie: toSecretUpdate(draft.cookie, true),
       };
     case 'quark':
       return {
@@ -620,9 +620,9 @@ export function isDriveDraftDirty(drive: DriveConfigView, draft: DriveDraft): bo
       );
     case 'pan115':
       return (
-        draft.auth_server_base_url !== drive.auth_server_base_url ||
         draft.client_id !== drive.client_id ||
-        isSecretFieldDirty(draft.refresh_token, true)
+        isSecretFieldDirty(draft.refresh_token, true) ||
+        isSecretFieldDirty(draft.cookie, true)
       );
     case 'quark':
       return isSecretFieldDirty(draft.cookie, true);
@@ -901,7 +901,7 @@ export function hasDriveCredentialsConfigured(drive: DriveConfigView): boolean {
     case 'pan123':
       return drive.username.trim().length > 0 && drive.password.configured;
     case 'pan115':
-      return drive.client_id.trim().length > 0 && drive.refresh_token.configured;
+      return drive.refresh_token.configured || drive.cookie.configured;
     case 'quark':
       return drive.cookie.configured;
   }
@@ -982,7 +982,7 @@ export function computeReadinessItems(
         unauthorizedCount += 1;
       } else if (authStatus === 'authorized') {
         readyCount += 1;
-      // Interim ADR-0006 (#221/#222): when pan115/quark lack live DriveAuthSession probes, fall back to saved credential check.
+      // When a provider without live auth probes (such as quark) lacks status, fall back to saved credential check.
       } else if (authStatus === 'unconfigured') {
         unconfiguredCount += 1;
       } else if (hasDriveCredentialsConfigured(drive)) {
@@ -1128,7 +1128,7 @@ export function parseDriveAuthApiError(err: unknown): ParsedDriveAuthError {
     // plain text error body
   }
 
-  // Interim ADR-0006 (#221/#222): backend returns 400 until pan115/quark DriveAuthSession implementations land.
+  // Backend returns 400 when a drive provider (such as quark) does not support OAuth/token auth session.
   const unsupported =
     err.status === 400 && message.includes('does not support OAuth auth session');
   return { message, driveAuth, unsupported };

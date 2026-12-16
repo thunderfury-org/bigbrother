@@ -919,6 +919,7 @@ library:
             pan123_base_url: Some(pan123_mock.uri()),
             tmdb_base_url: Some(tmdb_mock.uri()),
             pan115_api_url: Some(format!("{}/webapi/share/snap", pan115_mock.uri())),
+            ..Default::default()
         },
         console_port,
     )
@@ -1767,6 +1768,7 @@ library:
             pan123_base_url: Some(pan123_mock.uri()),
             tmdb_base_url: Some(tmdb_mock.uri()),
             pan115_api_url: None,
+            ..Default::default()
         },
         console_port,
     )
@@ -4602,7 +4604,7 @@ library:
     assert_eq!(status_a2["status"], "unauthorized");
     assert_eq!(status_b2["status"], "authorized");
 
-    // 5. CRUD + reorder + provider error mapping (Pan115 -> 400, missing -> 404)
+    // 5. CRUD + reorder + provider auth capability mapping (Pan115 -> 200, Quark -> 400, missing -> 404)
     let create_115 = client
         .post(format!("{console_base}/api/drives"))
         .json(&serde_json::json!({
@@ -4612,7 +4614,6 @@ library:
             "enabled": true,
             "priority": 30,
             "remote_path": "/115-lib",
-            "auth_server_base_url": "https://api.oplist.org",
             "client_id": "cid-115",
             "refresh_token": { "action": "set", "value": "rt-115" }
         }))
@@ -4621,10 +4622,26 @@ library:
         .unwrap();
     assert_eq!(create_115.status(), reqwest::StatusCode::CREATED);
 
+    let create_quark = client
+        .post(format!("{console_base}/api/drives"))
+        .json(&serde_json::json!({
+            "id": "quark-extra",
+            "name": "Quark Extra",
+            "provider": "quark",
+            "enabled": true,
+            "priority": 25,
+            "remote_path": "/quark-lib",
+            "cookie": { "action": "set", "value": "qk=cookie" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_quark.status(), reqwest::StatusCode::CREATED);
+
     let reorder = client
         .put(format!("{console_base}/api/drives/reorder"))
         .json(&serde_json::json!({
-            "drive_ids": ["pan123-b", "pan115-extra", "pan123-a"]
+            "drive_ids": ["pan123-b", "pan115-extra", "quark-extra", "pan123-a"]
         }))
         .send()
         .await
@@ -4637,14 +4654,24 @@ library:
         .iter()
         .map(|d| d["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ordered_ids, vec!["pan123-b", "pan115-extra", "pan123-a"]);
+    assert_eq!(
+        ordered_ids,
+        vec!["pan123-b", "pan115-extra", "quark-extra", "pan123-a"]
+    );
 
-    let pan115_auth = client
-        .post(format!("{console_base}/api/drives/pan115-extra/auth/test"))
+    let pan115_status = client
+        .get(format!("{console_base}/api/drives/pan115-extra/auth"))
         .send()
         .await
         .unwrap();
-    assert_eq!(pan115_auth.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(pan115_status.status(), reqwest::StatusCode::OK);
+
+    let quark_auth = client
+        .post(format!("{console_base}/api/drives/quark-extra/auth/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(quark_auth.status(), reqwest::StatusCode::BAD_REQUEST);
 
     let missing_auth = client
         .get(format!("{console_base}/api/drives/does-not-exist/auth"))

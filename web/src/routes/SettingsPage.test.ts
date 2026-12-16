@@ -77,9 +77,9 @@ function makeMultiDriveConfigResponse(): ConfigResponse {
       enabled: true,
       priority: 100,
       remote_path: '/Video115',
-      auth_server_base_url: 'https://api.oplist.org',
       client_id: 'cid-115',
       refresh_token: { configured: true, preview: 'rt-1...9999' },
+      cookie: { configured: false, preview: null },
     },
     {
       id: 'quark-extra',
@@ -124,11 +124,23 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
           status: 'unconfigured',
           expires_at: null,
           has_refresh_token: false,
+          has_cookie: false,
           last_check: null,
         };
         return jsonResponse(status);
       }
-      if (url === '/api/drives/pan115-backup/auth' || url === '/api/drives/quark-extra/auth') {
+      if (url === '/api/drives/pan115-backup/auth') {
+        const status: DriveAuthStatus = {
+          credentials_configured: true,
+          status: 'authorized',
+          expires_at: '2027-01-01T00:00:00Z',
+          has_refresh_token: true,
+          has_cookie: false,
+          last_check: null,
+        };
+        return jsonResponse(status);
+      }
+      if (url === '/api/drives/quark-extra/auth') {
         return new Response('does not support OAuth auth session', { status: 400 });
       }
       throw new Error(`unexpected fetch: ${url}`);
@@ -150,11 +162,23 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
           status: 'expired',
           expires_at: '2026-01-01T00:00:00Z',
           has_refresh_token: true,
+          has_cookie: false,
           last_check: null,
         };
         return jsonResponse(status);
       }
-      if (url === '/api/drives/pan115-backup/auth' || url === '/api/drives/quark-extra/auth') {
+      if (url === '/api/drives/pan115-backup/auth') {
+        const status: DriveAuthStatus = {
+          credentials_configured: true,
+          status: 'authorized',
+          expires_at: '2027-01-01T00:00:00Z',
+          has_refresh_token: true,
+          has_cookie: true,
+          last_check: null,
+        };
+        return jsonResponse(status);
+      }
+      if (url === '/api/drives/quark-extra/auth') {
         return new Response('does not support OAuth auth session', { status: 400 });
       }
       throw new Error(`unexpected fetch: ${url}`);
@@ -195,9 +219,9 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
                   enabled: Boolean(payload.enabled),
                   priority: Number(payload.priority),
                   remote_path: String(payload.remote_path),
-                  auth_server_base_url: String(payload.auth_server_base_url),
-                  client_id: String(payload.client_id),
+                  client_id: String(payload.client_id ?? ''),
                   refresh_token: { configured: true, preview: 'rt-1...abcd' },
+                  cookie: { configured: Boolean(payload.cookie && (payload.cookie as { action?: string }).action === 'set'), preview: null },
                 },
               ],
             },
@@ -249,6 +273,17 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
             status: 'authorized',
             expires_at: '2027-01-01T00:00:00Z',
             has_refresh_token: true,
+            has_cookie: false,
+            last_check: null,
+          } satisfies DriveAuthStatus);
+        }
+        if (url.includes('pan115-main')) {
+          return jsonResponse({
+            credentials_configured: true,
+            status: 'authorized',
+            expires_at: '2027-01-01T00:00:00Z',
+            has_refresh_token: true,
+            has_cookie: false,
             last_check: null,
           } satisfies DriveAuthStatus);
         }
@@ -277,14 +312,18 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
     const providerSelect = within(createForm).getByLabelText('网盘类型') as HTMLSelectElement;
     await fireEvent.change(providerSelect, { target: { value: 'pan115' } });
 
-    // Pan115 OpenAPI guidance and fields should appear
-    expect(createForm.textContent).toContain('OpenList');
+    // Pan115 direct QR & manual guidance and fields should appear (no OpenList wording)
+    expect(createForm.textContent).toContain('扫码授权');
+    expect(createForm.textContent).not.toContain('OpenList');
     expect((within(createForm).getByLabelText('网盘 ID') as HTMLInputElement).value).toBe('pan115-main');
     await fireEvent.input(within(createForm).getByLabelText('远端目录路径'), {
       target: { value: '/Video115' },
     });
     await fireEvent.input(within(createForm).getByLabelText('Client ID'), {
       target: { value: 'cid-test' },
+    });
+    await fireEvent.input(within(createForm).getByLabelText('Cookie'), {
+      target: { value: 'UID=u1; CID=c1; SEID=s1' },
     });
     await fireEvent.input(within(createForm).getByLabelText('Refresh Token'), {
       target: { value: 'rt-secret-token' },
@@ -299,9 +338,9 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
       enabled: true,
       priority: 90,
       remote_path: '/Video115',
-      auth_server_base_url: 'https://api.oplist.org',
       client_id: 'cid-test',
       refresh_token: { action: 'set', value: 'rt-secret-token' },
+      cookie: { action: 'set', value: 'UID=u1; CID=c1; SEID=s1' },
     });
 
     // Create a Quark drive
@@ -353,6 +392,7 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
       status: 'unauthorized',
       expires_at: null,
       has_refresh_token: false,
+      has_cookie: false,
       last_check: null,
     };
     let resolveTest: ((value: Response) => void) | undefined;
@@ -377,7 +417,17 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
         authFetchCount += 1;
         return jsonResponse(authState);
       }
-      if ((url === '/api/drives/pan115-backup/auth' || url === '/api/drives/quark-extra/auth') && method === 'GET') {
+      if (url === '/api/drives/pan115-backup/auth' && method === 'GET') {
+        return jsonResponse({
+          credentials_configured: true,
+          status: 'authorized',
+          expires_at: '2027-01-01T00:00:00Z',
+          has_refresh_token: true,
+          has_cookie: false,
+          last_check: null,
+        } satisfies DriveAuthStatus);
+      }
+      if (url === '/api/drives/quark-extra/auth' && method === 'GET') {
         return new Response('does not support OAuth auth session', { status: 400 });
       }
       if (url === '/api/drives/pan123-main/auth/test' && method === 'POST') {
@@ -391,6 +441,7 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
           status: 'unauthorized',
           expires_at: null,
           has_refresh_token: false,
+          has_cookie: false,
           last_check: {
             action: 'reauthorize',
             ok: false,
@@ -412,6 +463,7 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
           status: 'unauthorized',
           expires_at: null,
           has_refresh_token: false,
+          has_cookie: false,
           last_check: null,
         };
         return jsonResponse(authState);
@@ -447,6 +499,7 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
       status: 'authorized',
       expires_at: '2027-01-01T00:00:00Z',
       has_refresh_token: true,
+      has_cookie: false,
       last_check: {
         action: 'test',
         ok: true,
@@ -506,6 +559,129 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
       expect((within(pan115Form).getByLabelText('Client ID') as HTMLInputElement).value).toBe('cid-edited');
     });
   });
+
+  test('supports pan115 cookie status telemetry, hybrid QR flow with fallback transition, openapi_only toggle, and timer cleanup', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const startRequests: boolean[] = [];
+      let pollCount = 0;
+
+      globalThis.fetch = vi.fn(async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+
+        if (url === '/api/config' && method === 'GET') {
+          const cfg = makeMultiDriveConfigResponse();
+          cfg.sections.drives = [cfg.sections.drives[1]];
+          return jsonResponse(cfg);
+        }
+        if (url === '/api/drives/pan115-backup/auth' && method === 'GET') {
+          return jsonResponse({
+            credentials_configured: false,
+            status: 'unconfigured',
+            expires_at: null,
+            has_refresh_token: false,
+            has_cookie: false,
+            last_check: null,
+          } satisfies DriveAuthStatus);
+        }
+        if (url === '/api/drives/pan115-backup/auth/qrcode' && method === 'POST') {
+          const body = JSON.parse(String(init?.body)) as { openapi_only: boolean };
+          startRequests.push(body.openapi_only);
+          pollCount = 0;
+          return jsonResponse({
+            session_id: `sess-${startRequests.length}`,
+            mode: body.openapi_only ? 'openapi_only' : 'hybrid',
+            qrcode_url: 'https://115.com/qr/1',
+            qrcode_svg: `<svg data-testid="qr-svg-${startRequests.length}"></svg>`,
+            expires_in: 300,
+          });
+        }
+        if (url === '/api/drives/pan115-backup/auth/qrcode/sess-1' && method === 'GET') {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return jsonResponse({ status: 'scanned' });
+          }
+          if (pollCount === 2) {
+            return jsonResponse({
+              status: 'fallback_pkce',
+              mode: 'openapi_only',
+              qrcode_url: 'https://115.com/qr/pkce-2',
+              qrcode_svg: '<svg data-testid="qr-svg-fallback"></svg>',
+              error: 'auto confirm blocked',
+              drive_auth: {
+                credentials_configured: true,
+                status: 'unauthorized',
+                expires_at: null,
+                has_refresh_token: false,
+                has_cookie: true,
+                last_check: null,
+              } satisfies DriveAuthStatus,
+            });
+          }
+          return jsonResponse({
+            status: 'confirmed',
+            mode: 'openapi_only',
+            has_cookie: true,
+            drive_auth: {
+              credentials_configured: true,
+              status: 'authorized',
+              expires_at: '2027-01-01T00:00:00Z',
+              has_refresh_token: true,
+              has_cookie: true,
+              last_check: null,
+            } satisfies DriveAuthStatus,
+          });
+        }
+        if (url === '/api/drives/pan115-backup/auth/qrcode/sess-2' && method === 'GET') {
+          return jsonResponse({ status: 'waiting' });
+        }
+        throw new Error(`unexpected fetch: ${method} ${url}`);
+      }) as typeof fetch;
+
+      render(SettingsPage);
+      const authCard = await screen.findByRole('article', { name: '115 备份库 授权状态' });
+      const cookieDt = within(authCard).getByText('Cookie 状态');
+      expect(cookieDt.parentElement?.textContent).toContain('未配置');
+
+      await fireEvent.click(within(authCard).getByRole('button', { name: '扫码授权' }));
+      const qrRegion = await within(authCard).findByRole('region', { name: '115 备份库 扫码授权' });
+      expect(startRequests).toEqual([false]);
+      expect(within(qrRegion).getByTestId('qr-svg-1')).toBeTruthy();
+
+      // 1st poll -> scanned
+      await vi.advanceTimersByTimeAsync(1500);
+      await within(qrRegion).findByText(/手机已扫码/);
+
+      // 2nd poll -> fallback_pkce seamlessly switches QR without exposing internal terms
+      await vi.advanceTimersByTimeAsync(1500);
+      await within(qrRegion).findByTestId('qr-svg-fallback');
+      expect(qrRegion.textContent).toContain('再扫一次二维码完成开放平台授权');
+      expect(qrRegion.textContent).not.toContain('fallback_pkce');
+      expect(within(authCard).getByText('已就绪')).toBeTruthy();
+
+      // 3rd poll -> confirmed
+      await vi.advanceTimersByTimeAsync(1500);
+      await within(qrRegion).findByText(/扫码授权完成/);
+      expect(within(authCard).getAllByText('已授权').length).toBeGreaterThanOrEqual(1);
+
+      // Toggling openapi_only starts new QR session and closing cancels polling
+      const checkbox = within(qrRegion).getByRole('checkbox', {
+        name: '仅获取 OpenAPI 授权（不保存 Cookie）',
+      }) as HTMLInputElement;
+      await fireEvent.click(checkbox);
+      await waitFor(() => {
+        expect(startRequests).toEqual([false, true]);
+      });
+
+      await fireEvent.click(within(qrRegion).getByRole('button', { name: '关闭扫码面板' }));
+      const callsBeforeWait = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length;
+      await vi.advanceTimersByTimeAsync(4000);
+      expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBeforeWait);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('SettingsPage integration connectivity, dirty locking, secret visibility, and navigation', () => {
@@ -543,6 +719,7 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
           status: 'unconfigured',
           expires_at: null,
           has_refresh_token: false,
+          has_cookie: false,
           last_check: null,
         } satisfies DriveAuthStatus);
       }
@@ -717,6 +894,7 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
           status: 'authorized',
           expires_at: '2027-01-01T00:00:00Z',
           has_refresh_token: true,
+          has_cookie: false,
           last_check: null,
         } satisfies DriveAuthStatus);
       }
@@ -802,6 +980,7 @@ describe('SettingsPage refresh concurrency locking', () => {
           status: 'authorized',
           expires_at: '2027-01-01T00:00:00Z',
           has_refresh_token: true,
+          has_cookie: false,
           last_check: null,
         } satisfies DriveAuthStatus);
       }
@@ -931,6 +1110,7 @@ describe('SettingsPage refresh concurrency locking', () => {
           status: 'authorized',
           expires_at: '2027-01-01T00:00:00Z',
           has_refresh_token: true,
+          has_cookie: false,
           last_check: null,
         } satisfies DriveAuthStatus);
       }

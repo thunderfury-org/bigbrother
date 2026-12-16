@@ -150,9 +150,9 @@ pub(crate) enum DriveProviderView {
         auth_server_base_url: String,
     },
     Pan115 {
-        auth_server_base_url: String,
         client_id: String,
         refresh_token: SecretStatus,
+        cookie: SecretStatus,
     },
     Quark {
         cookie: SecretStatus,
@@ -929,9 +929,9 @@ fn drive_config_view(drive: &DriveConfig) -> DriveConfigView {
             auth_server_base_url: cfg.auth_server_base_url.clone(),
         },
         DriveProviderSettings::Pan115(cfg) => DriveProviderView::Pan115 {
-            auth_server_base_url: cfg.auth_server_base_url.clone(),
             client_id: cfg.client_id.clone(),
             refresh_token: mask_secret(&cfg.refresh_token),
+            cookie: mask_secret(&cfg.cookie),
         },
         DriveProviderSettings::Quark(cfg) => DriveProviderView::Quark {
             cookie: mask_secret(&cfg.cookie),
@@ -1038,24 +1038,18 @@ fn build_drive_from_patch(
                 true,
                 errors,
             );
-            let auth_field = format!("{field_prefix}auth_server_base_url");
-            let auth_server_base_url = match patch.auth_server_base_url {
-                Some(raw) => match validate_http_url(&raw, &auth_field, false, true) {
-                    Ok(Some(url)) => url,
-                    Ok(None) => String::new(),
-                    Err(err) => {
-                        errors.push(err);
-                        String::new()
-                    }
-                },
-                None => prev
-                    .map(|p| p.auth_server_base_url.clone())
-                    .unwrap_or_else(|| DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL.to_owned()),
-            };
+            let mut cookie = prev.map(|p| p.cookie.clone()).unwrap_or_default();
+            apply_secret_update(
+                &mut cookie,
+                patch.cookie,
+                &format!("{field_prefix}cookie"),
+                true,
+                errors,
+            );
             DriveProviderSettings::Pan115(Pan115DriveConfig {
-                auth_server_base_url,
                 client_id: patch.client_id.trim().to_owned(),
                 refresh_token,
+                cookie,
             })
         }
         DriveProviderKind::Quark => {

@@ -10,6 +10,12 @@ use crate::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferSavedFile {
+    pub remote_file_id: String,
+    pub provider_meta_json: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareSaveFileRequest {
     pub share_url: String,
     pub source_file_id: Option<String>,
@@ -40,6 +46,21 @@ pub trait LibraryGateway: Send + Sync {
             request.size,
         )
         .await
+    }
+    async fn save_from_share_with_meta(
+        &self,
+        request: &ShareSaveFileRequest,
+    ) -> AppResult<Option<TransferSavedFile>> {
+        Ok(self
+            .save_from_share(request)
+            .await?
+            .map(|remote_file_id| TransferSavedFile {
+                remote_file_id,
+                provider_meta_json: None,
+            }))
+    }
+    fn is_share_save_ready(&self) -> bool {
+        true
     }
     async fn invalidate_dir_cache(&self, _dir_id: &str, _remote_path: &str) {}
     async fn download_library_file(&self, file_id: &str, local_path: &str) -> AppResult<()>;

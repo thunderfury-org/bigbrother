@@ -1,5 +1,6 @@
 <script lang="ts">
   import Plus from '@lucide/svelte/icons/plus';
+  import type { DriveAuthStatus } from '../api';
   import type {
     DriveAuthMap,
     DriveDraft,
@@ -29,6 +30,11 @@
     onCancelCreate: () => void;
     onSubmitCreate: (e: SubmitEvent) => void;
     onAuthAction: (driveId: string, action: 'test' | 'reauthorize' | 'clear') => void;
+    onQrStatus?: (
+      driveId: string,
+      status: DriveAuthStatus | null,
+      confirmed: boolean,
+    ) => void | Promise<void>;
     onMoveDrive: (index: number, direction: 'up' | 'down') => void;
     onDeleteDrive: (driveId: string) => void;
     onSubmitDrive: (driveId: string, e: SubmitEvent) => void;
@@ -55,6 +61,7 @@
     onCancelCreate,
     onSubmitCreate,
     onAuthAction,
+    onQrStatus,
     onMoveDrive,
     onDeleteDrive,
     onSubmitDrive,
@@ -152,6 +159,7 @@
             fieldErrors={driveFieldErrors[driveId] ?? {}}
             authSlot={driveAuthMap[driveId]}
             onAuthAction={(action) => onAuthAction(driveId, action)}
+            onQrStatus={(status, confirmed) => onQrStatus?.(driveId, status, confirmed)}
             onMove={(dir) => onMoveDrive(idx, dir)}
             onDelete={() => onDeleteDrive(driveId)}
             onSubmit={(e) => onSubmitDrive(driveId, e)}

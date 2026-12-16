@@ -291,6 +291,7 @@ drives:
     remote_path: ""
     client_id: "cid-115"
     refresh_token: "rt-115"
+    cookie: "UID=1_A; CID=2_B; SEID=3_C"
   - id: quark-main
     name: "夸克主力"
     provider: quark
@@ -330,9 +331,9 @@ library:
     assert_eq!(
         pan115_main.settings,
         DriveProviderSettings::Pan115(Pan115DriveConfig {
-            auth_server_base_url: DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL.to_owned(),
             client_id: "cid-115".to_owned(),
             refresh_token: "rt-115".to_owned(),
+            cookie: "UID=1_A; CID=2_B; SEID=3_C".to_owned(),
         })
     );
 

@@ -344,6 +344,14 @@ pub(crate) fn new_router(ctx: ConsoleContext) -> Router {
             post(super::drive_auth::clear_drive_auth_cache),
         )
         .route(
+            "/api/drives/{drive_id}/auth/qrcode",
+            post(super::drive_auth::start_drive_qr_auth),
+        )
+        .route(
+            "/api/drives/{drive_id}/auth/qrcode/{session_id}",
+            get(super::drive_auth::poll_drive_qr_auth),
+        )
+        .route(
             "/api/integrations/{target}/test",
             post(super::integration_check::test_integration),
         )

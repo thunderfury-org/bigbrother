@@ -1296,7 +1296,8 @@ async fn slice4_hash_only_route_tries_hash_compatible_enabled_drives_in_priority
 
     assert!(gw_disabled.upload_calls().is_empty());
     assert!(gw_quark_md5_only.upload_calls().is_empty());
-    assert_eq!(gw_pan115_high.upload_calls().len(), 1);
+    // Pan115 does not participate in blind hash-only upload routing (Pan123 only per ADR-0007).
+    assert!(gw_pan115_high.upload_calls().is_empty());
     assert_eq!(gw_pan123_low.upload_calls().len(), 1);
 }
 

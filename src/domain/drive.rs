@@ -28,7 +28,9 @@ impl DriveProviderKind {
             },
             Self::Pan115 => DriveCapabilities {
                 supports_same_provider_share_save: true,
-                supported_hash_algorithms: &[DriveHashAlgorithm::Sha1],
+                // Per ADR-0007: Pan115 OpenAPI cannot perform blind hash-only rapid uploads;
+                // hash-only rapid upload / cross-provider fallback is restricted to Pan123.
+                supported_hash_algorithms: &[],
                 download_url_requires_user_agent: true,
             },
             Self::Quark => DriveCapabilities {
@@ -88,7 +90,7 @@ mod tests {
         let pan115 = DriveProviderKind::Pan115.capabilities();
         assert!(pan115.supports_same_provider_share_save);
         assert!(!pan115.supports_hash(&md5));
-        assert!(pan115.supports_hash(&sha1));
+        assert!(!pan115.supports_hash(&sha1));
         assert!(pan115.download_url_requires_user_agent);
 
         let quark = DriveProviderKind::Quark.capabilities();

@@ -14,11 +14,13 @@ import {
   listDrives,
   listImports,
   listMediaDirs,
+  pollDriveQrAuth,
   reauthorizeDriveAuth,
   reorderDrives,
   searchCommunityThreads,
   searchFiles,
   searchMediaDirs,
+  startDriveQrAuth,
   startLibrarySync,
   testDriveAuth,
   testIntegrationConnection,
@@ -504,9 +506,9 @@ describe('config settings API', () => {
       enabled: true,
       priority: 90,
       remote_path: '/Media',
-      auth_server_base_url: 'https://api.oplist.org',
       client_id: 'cid-115',
       refresh_token: { action: 'set', value: 'rt-secret' },
+      cookie: { action: 'set', value: 'UID=1; CID=2; SEID=3' },
     });
     expect(JSON.parse(String(pan115Mock.mock.calls[0][1]?.body))).toEqual({
       id: 'pan115-main',
@@ -515,9 +517,9 @@ describe('config settings API', () => {
       enabled: true,
       priority: 90,
       remote_path: '/Media',
-      auth_server_base_url: 'https://api.oplist.org',
       client_id: 'cid-115',
       refresh_token: { action: 'set', value: 'rt-secret' },
+      cookie: { action: 'set', value: 'UID=1; CID=2; SEID=3' },
     });
 
     const quarkMock = stubFetchOnce(cfgResp);
@@ -593,6 +595,7 @@ describe('per-drive auth API', () => {
     status: 'authorized',
     expires_at: '2030-01-01T00:00:00Z',
     has_refresh_token: true,
+    has_cookie: false,
     last_check: {
       action: 'test',
       ok: true,
@@ -634,6 +637,7 @@ describe('per-drive auth API', () => {
       status: 'unauthorized',
       expires_at: null,
       has_refresh_token: false,
+      has_cookie: false,
       last_check: null,
     };
     const fetchMock = stubFetchOnce(cleared);
@@ -655,6 +659,32 @@ describe('per-drive auth API', () => {
       status: 401,
       body,
     });
+  });
+
+  test('startDriveQrAuth and pollDriveQrAuth call pan115 QR endpoints', async () => {
+    const startPayload = {
+      session_id: 'sess-1',
+      mode: 'hybrid',
+      qrcode_url: 'https://115.com/qr/1',
+      qrcode_svg: '<svg/>',
+      expires_in: 300,
+    };
+    const startMock = stubFetchOnce(startPayload);
+    await expect(startDriveQrAuth('pan115-main', true)).resolves.toEqual(startPayload);
+    const [startUrl, startInit] = startMock.mock.calls[0];
+    expect(startUrl).toBe('/api/drives/pan115-main/auth/qrcode');
+    expect(startInit).toMatchObject({ method: 'POST' });
+    expect(JSON.parse(String(startInit?.body))).toEqual({ openapi_only: true });
+
+    const pollPayload = {
+      status: 'confirmed',
+      mode: 'hybrid',
+      has_cookie: true,
+      drive_auth: { ...sampleStatus, has_cookie: true },
+    };
+    const pollMock = stubFetchOnce(pollPayload);
+    await expect(pollDriveQrAuth('pan115-main', 'sess-1')).resolves.toEqual(pollPayload);
+    expect(pollMock.mock.calls[0][0]).toBe('/api/drives/pan115-main/auth/qrcode/sess-1');
   });
 });
 

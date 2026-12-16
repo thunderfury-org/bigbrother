@@ -1,5 +1,4 @@
 <script lang="ts">
-  import ExternalLink from '@lucide/svelte/icons/external-link';
   import type { DriveProviderKind } from '../api';
   import SecretField from '../SecretField.svelte';
   import {
@@ -30,19 +29,6 @@
     onIdInput,
     onNameInput,
   }: Props = $props();
-
-  const authOrigin = $derived.by(() => {
-    const raw = draft.auth_server_base_url.trim() || DEFAULT_AUTH_SERVER_BASE_URL;
-    try {
-      const parsed = new URL(raw);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return parsed.origin;
-      }
-    } catch {
-      // ignore invalid partial URL
-    }
-    return null;
-  });
 </script>
 
 {#if isCreate}
@@ -203,47 +189,9 @@
 {:else if draft.provider === 'pan115'}
   <div class="provider-guide">
     <p class="provider-guide-copy">
-      115 媒体库通过 OpenList 开放接口访问。请先获取 <strong>Client ID</strong> 与
-      <strong>Refresh Token</strong>，并保持下方鉴权服务地址与授权工具一致。
+      115 网盘直连官方开放平台与网页会话接口。已保存网盘后可直接使用卡片上方的「扫码授权」一键获取
+      <strong>Cookie</strong> 与 <strong>Refresh Token</strong>，也可在下方手动填写。
     </p>
-    <div class="provider-guide-links">
-      <a
-        href="https://doc.oplist.org/guide/drivers/115"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="guide-link"
-      >
-        <span>OpenList 115 授权指引</span>
-        <ExternalLink size={12} />
-      </a>
-      {#if authOrigin}
-        <a
-          href={authOrigin}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="guide-link mono"
-        >
-          <span>{authOrigin}</span>
-          <ExternalLink size={12} />
-        </a>
-      {/if}
-    </div>
-  </div>
-
-  <div class="s-field">
-    <label class="s-label" for={`${idPrefix}-auth-url`}>OpenList 鉴权服务地址</label>
-    <input
-      id={`${idPrefix}-auth-url`}
-      type="url"
-      class="s-input mono"
-      class:is-invalid={Boolean(fieldErrors.auth_server_base_url)}
-      bind:value={draft.auth_server_base_url}
-      {disabled}
-      placeholder={DEFAULT_AUTH_SERVER_BASE_URL}
-    />
-    {#if fieldErrors.auth_server_base_url}
-      <p class="s-error">{fieldErrors.auth_server_base_url}</p>
-    {/if}
   </div>
 
   <div class="s-field">
@@ -255,12 +203,25 @@
       class:is-invalid={Boolean(fieldErrors.client_id)}
       bind:value={draft.client_id}
       {disabled}
-      placeholder="OpenList 115 应用 ID"
+      placeholder="留空则使用默认 115 应用 ID (100197303)"
     />
     {#if fieldErrors.client_id}
       <p class="s-error">{fieldErrors.client_id}</p>
+    {:else}
+      <p class="s-hint">可选；使用自定义 115 开放平台应用时填写，留空将使用内置默认 ID。</p>
     {/if}
   </div>
+
+  <SecretField
+    id={`${idPrefix}-cookie`}
+    label="Cookie"
+    kind="secret"
+    field={draft.cookie}
+    error={fieldErrors.cookie}
+    {disabled}
+    hint="用于将 115 分享链接转存到媒体库（扫码授权可自动获取）；留空保持不变。"
+    onchange={(next: SecretFieldState) => (draft.cookie = next)}
+  />
 
   <SecretField
     id={`${idPrefix}-refresh-token`}
@@ -269,7 +230,7 @@
     field={draft.refresh_token}
     error={fieldErrors.refresh_token}
     {disabled}
-    hint="刷新令牌严格只写不回显；留空保持不变。"
+    hint="用于扫描 115 媒体目录并生成播放直链；严格只写不回显，留空保持不变。"
     onchange={(next: SecretFieldState) => (draft.refresh_token = next)}
   />
 {:else}
@@ -306,25 +267,5 @@
     font-size: 12px;
     line-height: 1.55;
     color: #cbd5e1;
-  }
-
-  .provider-guide-links {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 10px 14px;
-  }
-
-  .guide-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 12px;
-    color: #38bdf8;
-    text-decoration: none;
-  }
-
-  .guide-link:hover {
-    text-decoration: underline;
   }
 </style>

@@ -149,9 +149,9 @@ drives:
     enabled: false
     priority: 100
     remote_path: "/Media115"
-    auth_server_base_url: "https://api.oplist.org"
     client_id: "115-client-id"
     refresh_token: "rt_115_secret_token_9876"
+    cookie: "UID=1_A1; CID=2_C2; SEID=3_S3_9876"
   - id: "quark-main"
     name: "夸克主盘"
     provider: quark
@@ -191,6 +191,7 @@ emby_proxy:
     for secret in [
         "Pan123SuperSecretPassword!",
         "rt_115_secret_token_9876",
+        "UID=1_A1; CID=2_C2; SEID=3_S3_9876",
         "quark_cookie_secret_abcd",
         "bbs_sid=abcdef1234567890",
         "tmdb_1234567890_secret",
@@ -222,10 +223,15 @@ emby_proxy:
         json!({ "configured": true, "preview": null })
     );
     assert_eq!(drives[1]["provider"], "pan115");
+    assert!(drives[1].get("auth_server_base_url").is_none());
     assert_eq!(drives[1]["client_id"], "115-client-id");
     assert_eq!(
         drives[1]["refresh_token"],
         json!({ "configured": true, "preview": "rt_1...9876" })
+    );
+    assert_eq!(
+        drives[1]["cookie"],
+        json!({ "configured": true, "preview": "UID=...9876" })
     );
     assert_eq!(drives[2]["provider"], "quark");
     assert_eq!(

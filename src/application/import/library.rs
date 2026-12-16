@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use tracing::info;
 
 use crate::application::ports::{DriveDirInput, LibraryFileWithDriveRecord, RegisteredDrive};
+use crate::domain::drive::DriveProviderKind;
 use crate::domain::import::policy::should_skip_existing_video_size;
 use crate::domain::library::LibraryFileRole;
 use crate::domain::library::path_mapping::normalize_remote_path;
@@ -76,17 +77,22 @@ impl TransferWorkflow {
 
         let mut attempts = Vec::with_capacity(enabled.len());
         let mut tried_drive_ids = HashSet::new();
+        let mut pan115_without_cookie = false;
 
         if let Some(share_provider) = route.share_provider {
             for drive in &enabled {
                 if drive.provider == share_provider
                     && drive.capabilities.supports_same_provider_share_save
                 {
-                    tried_drive_ids.insert(drive.drive_id.clone());
-                    attempts.push(CandidateDriveAttempt {
-                        drive: drive.clone(),
-                        method: TransferMethod::ShareSave,
-                    });
+                    if drive.gateway.is_share_save_ready() {
+                        tried_drive_ids.insert(drive.drive_id.clone());
+                        attempts.push(CandidateDriveAttempt {
+                            drive: drive.clone(),
+                            method: TransferMethod::ShareSave,
+                        });
+                    } else if share_provider == DriveProviderKind::Pan115 {
+                        pan115_without_cookie = true;
+                    }
                 }
             }
         }
@@ -101,6 +107,13 @@ impl TransferWorkflow {
                     method: TransferMethod::Upload,
                 });
             }
+        }
+
+        if attempts.is_empty() && pan115_without_cookie {
+            return Err(AppError::InvalidParameter(
+                "已启用 115 网盘未配置有效 Cookie，请先扫码授权或在设置中填写 Cookie 后再导入 115 分享链接"
+                    .to_owned(),
+            ));
         }
 
         Ok(attempts)

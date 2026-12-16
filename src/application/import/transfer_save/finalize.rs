@@ -23,6 +23,7 @@ impl TransferWorkflow {
         media_file: &MediaFile,
         video_file_name: &str,
         remote_file_id: &str,
+        provider_meta_json: Option<String>,
         parent_dir_id: &str,
     ) -> AppResult<(CommitLibraryFileResult, String)> {
         log_file_saved(video_file_name, remote_file_id);
@@ -42,7 +43,7 @@ impl TransferWorkflow {
                     is_dir: false,
                     size: media_file.video.size,
                     hash: Some(media_file.video.hash.clone()),
-                    provider_meta_json: None,
+                    provider_meta_json,
                 },
                 library_file: LibraryFileMetadataInput {
                     file_role: LibraryFileRole::Video,
@@ -84,6 +85,7 @@ impl TransferWorkflow {
         subtitle: &RawFile,
         subtitle_file_name: &str,
         remote_file_id: &str,
+        provider_meta_json: Option<String>,
         parent_dir_id: &str,
     ) -> AppResult<(CommitLibraryFileResult, String)> {
         log_file_saved(subtitle_file_name, remote_file_id);
@@ -119,7 +121,7 @@ impl TransferWorkflow {
                     is_dir: false,
                     size: subtitle.size,
                     hash: Some(subtitle.hash.clone()),
-                    provider_meta_json: None,
+                    provider_meta_json,
                 },
                 library_file: LibraryFileMetadataInput {
                     file_role: LibraryFileRole::Subtitle,

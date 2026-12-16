@@ -2,15 +2,24 @@
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
+  import QrCode from '@lucide/svelte/icons/qr-code';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Save from '@lucide/svelte/icons/save';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import X from '@lucide/svelte/icons/x';
+  import {
+    pollDriveQrAuth,
+    startDriveQrAuth,
+    type DriveAuthStatus,
+    type DriveQrAuthMode,
+  } from '../api';
   import {
     driveAuthActionLabel,
     driveAuthStatusMeta,
     driveProviderLabel,
     formatDriveTimestamp,
+    parseDriveAuthApiError,
     type DriveAuthSlot,
     type DriveDraft,
   } from '../settingsState';
@@ -32,6 +41,7 @@
     fieldErrors: Record<string, string>;
     authSlot?: DriveAuthSlot;
     onAuthAction: (action: 'test' | 'reauthorize' | 'clear') => void;
+    onQrStatus?: (status: DriveAuthStatus | null, confirmed: boolean) => void | Promise<void>;
     onMove: (direction: 'up' | 'down') => void;
     onDelete: () => void;
     onSubmit: (e: SubmitEvent) => void;
@@ -52,6 +62,7 @@
     fieldErrors,
     authSlot,
     onAuthAction,
+    onQrStatus,
     onMove,
     onDelete,
     onSubmit,
@@ -60,6 +71,137 @@
 
   let confirmingClear = $state(false);
   let confirmingDelete = $state(false);
+
+  let qrOpen = $state(false);
+  let qrOpenApiOnly = $state(false);
+  let qrLoading = $state(false);
+  let qrMode = $state<DriveQrAuthMode>('hybrid');
+  let qrSvg = $state('');
+  let qrPhase = $state<
+    'idle' | 'waiting' | 'scanned' | 'fallback' | 'confirmed' | 'expired' | 'canceled' | 'error'
+  >('idle');
+  let qrNotice = $state('');
+  let qrError = $state('');
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  let pollGeneration = 0;
+
+  function stopQrPolling() {
+    pollGeneration += 1;
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  $effect(() => {
+    return () => {
+      stopQrPolling();
+    };
+  });
+
+  function closeQrPanel() {
+    stopQrPolling();
+    qrOpen = false;
+    qrLoading = false;
+  }
+
+  function scheduleQrPoll(gen: number, driveId: string, sessionId: string) {
+    pollTimer = setTimeout(() => {
+      void runQrPoll(gen, driveId, sessionId);
+    }, 1500);
+  }
+
+  async function runQrPoll(gen: number, driveId: string, sessionId: string) {
+    if (gen !== pollGeneration || !qrOpen) return;
+    try {
+      const res = await pollDriveQrAuth(driveId, sessionId);
+      if (gen !== pollGeneration || !qrOpen) return;
+      switch (res.status) {
+        case 'waiting':
+          if (qrPhase !== 'fallback') {
+            qrPhase = 'waiting';
+          }
+          scheduleQrPoll(gen, driveId, sessionId);
+          break;
+        case 'scanned':
+          qrPhase = 'scanned';
+          qrNotice = '手机已扫码，请在 115 App 内确认登录…';
+          qrError = '';
+          scheduleQrPoll(gen, driveId, sessionId);
+          break;
+        case 'fallback_pkce':
+          qrPhase = 'fallback';
+          qrMode = 'openapi_only';
+          qrSvg = res.qrcode_svg;
+          qrError = '';
+          qrNotice = '已保存网页 Cookie，请使用 115 App 再扫一次二维码完成开放平台授权。';
+          if (res.drive_auth) {
+            void onQrStatus?.(res.drive_auth, false);
+          }
+          scheduleQrPoll(gen, driveId, sessionId);
+          break;
+        case 'confirmed':
+          stopQrPolling();
+          qrPhase = 'confirmed';
+          qrError = '';
+          qrNotice = res.has_cookie
+            ? '扫码授权完成，网页 Cookie 与开放平台令牌已就绪。'
+            : '扫码授权完成，开放平台令牌已就绪。';
+          await onQrStatus?.(res.drive_auth ?? null, true);
+          break;
+        case 'expired':
+          stopQrPolling();
+          qrPhase = 'expired';
+          qrNotice = '';
+          qrError = '二维码已过期，请点击「刷新二维码」重新生成。';
+          break;
+        case 'canceled':
+          stopQrPolling();
+          qrPhase = 'canceled';
+          qrNotice = '手机端已取消本次扫码授权。';
+          qrError = '';
+          break;
+      }
+    } catch (err) {
+      if (gen !== pollGeneration || !qrOpen) return;
+      stopQrPolling();
+      qrPhase = 'error';
+      qrNotice = '';
+      qrError = parseDriveAuthApiError(err).message;
+    }
+  }
+
+  async function startQrSession() {
+    if (authActionDisabled || qrLoading) return;
+    stopQrPolling();
+    const gen = pollGeneration;
+    const driveId = draft.drive_id;
+    qrOpen = true;
+    qrLoading = true;
+    qrError = '';
+    qrNotice = '正在向 115 获取授权二维码…';
+    try {
+      const start = await startDriveQrAuth(driveId, qrOpenApiOnly);
+      if (gen !== pollGeneration || !qrOpen) return;
+      qrMode = start.mode;
+      qrSvg = start.qrcode_svg;
+      qrPhase = 'waiting';
+      qrNotice =
+        start.mode === 'hybrid'
+          ? '请使用 115 App 扫描下方二维码，将一次完成 Cookie 与开放平台授权。'
+          : '请使用 115 App 扫描下方二维码完成开放平台授权。';
+      scheduleQrPoll(gen, driveId, start.session_id);
+    } catch (err) {
+      if (gen !== pollGeneration || !qrOpen) return;
+      qrPhase = 'error';
+      qrNotice = '';
+      qrError = parseDriveAuthApiError(err).message;
+    } finally {
+      if (gen === pollGeneration) {
+        qrLoading = false;
+      }
+    }
+  }
 
   const busyAction = $derived(authSlot?.busyAction ?? null);
   const authLoading = $derived(authSlot?.loading ?? false);
@@ -220,7 +362,7 @@
       {/if}
 
       {#if driveAuth}
-        <dl class="telemetry-grid">
+        <dl class="telemetry-grid" class:is-four={draft.provider === 'pan115'}>
           <div class="telemetry-cell">
             <dt>令牌过期时间</dt>
             <dd class="mono tabular-nums">{formatDriveTimestamp(driveAuth.expires_at)}</dd>
@@ -229,6 +371,12 @@
             <dt>Refresh Token</dt>
             <dd>{driveAuth.has_refresh_token ? '已持有' : '未持有'}</dd>
           </div>
+          {#if draft.provider === 'pan115'}
+            <div class="telemetry-cell">
+              <dt>Cookie 状态</dt>
+              <dd>{driveAuth.has_cookie ? '已就绪' : '未配置'}</dd>
+            </div>
+          {/if}
           <div class="telemetry-cell">
             <dt>账号凭据</dt>
             <dd>{driveAuth.credentials_configured ? '已配置' : '未配置'}</dd>
@@ -262,13 +410,28 @@
           </div>
         {:else if !driveAuth.credentials_configured}
           <div class="auth-guidance">
-            请先在下方填写并保存网盘凭据，再执行连接测试或授权。
+            {#if draft.provider === 'pan115'}
+              尚未完成 115 授权。点击下方「扫码授权」一键登录，或在下方表单手动填写 Cookie 与 Refresh Token。
+            {:else}
+              请先在下方填写并保存网盘凭据，再执行连接测试或授权。
+            {/if}
           </div>
         {/if}
       {/if}
 
       <div class="auth-actions-row">
         <div class="auth-actions-primary">
+          {#if draft.provider === 'pan115'}
+            <button
+              type="button"
+              class={!driveAuth?.credentials_configured && !dirty ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
+              disabled={authActionDisabled || qrLoading}
+              onclick={() => void startQrSession()}
+            >
+              <QrCode size={14} />
+              <span>{qrLoading ? '获取中...' : '扫码授权'}</span>
+            </button>
+          {/if}
           <button
             type="button"
             class={highlightTest ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
@@ -327,6 +490,74 @@
 
       {#if dirty}
         <p class="s-dirty-lock-hint">凭据有未保存更改，请先保存后再测试或重新授权</p>
+      {/if}
+
+      {#if draft.provider === 'pan115' && qrOpen}
+        <div class="qr-panel" role="region" aria-label={`${driveLabel} 扫码授权`}>
+          <div class="qr-panel-head">
+            <div class="qr-panel-title-row">
+              <strong>115 扫码授权</strong>
+              <span class="s-pill">
+                {qrMode === 'hybrid' ? '一键全授权' : '开放平台授权'}
+              </span>
+            </div>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              aria-label="关闭扫码面板"
+              onclick={closeQrPanel}
+            >
+              <X size={13} />
+              <span>关闭</span>
+            </button>
+          </div>
+
+          <label class="s-checkbox qr-mode-toggle">
+            <input
+              type="checkbox"
+              bind:checked={qrOpenApiOnly}
+              disabled={qrLoading || authActionDisabled}
+              onchange={() => void startQrSession()}
+            />
+            <span>仅获取 OpenAPI 授权（不保存 Cookie）</span>
+          </label>
+
+          {#if qrError}
+            <div class="banner banner-error compartment-banner" role="alert">{qrError}</div>
+          {/if}
+
+          <div class="qr-panel-body">
+            {#if qrSvg}
+              <div class="qr-svg-box" aria-label="115 授权二维码">
+                {@html qrSvg}
+              </div>
+            {/if}
+
+            <div class="qr-meta">
+              {#if qrNotice}
+                <p
+                  class="qr-notice"
+                  class:is-ok={qrPhase === 'confirmed'}
+                  class:is-warn={qrPhase === 'fallback' || qrPhase === 'scanned'}
+                >
+                  {qrNotice}
+                </p>
+              {/if}
+
+              <div class="qr-panel-actions">
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm"
+                  disabled={qrLoading || authActionDisabled}
+                  onclick={() => void startQrSession()}
+                >
+                  <RefreshCw size={13} />
+                  <span>{qrLoading ? '获取中...' : '刷新二维码'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       {/if}
     {/if}
   </article>
@@ -504,6 +735,96 @@
     gap: 10px;
   }
 
+  .telemetry-grid.is-four {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .qr-panel {
+    padding: 14px 16px;
+    border-radius: 8px;
+    border: 1px solid rgba(16, 185, 129, 0.28);
+    background: rgba(10, 14, 20, 0.85);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .qr-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .qr-panel-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: #f8fafc;
+  }
+
+  .qr-mode-toggle {
+    font-size: 12.5px;
+  }
+
+  .qr-panel-body {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  .qr-svg-box {
+    width: 152px;
+    height: 152px;
+    padding: 8px;
+    border-radius: 8px;
+    background: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .qr-svg-box :global(svg) {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .qr-meta {
+    flex: 1;
+    min-width: 180px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .qr-notice {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--color-bb-muted);
+  }
+
+  .qr-notice.is-warn {
+    color: #fde68a;
+  }
+
+  .qr-notice.is-ok {
+    color: #34d399;
+    font-weight: 550;
+  }
+
+  .qr-panel-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
   .telemetry-cell {
     padding: 10px 12px;
     border: 1px solid var(--color-bb-line);
@@ -607,6 +928,12 @@
     gap: 8px;
   }
 
+  @media (max-width: 900px) {
+    .telemetry-grid.is-four {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
   @media (max-width: 640px) {
     .drive-card-header,
     .compartment,
@@ -614,7 +941,8 @@
       padding: 14px 16px;
     }
 
-    .telemetry-grid {
+    .telemetry-grid,
+    .telemetry-grid.is-four {
       grid-template-columns: minmax(0, 1fr);
     }
   }

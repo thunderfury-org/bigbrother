@@ -45,7 +45,9 @@ Expanding BigBrother to manage a unified **Media Library** across multiple **Lib
 
 - Expand **Supported Share Links** to Pan123, Pan115, and Quark.
 - Import routes share links to a matching-provider enabled **Library Drive** first (ordered by priority), and falls back by hash capability (MD5 / SHA1) and priority for hash-only sources (such as **File Index** or `fslink`) or when no matching-provider drive handles the transfer.
+  - _Amended by [ADR-0007](./0007-pan115-direct-qr-hybrid-auth-and-hash-routing.md)_: hash-only rapid upload (`Upload` fallback) is restricted to Pan123 (`MD5` / `SHA1`); Pan115 does not accept hash-only uploads.
 - Pan123 and Pan115 both use the configurable OpenList-compatible auth server (`https://api.oplist.org` by default) with per-drive **Drive Authorization** caches isolated under `<data-dir>/cache/drives/<drive_id>/`; Quark targets 302 redirect playback (provider-specific API details to be researched and verified per adapter slice).
+  - _Amended by [ADR-0007](./0007-pan115-direct-qr-hybrid-auth-and-hash-routing.md)_: Pan115 authenticates and refreshes directly against official 115 QR + PKCE OpenAPI endpoints (with optional `cookie` for share save) without `api.oplist.org`.
 - Per ADR-0003 and ADR-0004, `config.yaml` remains the single configuration source of truth with write-only masked secrets and hot reload. Replace top-level `pan123:` and `library.remote_path` with a top-level `drives:` list (`id`, `name`, `provider`, `enabled`, `priority`, `remote_path`, provider credentials) alongside `library.local_path`. No backward-compatibility shim for legacy `pan123:` YAML config is maintained (single-operator deployment).
 
 ### Four-layer fine-grained concurrency control

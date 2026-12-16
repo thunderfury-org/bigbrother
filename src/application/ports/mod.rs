@@ -15,8 +15,10 @@ pub use drive::{DriveRegistry, DriveRegistryHandle, RegisteredDrive};
 pub use drive_auth::{
     DriveAuthAction, DriveAuthGateway, DriveAuthGatewayHandle, DriveAuthInspection,
     DriveAuthSession, DriveAuthSessionHandle, DriveAuthTokenSnapshot, DriveAuthVerifyOutput,
-    DriveAuthorizationState,
+    DriveAuthorizationState, DriveQrAuthMode, DriveQrPollOutcome, DriveQrSessionStart,
 };
+#[allow(unused_imports)]
+pub use import::TransferSavedFile;
 pub use import::{
     LibraryGateway, LibraryGatewayHandle, MetadataCatalog, MetadataCatalogHandle,
     ShareSaveFileRequest, TitleExtractor, TitleExtractorHandle,

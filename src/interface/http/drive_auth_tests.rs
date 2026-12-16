@@ -18,7 +18,8 @@ use crate::{
         file_index::FileIndexService,
         ports::{
             DriveAuthGateway, DriveAuthInspection, DriveAuthSession, DriveAuthSessionHandle,
-            DriveAuthTokenSnapshot, DriveAuthVerifyOutput,
+            DriveAuthTokenSnapshot, DriveAuthVerifyOutput, DriveQrAuthMode, DriveQrPollOutcome,
+            DriveQrSessionStart,
         },
     },
     error::{AppError, AppResult},
@@ -35,6 +36,8 @@ struct FakeGatewayState {
     verify_result: Option<AppResult<DriveAuthVerifyOutput>>,
     verify_calls: AtomicUsize,
     clear_calls: AtomicUsize,
+    qr_start_calls: Vec<bool>,
+    qr_poll_outcomes: Vec<AppResult<DriveQrPollOutcome>>,
 }
 
 #[derive(Clone)]
@@ -68,6 +71,7 @@ impl DriveAuthSession for FakeDriveSession {
             .unwrap_or(DriveAuthInspection {
                 credentials_configured: false,
                 has_refresh_token: false,
+                has_cookie: false,
                 token: None,
             })
     }
@@ -91,6 +95,11 @@ impl DriveAuthSession for FakeDriveSession {
             guard.inspection = Some(DriveAuthInspection {
                 credentials_configured: configured,
                 has_refresh_token: true,
+                has_cookie: guard
+                    .inspection
+                    .as_ref()
+                    .map(|i| i.has_cookie)
+                    .unwrap_or(false),
                 token: Some(DriveAuthTokenSnapshot {
                     expires_at: Utc.with_ymd_and_hms(2030, 1, 2, 3, 4, 5).unwrap(),
                     is_expired: false,
@@ -108,6 +117,42 @@ impl DriveAuthSession for FakeDriveSession {
             insp.token = None;
         }
         Ok(())
+    }
+
+    async fn start_qr_auth(&self, openapi_only: bool) -> AppResult<DriveQrSessionStart> {
+        let mut guard = self.state.lock().await;
+        guard.qr_start_calls.push(openapi_only);
+        Ok(DriveQrSessionStart {
+            session_id: "sess-qr-1".to_owned(),
+            mode: if openapi_only {
+                DriveQrAuthMode::OpenApiOnly
+            } else {
+                DriveQrAuthMode::Hybrid
+            },
+            qrcode_url: "https://115.com/qr/test".to_owned(),
+            qrcode_svg: "<svg>qr</svg>".to_owned(),
+            expires_in: 300,
+        })
+    }
+
+    async fn poll_qr_auth(&self, _session_id: &str) -> AppResult<DriveQrPollOutcome> {
+        let mut guard = self.state.lock().await;
+        if guard.qr_poll_outcomes.is_empty() {
+            return Ok(DriveQrPollOutcome::Waiting);
+        }
+        let next = guard.qr_poll_outcomes.remove(0);
+        if let Ok(DriveQrPollOutcome::Confirmed { has_cookie, .. }) = &next {
+            guard.inspection = Some(DriveAuthInspection {
+                credentials_configured: true,
+                has_refresh_token: true,
+                has_cookie: *has_cookie,
+                token: Some(DriveAuthTokenSnapshot {
+                    expires_at: Utc.with_ymd_and_hms(2030, 1, 2, 3, 4, 5).unwrap(),
+                    is_expired: false,
+                }),
+            });
+        }
+        next
     }
 }
 
@@ -209,6 +254,7 @@ async fn drive_auth_routes_return_404_on_unknown_drive_and_400_on_unsupported_pr
         FakeDriveSession::with_inspection(DriveAuthInspection {
             credentials_configured: true,
             has_refresh_token: false,
+            has_cookie: false,
             token: None,
         }),
     );
@@ -241,11 +287,13 @@ async fn drive_auth_routes_cover_status_test_reauthorize_clear_and_isolation() {
     let session_a = FakeDriveSession::with_inspection(DriveAuthInspection {
         credentials_configured: true,
         has_refresh_token: false,
+        has_cookie: false,
         token: None,
     });
     let session_b = FakeDriveSession::with_inspection(DriveAuthInspection {
         credentials_configured: true,
         has_refresh_token: false,
+        has_cookie: false,
         token: None,
     });
     let gateway = FakeDriveAuthGateway::with_session("pan123-a", session_a.clone());
@@ -347,6 +395,7 @@ async fn drive_auth_routes_cover_status_test_reauthorize_clear_and_isolation() {
         guard.inspection = Some(DriveAuthInspection {
             credentials_configured: false,
             has_refresh_token: false,
+            has_cookie: false,
             token: None,
         });
     }
@@ -357,4 +406,109 @@ async fn drive_auth_routes_cover_status_test_reauthorize_clear_and_isolation() {
     assert_eq!(json["drive_auth"]["last_check"]["ok"], false);
     assert_eq!(json["drive_auth"]["last_check"]["action"], "reauthorize");
     assert_eq!(json["drive_auth"]["last_check"]["message"], "重新授权失败");
+}
+
+async fn send_json(router: &Router, method: &str, uri: &str, body: &str) -> (StatusCode, String) {
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_owned()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn drive_qr_auth_routes_handle_start_fallback_and_confirm() {
+    let session = FakeDriveSession::with_inspection(DriveAuthInspection {
+        credentials_configured: false,
+        has_refresh_token: false,
+        has_cookie: false,
+        token: None,
+    });
+    {
+        let mut guard = session.state.lock().await;
+        guard.qr_poll_outcomes = vec![
+            Ok(DriveQrPollOutcome::Scanned),
+            Ok(DriveQrPollOutcome::FallbackPkce {
+                qrcode_url: "https://115.com/qr/pkce".to_owned(),
+                qrcode_svg: "<svg>pkce</svg>".to_owned(),
+                error: "auto confirm failed".to_owned(),
+            }),
+            Ok(DriveQrPollOutcome::Confirmed {
+                mode: DriveQrAuthMode::OpenApiOnly,
+                has_cookie: true,
+            }),
+        ];
+    }
+
+    let gateway = FakeDriveAuthGateway::with_session("pan115-main", session.clone());
+    let service = DriveAuthorizationService::new(Arc::new(gateway));
+    let router = setup_router(Some(service)).await;
+
+    // 1. Start without body -> defaults to openapi_only=false (hybrid)
+    let (status, body) = send(&router, "POST", "/api/drives/pan115-main/auth/qrcode").await;
+    assert_eq!(status, StatusCode::OK);
+    let json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["session_id"], "sess-qr-1");
+    assert_eq!(json["mode"], "hybrid");
+    assert_eq!(json["qrcode_svg"], "<svg>qr</svg>");
+    assert_eq!(json["expires_in"], 300);
+
+    // 2. Start with openapi_only=true
+    let (status, body) = send_json(
+        &router,
+        "POST",
+        "/api/drives/pan115-main/auth/qrcode",
+        r#"{"openapi_only":true}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["mode"], "openapi_only");
+    assert_eq!(session.state.lock().await.qr_start_calls, vec![false, true]);
+
+    // 3. Poll scanned
+    let (status, body) = send(
+        &router,
+        "GET",
+        "/api/drives/pan115-main/auth/qrcode/sess-qr-1",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["status"], "scanned");
+    assert!(json.get("drive_auth").is_none());
+
+    // 4. Poll fallback_pkce returns PKCE QR + error + drive_auth
+    let (status, body) = send(
+        &router,
+        "GET",
+        "/api/drives/pan115-main/auth/qrcode/sess-qr-1",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["status"], "fallback_pkce");
+    assert_eq!(json["mode"], "openapi_only");
+    assert_eq!(json["qrcode_svg"], "<svg>pkce</svg>");
+    assert_eq!(json["error"], "auto confirm failed");
+    assert!(json.get("drive_auth").is_some());
+
+    // 5. Poll confirmed returns confirmed + updated drive_auth
+    let (status, body) = send(
+        &router,
+        "GET",
+        "/api/drives/pan115-main/auth/qrcode/sess-qr-1",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["status"], "confirmed");
+    assert_eq!(json["has_cookie"], true);
+    assert_eq!(json["drive_auth"]["status"], "authorized");
+    assert_eq!(json["drive_auth"]["has_cookie"], true);
 }
