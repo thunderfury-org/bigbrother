@@ -234,7 +234,7 @@ pub(super) async fn handle_delete_callback_query(
             };
             let label = match svc.get_candidate_by_id(media_item_id).await {
                 Ok(Some(candidate)) => format_candidate_summary(&candidate),
-                _ => format!("media_item #{media_item_id}"),
+                _ => format!("媒体条目 #{media_item_id}"),
             };
 
             let result = svc
@@ -329,7 +329,7 @@ fn format_confirm_message(candidate: &MediaDeleteCandidate) -> String {
             .drives
             .iter()
             .map(|d| match d.provider {
-                Some(provider) => format!("{} ({provider})", d.drive_name),
+                Some(provider) => format!("{} ({})", d.drive_name, drive_provider_label(provider)),
                 None => d.drive_name.clone(),
             })
             .collect::<Vec<_>>()
@@ -340,6 +340,14 @@ fn format_confirm_message(candidate: &MediaDeleteCandidate) -> String {
         "确认删除以下媒体及关联的网盘文件和本地索引？\n\n名称: {}{year_part}\n类型: {kind}\n路径: {}\n网盘: {drives_line}\n关联文件: {} 个",
         candidate.title, candidate.relative_path, candidate.library_file_count
     )
+}
+
+fn drive_provider_label(provider: crate::domain::drive::DriveProviderKind) -> &'static str {
+    match provider {
+        crate::domain::drive::DriveProviderKind::Pan123 => "123 云盘",
+        crate::domain::drive::DriveProviderKind::Pan115 => "115 网盘",
+        crate::domain::drive::DriveProviderKind::Quark => "夸克网盘",
+    }
 }
 
 fn format_drive_names(candidate: &MediaDeleteCandidate) -> String {

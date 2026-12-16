@@ -378,17 +378,21 @@ async fn resolve_target_legacy_file_id_grace_fallback_and_populated_404() {
         ResolveDownloadUrlService::new_with_library(cache, source.clone(), repo.clone(), registry);
 
     // Even if Pan115 has files, Pan123-a has no drive_file rows yet -> grace fallback to Pan123-a!
-    repo.upsert_drive_files(&[DriveFileUpsert {
-        drive_id: "pan115-top".to_owned(),
-        remote_file_id: "300".to_owned(),
-        parent_remote_file_id: Some("0".to_owned()),
-        file_name: "on115.mkv".to_owned(),
-        remote_path: "/lib/on115.mkv".to_owned(),
-        is_dir: false,
-        size: 100,
-        hash: None,
-        provider_meta_json: None,
-    }])
+    repo.reconcile_drive_inventory(
+        "pan115-top",
+        &[DriveFileUpsert {
+            drive_id: "pan115-top".to_owned(),
+            remote_file_id: "300".to_owned(),
+            parent_remote_file_id: Some("0".to_owned()),
+            file_name: "on115.mkv".to_owned(),
+            remote_path: "/lib/on115.mkv".to_owned(),
+            is_dir: false,
+            size: 100,
+            hash: None,
+            provider_meta_json: None,
+        }],
+        1,
+    )
     .await
     .unwrap();
 
@@ -405,8 +409,9 @@ async fn resolve_target_legacy_file_id_grace_fallback_and_populated_404() {
     assert_eq!(source.calls(), 1);
 
     // Populate Pan123 inventory for pan123-a and pan123-b
-    repo.upsert_drive_files(&[
-        DriveFileUpsert {
+    repo.reconcile_drive_inventory(
+        "pan123-a",
+        &[DriveFileUpsert {
             drive_id: "pan123-a".to_owned(),
             remote_file_id: "100".to_owned(),
             parent_remote_file_id: Some("0".to_owned()),
@@ -416,8 +421,14 @@ async fn resolve_target_legacy_file_id_grace_fallback_and_populated_404() {
             size: 100,
             hash: None,
             provider_meta_json: None,
-        },
-        DriveFileUpsert {
+        }],
+        1,
+    )
+    .await
+    .unwrap();
+    repo.reconcile_drive_inventory(
+        "pan123-b",
+        &[DriveFileUpsert {
             drive_id: "pan123-b".to_owned(),
             remote_file_id: "200".to_owned(),
             parent_remote_file_id: Some("0".to_owned()),
@@ -427,8 +438,9 @@ async fn resolve_target_legacy_file_id_grace_fallback_and_populated_404() {
             size: 200,
             hash: None,
             provider_meta_json: None,
-        },
-    ])
+        }],
+        1,
+    )
     .await
     .unwrap();
 
@@ -530,13 +542,9 @@ async fn resolve_target_never_acquires_library_write_locks() {
 
     // Hold exclusive Layer 1-3 locks across playback!
     let locks = LibraryLockCoordinator::new();
-    let session = locks.session();
-    let _sync_guard = session
-        .acquire_drive_exclusive("pan123-main")
-        .await
-        .unwrap();
-    let _media_guard = session.acquire_media(MediaType::Movie, 555).await.unwrap();
-    let _dir_guard = session
+    let _sync_guard = locks.acquire_drive_exclusive("pan123-main").await.unwrap();
+    let _media_guard = locks.acquire_media(MediaType::Movie, 555).await.unwrap();
+    let _dir_guard = locks
         .acquire_drive_dir("pan123-main", "/lib")
         .await
         .unwrap();

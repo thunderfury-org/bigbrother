@@ -24,6 +24,7 @@ impl TransferWorkflow {
             }
         }
 
+        let mut first_local_err = None;
         for existing in existing_records {
             match existing.library_file.file_role {
                 LibraryFileRole::Video => {
@@ -31,8 +32,11 @@ impl TransferWorkflow {
                         &existing.library_file.logical_rel_path,
                         &existing.library_file.extension,
                     );
-                    if !saved.local_written_paths.contains(&old_strm_path) {
-                        self.remove_local_file_and_notify(old_strm_path).await?;
+                    if !saved.local_written_paths.contains(&old_strm_path)
+                        && let Err(err) = self.remove_local_file_and_notify(old_strm_path).await
+                        && first_local_err.is_none()
+                    {
+                        first_local_err = Some(err);
                     }
                 }
                 LibraryFileRole::Subtitle => {
@@ -50,8 +54,11 @@ impl TransferWorkflow {
                         let old_sub_path = self
                             .local()
                             .local_path_for_rel(&existing.library_file.logical_rel_path);
-                        if !saved.local_written_paths.contains(&old_sub_path) {
-                            self.remove_local_file_and_notify(old_sub_path).await?;
+                        if !saved.local_written_paths.contains(&old_sub_path)
+                            && let Err(err) = self.remove_local_file_and_notify(old_sub_path).await
+                            && first_local_err.is_none()
+                        {
+                            first_local_err = Some(err);
                         }
                     }
                 }
@@ -59,7 +66,11 @@ impl TransferWorkflow {
         }
 
         self.trash_replaced_drive_files(obsolete_drive_files.into_values().collect())
-            .await
+            .await?;
+        if let Some(err) = first_local_err {
+            return Err(err);
+        }
+        Ok(())
     }
 
     async fn remove_local_file_and_notify(&self, local_file_path: String) -> AppResult<()> {

@@ -13,7 +13,10 @@ use crate::{
     },
     domain::{
         drive::DriveProviderKind,
-        library::{LibraryFileRole, path_mapping::normalize_remote_path},
+        library::{
+            LibraryFileRole,
+            path_mapping::{SyncPathMapper, normalize_remote_path},
+        },
         media::MediaType,
     },
     error::{AppError, AppResult},
@@ -247,10 +250,11 @@ impl DeleteMediaService {
         let mut lock_drive_ids = collect_tree_drive_ids(&initial_tree);
 
         loop {
-            let session = self.locks.session();
             let drive_refs: Vec<&str> = lock_drive_ids.iter().map(String::as_str).collect();
-            let _drive_guards = session.acquire_drives_shared(&drive_refs).await?;
-            let _media_guard = session.acquire_media(media_type, tmdb_id).await?;
+            let (_drive_guards, _media_guard) = self
+                .locks
+                .acquire_drives_and_media(&drive_refs, media_type, tmdb_id)
+                .await?;
 
             let Some(locked_tree) = self.repo.get_media_item_tree(media_type, tmdb_id).await?
             else {
@@ -376,21 +380,30 @@ impl DeleteMediaService {
             self.repo
                 .invalidate_drive_dir_subtree(drive_id, &remote_media_dir)
                 .await?;
+            registered
+                .gateway
+                .invalidate_dir_cache("", &remote_media_dir)
+                .await;
         }
 
+        let path_mapper = SyncPathMapper::new("", &self.local_path);
         for record in &bound_records {
-            let local_file = local_file_path_for_library_file(
-                &self.local_path,
-                &record.library_file.logical_rel_path,
-                record.library_file.file_role,
-                &record.library_file.extension,
-            );
+            let local_file = match record.library_file.file_role {
+                LibraryFileRole::Video => path_mapper.logical_rel_to_local_strm_path(
+                    &record.library_file.logical_rel_path,
+                    &record.library_file.extension,
+                ),
+                LibraryFileRole::Subtitle => {
+                    path_mapper.logical_rel_to_local_path(&record.library_file.logical_rel_path)
+                }
+            };
             self.file_store
                 .remove_file_if_exists(local_file.as_str())
                 .await?;
         }
 
-        let local_media_dir = join_local_path(&self.local_path, &tree.item.library_dir_rel_path);
+        let local_media_dir =
+            path_mapper.logical_rel_to_local_path(&tree.item.library_dir_rel_path);
         self.file_store
             .remove_dir_all_if_exists(local_media_dir.as_str())
             .await?;
@@ -417,13 +430,22 @@ impl DeleteMediaService {
 
         match is_remote_dir_empty_of_files(drive.gateway.as_ref(), &media_dir_id).await {
             Ok(true) => {
-                if let Err(err) = drive.gateway.trash_library_files(&[media_dir_id]).await {
+                if let Err(err) = drive
+                    .gateway
+                    .trash_library_files(std::slice::from_ref(&media_dir_id))
+                    .await
+                {
                     warn!(
                         drive_id,
                         remote_media_dir,
                         error = %err,
                         "Failed to trash empty remote media directory after deleting files"
                     );
+                } else {
+                    drive
+                        .gateway
+                        .invalidate_dir_cache(&media_dir_id, remote_media_dir)
+                        .await;
                 }
             }
             Ok(false) => {}
@@ -587,48 +609,6 @@ fn join_remote_subpath(remote_root: &str, rel_path: &str) -> String {
         format!("/{clean_rel}")
     } else {
         format!("{norm_root}/{clean_rel}")
-    }
-}
-
-fn join_local_path(local_root: &str, rel_path: &str) -> String {
-    let trimmed_root = local_root.trim().trim_end_matches('/');
-    let clean_rel = rel_path.trim().trim_matches('/');
-    if clean_rel.is_empty() {
-        if trimmed_root.is_empty() {
-            "/".to_owned()
-        } else {
-            trimmed_root.to_owned()
-        }
-    } else if trimmed_root.is_empty() {
-        format!("/{clean_rel}")
-    } else {
-        format!("{trimmed_root}/{clean_rel}")
-    }
-}
-
-fn local_file_path_for_library_file(
-    local_root: &str,
-    logical_rel_path: &str,
-    file_role: LibraryFileRole,
-    extension: &str,
-) -> String {
-    let joined = join_local_path(local_root, logical_rel_path);
-    match file_role {
-        LibraryFileRole::Video => {
-            let ext = extension.trim();
-            let stem = if !ext.is_empty() {
-                let dot_ext = if ext.starts_with('.') {
-                    ext.to_owned()
-                } else {
-                    format!(".{ext}")
-                };
-                joined.strip_suffix(&dot_ext).unwrap_or(&joined)
-            } else {
-                joined.rsplit_once('.').map(|(s, _)| s).unwrap_or(&joined)
-            };
-            format!("{stem}.strm")
-        }
-        LibraryFileRole::Subtitle => joined,
     }
 }
 

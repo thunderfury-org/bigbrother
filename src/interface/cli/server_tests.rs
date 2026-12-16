@@ -5749,17 +5749,21 @@ library:
     let db_dir_str = data_dir.path().join("db").to_str().unwrap().to_owned();
     let db = super::super::connect_db(&db_dir_str).await.unwrap();
     let repo: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
-    repo.upsert_drive_files(&[DriveFileUpsert {
-        drive_id: "pan123-a".to_owned(),
-        remote_file_id: "888".to_owned(),
-        parent_remote_file_id: Some("0".to_owned()),
-        file_name: "Synced.mkv".to_owned(),
-        remote_path: "/lib-a/Synced.mkv".to_owned(),
-        is_dir: false,
-        size: 2_048,
-        hash: None,
-        provider_meta_json: None,
-    }])
+    repo.reconcile_drive_inventory(
+        "pan123-a",
+        &[DriveFileUpsert {
+            drive_id: "pan123-a".to_owned(),
+            remote_file_id: "888".to_owned(),
+            parent_remote_file_id: Some("0".to_owned()),
+            file_name: "Synced.mkv".to_owned(),
+            remote_path: "/lib-a/Synced.mkv".to_owned(),
+            is_dir: false,
+            size: 2_048,
+            hash: None,
+            provider_meta_json: None,
+        }],
+        1,
+    )
     .await
     .unwrap();
 

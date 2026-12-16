@@ -229,14 +229,6 @@ pub trait MediaLibraryRepository: Send + Sync {
         library_file_id: i64,
     ) -> AppResult<Option<LibraryFileWithDriveRecord>>;
 
-    // Interim ADR-0006 (#215): consumed by #219 import service.
-    #[cfg_attr(not(test), allow(dead_code))]
-    async fn find_drive_file_by_remote_id(
-        &self,
-        drive_id: &str,
-        remote_file_id: &str,
-    ) -> AppResult<Option<DriveFileRecord>>;
-
     async fn find_drive_files_by_remote_id(
         &self,
         remote_file_id: &str,
@@ -257,20 +249,7 @@ pub trait MediaLibraryRepository: Send + Sync {
         input: &CommitLibraryFileInput,
     ) -> AppResult<CommitLibraryFileResult>;
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    async fn rebind_library_file(
-        &self,
-        library_file_id: i64,
-        new_drive_file_id: i64,
-    ) -> AppResult<Option<DriveFileRecord>>;
-
     async fn mark_drive_file_orphaned(&self, drive_file_id: i64, reason: &str) -> AppResult<()>;
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    async fn list_orphaned_drive_files(
-        &self,
-        drive_id: Option<&str>,
-    ) -> AppResult<Vec<DriveFileRecord>>;
 
     async fn delete_drive_file_by_id(&self, drive_file_id: i64) -> AppResult<()>;
 
@@ -292,12 +271,6 @@ pub trait MediaLibraryRepository: Send + Sync {
         drive_id: &str,
         remote_path: &str,
     ) -> AppResult<u64>;
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    async fn upsert_drive_files(
-        &self,
-        files: &[DriveFileUpsert],
-    ) -> AppResult<Vec<DriveFileRecord>>;
 
     async fn reconcile_drive_inventory(
         &self,
@@ -338,3 +311,7 @@ pub trait MediaLibraryRepository: Send + Sync {
 }
 
 pub type MediaLibraryRepo = Arc<dyn MediaLibraryRepository>;
+
+#[cfg(test)]
+#[path = "media_library_test_support.rs"]
+pub(crate) mod test_support;

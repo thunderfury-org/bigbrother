@@ -200,7 +200,7 @@ async fn process_response<T: DeserializeOwned>(response: reqwest::Response) -> R
     Err(status_to_error(status, &url, &payload))
 }
 
-fn status_to_error(status: StatusCode, url: &str, payload: &str) -> RequestError {
+pub(super) fn status_to_error(status: StatusCode, url: &str, payload: &str) -> RequestError {
     match status {
         StatusCode::UNAUTHORIZED => RequestError::Unauthorized,
         StatusCode::NOT_FOUND => {

@@ -32,16 +32,11 @@ pub use library_update::{
     NoopLibraryUpdateNotifier, notify_library_updates,
 };
 pub use media_library::{
-    DriveFileRecord, DriveFileSyncState, LibraryFileWithDriveRecord, MediaLibraryRepo,
-    MediaLibraryRepository,
-};
-// Interim ADR-0006 (#215): runtime services consume these MediaLibrary port types in #218-#220.
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use media_library::{
-    CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileUpsert,
-    EpisodeSlotInput, LibraryFileMetadataInput, LibraryFileRecord, MediaEpisodeRecord,
-    MediaEpisodeTree, MediaItemRecord, MediaItemSummary, MediaItemTree, MediaItemUpsert,
-    MediaSeasonRecord, MediaSeasonTree, ReconcileInventoryResult,
+    CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
+    DriveFileSyncState, DriveFileUpsert, EpisodeSlotInput, LibraryFileMetadataInput,
+    LibraryFileRecord, LibraryFileWithDriveRecord, MediaEpisodeRecord, MediaEpisodeTree,
+    MediaItemRecord, MediaItemSummary, MediaItemTree, MediaItemUpsert, MediaLibraryRepo,
+    MediaLibraryRepository, MediaSeasonRecord, MediaSeasonTree, ReconcileInventoryResult,
 };
 pub use notify::{Message, MessageSender};
 pub use share::{ShareResolver, ShareResolverHandle};

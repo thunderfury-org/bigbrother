@@ -6,7 +6,7 @@ use std::sync::{
 use tokio::sync::{Barrier, Notify};
 
 use super::LibraryLockCoordinator;
-use crate::{domain::media::MediaType, error::AppError};
+use crate::domain::media::MediaType;
 
 #[tokio::test]
 async fn same_media_key_serializes_concurrent_tasks() {
@@ -222,80 +222,6 @@ async fn per_drive_sync_lock_isolates_drives_and_allows_concurrent_shared_import
 }
 
 #[tokio::test]
-async fn lock_order_is_enforced_in_session_and_task_scope() {
-    let coordinator = LibraryLockCoordinator::new();
-
-    // Valid order: Drive -> Media -> DriveDir.
-    {
-        let session = coordinator.session();
-        let _d = session.acquire_drive_shared("pan123-main").await.unwrap();
-        let _m = session.acquire_media(MediaType::Movie, 10).await.unwrap();
-        let _dir = session
-            .acquire_drive_dir("pan123-main", "/Media/A")
-            .await
-            .unwrap();
-    }
-
-    // Invalid: Drive after Media.
-    {
-        let session = coordinator.session();
-        let _m = session.acquire_media(MediaType::Movie, 10).await.unwrap();
-        let err = session
-            .acquire_drive_shared("pan123-main")
-            .await
-            .err()
-            .expect("acquiring drive after media must fail");
-        assert!(matches!(err, AppError::Internal(_)));
-    }
-
-    // Invalid: Media after DriveDir.
-    {
-        let session = coordinator.session();
-        let _dir = session
-            .acquire_drive_dir("pan123-main", "/Media/A")
-            .await
-            .unwrap();
-        let err = session
-            .acquire_media(MediaType::Tv, 20)
-            .await
-            .err()
-            .expect("acquiring media after drive_dir must fail");
-        assert!(matches!(err, AppError::Internal(_)));
-    }
-
-    // Invalid: Self-reentrant Media lock inside task-local scope.
-    LibraryLockCoordinator::with_lock_order_scope(async {
-        let _m1 = coordinator
-            .acquire_media(MediaType::Movie, 42)
-            .await
-            .unwrap();
-        let err = coordinator
-            .acquire_media(MediaType::Movie, 42)
-            .await
-            .err()
-            .expect("reentrant media lock must fail instead of deadlocking");
-        assert!(matches!(err, AppError::Internal(_)));
-    })
-    .await;
-
-    // Dropping DriveDir releases rank 3 so acquiring another DriveDir succeeds in the same session.
-    {
-        let session = coordinator.session();
-        let _d = session.acquire_drive_shared("pan123-main").await.unwrap();
-        let _m = session.acquire_media(MediaType::Movie, 10).await.unwrap();
-        let dir1 = session
-            .acquire_drive_dir("pan123-main", "/Media/A")
-            .await
-            .unwrap();
-        drop(dir1);
-        let _dir2 = session
-            .acquire_drive_dir("pan123-main", "/Media/B")
-            .await
-            .unwrap();
-    }
-}
-
-#[tokio::test]
 async fn multi_drive_shared_acquisition_sorts_keys_to_avoid_deadlock() {
     let coordinator = LibraryLockCoordinator::new();
     let barrier = Arc::new(Barrier::new(2));
@@ -303,8 +229,7 @@ async fn multi_drive_shared_acquisition_sorts_keys_to_avoid_deadlock() {
     let c1 = coordinator.clone();
     let b1 = Arc::clone(&barrier);
     let t1 = tokio::spawn(async move {
-        let session = c1.session();
-        let _guards = session
+        let _guards = c1
             .acquire_drives_shared(&["quark-main", "pan115-main", "pan123-main"])
             .await
             .unwrap();
@@ -314,8 +239,7 @@ async fn multi_drive_shared_acquisition_sorts_keys_to_avoid_deadlock() {
     let c2 = coordinator.clone();
     let b2 = Arc::clone(&barrier);
     let t2 = tokio::spawn(async move {
-        let session = c2.session();
-        let _guards = session
+        let _guards = c2
             .acquire_drives_shared(&["pan123-main", "quark-main", "pan115-main"])
             .await
             .unwrap();
@@ -331,51 +255,20 @@ async fn multi_drive_shared_acquisition_sorts_keys_to_avoid_deadlock() {
 }
 
 #[tokio::test]
-async fn weak_lock_entries_are_cleaned_up_after_guards_drop() {
+async fn acquire_drives_and_media_and_weak_lock_pruning_work_cleanly() {
     let coordinator = LibraryLockCoordinator::new();
     {
-        let session = coordinator.session();
-        let d = session.acquire_drive_shared("pan123-main").await.unwrap();
-        let m = d.acquire_media(MediaType::Movie, 99).await.unwrap();
-        let _dir = m
+        let (_drives, _media) = coordinator
+            .acquire_drives_and_media(&["pan123-main", "pan115-main"], MediaType::Movie, 99)
+            .await
+            .unwrap();
+        let _dir = coordinator
             .acquire_drive_dir("pan123-main", "/Media/Tmp")
             .await
             .unwrap();
-        assert_eq!(coordinator.live_lock_counts(), (1, 1, 1));
+        assert_eq!(coordinator.live_lock_counts(), (2, 1, 1));
     }
     assert_eq!(coordinator.live_lock_counts(), (0, 0, 0));
-
-    // Exercise direct coordinator multi-drive, exclusive session chaining, and shared dir chaining.
-    let _drives = coordinator
-        .acquire_drives_shared(&["pan123-main", "pan115-main"])
-        .await
-        .unwrap();
-    drop(_drives);
-
-    {
-        let session = coordinator.session();
-        let ex = session
-            .acquire_drive_exclusive("pan123-main")
-            .await
-            .unwrap();
-        let m = ex.acquire_media(MediaType::Tv, 55).await.unwrap();
-        drop(m);
-        let _dir = ex
-            .acquire_drive_dir("pan123-main", "/Media/Sync")
-            .await
-            .unwrap();
-    }
-
-    {
-        let d = coordinator
-            .acquire_drive_shared("pan115-main")
-            .await
-            .unwrap();
-        let _dir = d
-            .acquire_drive_dir("pan115-main", "/Emby/Movie")
-            .await
-            .unwrap();
-    }
 
     // Exceed PRUNE_THRESHOLD to verify transient entries prune automatically.
     for idx in 0..160 {

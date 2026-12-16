@@ -1,11 +1,11 @@
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use chrono::Utc;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::Notify;
 use tracing::{debug, error, warn};
 use url::Url;
 
@@ -41,7 +41,12 @@ impl InflightResolve {
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            if let Some(result) = self.result.lock().await.clone() {
+            if let Some(result) = self
+                .result
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+            {
                 return result;
             }
 
@@ -49,9 +54,52 @@ impl InflightResolve {
         }
     }
 
-    async fn complete(&self, result: SharedResolveResult) {
-        *self.result.lock().await = Some(result);
+    fn complete(&self, result: SharedResolveResult) {
+        *self
+            .result
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(result);
         self.notify.notify_waiters();
+    }
+}
+
+struct InflightOwnerGuard {
+    inflight: Arc<Mutex<HashMap<String, Arc<InflightResolve>>>>,
+    cache_key: String,
+    entry: Arc<InflightResolve>,
+    completed: bool,
+}
+
+impl InflightOwnerGuard {
+    fn finish(mut self, result: SharedResolveResult) {
+        self.completed = true;
+        self.remove_if_same_entry();
+        self.entry.complete(result);
+    }
+
+    fn remove_if_same_entry(&self) {
+        let mut inflight = self
+            .inflight
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inflight
+            .get(&self.cache_key)
+            .is_some_and(|current| Arc::ptr_eq(current, &self.entry))
+        {
+            inflight.remove(&self.cache_key);
+        }
+    }
+}
+
+impl Drop for InflightOwnerGuard {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        self.remove_if_same_entry();
+        self.entry.complete(Err(AppError::Internal(
+            "download url resolve cancelled".to_owned(),
+        )));
     }
 }
 
@@ -264,23 +312,32 @@ impl ResolveDownloadUrlService {
         }
         debug!("download url cache miss for drive {drive_id} file {file_id}");
 
-        let (entry, owner) = {
-            let mut inflight = self.inflight.lock().await;
+        let (entry, owner_guard) = {
+            let mut inflight = self
+                .inflight
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(entry) = inflight.get(&cache_key) {
                 debug!(
                     "joining in-flight download url resolve for drive {drive_id} file {file_id}"
                 );
-                (entry.clone(), false)
+                (entry.clone(), None)
             } else {
                 let entry = Arc::new(InflightResolve::new());
                 inflight.insert(cache_key.clone(), entry.clone());
-                (entry, true)
+                let guard = InflightOwnerGuard {
+                    inflight: self.inflight.clone(),
+                    cache_key: cache_key.clone(),
+                    entry: entry.clone(),
+                    completed: false,
+                };
+                (entry, Some(guard))
             }
         };
 
-        if !owner {
+        let Some(owner_guard) = owner_guard else {
             return entry.wait().await;
-        }
+        };
 
         let request = DownloadUrlRequest {
             drive_id: drive_id.to_owned(),
@@ -308,8 +365,7 @@ impl ResolveDownloadUrlService {
                 );
             }
         }
-        entry.complete(result.clone()).await;
-        self.inflight.lock().await.remove(&cache_key);
+        owner_guard.finish(result.clone());
         result
     }
 

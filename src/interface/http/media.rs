@@ -87,21 +87,15 @@ async fn redirect_with_resolver(
 }
 
 pub(crate) fn map_app_error_to_response(error: AppError) -> Response {
-    match &error {
-        AppError::InvalidParameter(_) => {
-            (StatusCode::BAD_REQUEST, error.to_string()).into_response()
-        }
-        AppError::NotFound(_) => (StatusCode::NOT_FOUND, error.to_string()).into_response(),
-        AppError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, error.to_string()).into_response(),
-        AppError::Database(_, _) | AppError::Network(_, _) | AppError::ExternalService(_, _) => {
-            (StatusCode::BAD_GATEWAY, error.to_string()).into_response()
-        }
-        AppError::Internal(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to get download url",
-        )
-            .into_response(),
-    }
+    let status = match &error {
+        AppError::Network(_, _) | AppError::ExternalService(_, _) => StatusCode::BAD_GATEWAY,
+        other => super::console::app_error_status(other),
+    };
+    let body = match &error {
+        AppError::Internal(_) => "Failed to get download url".to_owned(),
+        _ => error.to_string(),
+    };
+    (status, body).into_response()
 }
 
 #[cfg(test)]

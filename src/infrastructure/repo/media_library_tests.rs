@@ -291,14 +291,17 @@ async fn cross_drive_upgrade_replaces_binding_preserves_library_id_and_flags_orp
         .unwrap_err();
     assert!(matches!(restrict_err, AppError::InvalidParameter(_)));
 
-    // Replaced drive file can be marked orphaned and listed, then deleted once cleaned up.
+    // Replaced drive file can be marked orphaned and listed via drive inventory, then deleted once cleaned up.
     repo.mark_drive_file_orphaned(old_df_id, "remote trash timed out")
         .await
         .unwrap();
-    let orphans = repo
-        .list_orphaned_drive_files(Some("pan115-main"))
+    let orphans: Vec<_> = repo
+        .list_drive_files_by_drive("pan115-main")
         .await
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        .filter(|df| df.is_orphaned)
+        .collect();
     assert_eq!(orphans.len(), 1);
     assert_eq!(orphans[0].id, old_df_id);
     assert!(orphans[0].is_orphaned);
@@ -309,10 +312,12 @@ async fn cross_drive_upgrade_replaces_binding_preserves_library_id_and_flags_orp
 
     repo.delete_drive_file_by_id(old_df_id).await.unwrap();
     assert!(
-        repo.list_orphaned_drive_files(None)
+        !repo
+            .list_drive_files_by_drive("pan115-main")
             .await
             .unwrap()
-            .is_empty()
+            .into_iter()
+            .any(|df| df.is_orphaned)
     );
 }
 
@@ -369,8 +374,9 @@ async fn strict_one_to_one_binding_rejects_duplicate_drive_file_and_second_video
     assert!(matches!(err, AppError::InvalidParameter(_)));
 
     // Even inserting a second drive_file + trying to insert a second 'video' row for Movie A fails at DB level.
-    let extra_df = repo
-        .upsert_drive_files(&[DriveFileUpsert {
+    repo.reconcile_drive_inventory(
+        "quark-main",
+        &[DriveFileUpsert {
             drive_id: "quark-main".into(),
             remote_file_id: "q_2".into(),
             parent_remote_file_id: None,
@@ -380,9 +386,12 @@ async fn strict_one_to_one_binding_rejects_duplicate_drive_file_and_second_video
             size: 2000,
             hash: None,
             provider_meta_json: None,
-        }])
-        .await
-        .unwrap();
+        }],
+        1,
+    )
+    .await
+    .unwrap();
+    let extra_df = repo.list_drive_files_by_drive("quark-main").await.unwrap();
 
     let sql_err = db
         .execute_raw(Statement::from_sql_and_values(
@@ -401,94 +410,30 @@ async fn strict_one_to_one_binding_rejects_duplicate_drive_file_and_second_video
 }
 
 #[tokio::test]
-async fn rebind_library_file_switches_active_drive_file_and_returns_previous() {
-    let (repo, _) = setup().await;
-
-    let committed = repo
-        .commit_library_file_binding(&CommitLibraryFileInput {
-            media_item: movie_item(300, "Matrix"),
-            episode: None,
-            drive_file: DriveFileUpsert {
-                drive_id: "pan123-main".into(),
-                remote_file_id: "m1".into(),
-                parent_remote_file_id: None,
-                file_name: "Matrix.1999.mkv".into(),
-                remote_path: "/Media/Matrix.1999.mkv".into(),
-                is_dir: false,
-                size: 5_000,
-                hash: Some(FileHash::Md5("d".repeat(32))),
-                provider_meta_json: None,
-            },
-            library_file: video_meta(
-                "电影/欧美/Matrix (1999) {tmdb-300}/Matrix.1999.mkv",
-                "Matrix.1999.mkv",
-            ),
-        })
-        .await
-        .unwrap();
-
-    let new_df = repo
-        .upsert_drive_files(&[DriveFileUpsert {
-            drive_id: "quark-main".into(),
-            remote_file_id: "q_matrix".into(),
-            parent_remote_file_id: None,
-            file_name: "Matrix.1999.4K.mkv".into(),
-            remote_path: "/Quark/Matrix.1999.4K.mkv".into(),
-            is_dir: false,
-            size: 12_000,
-            hash: Some(FileHash::Md5("e".repeat(32))),
-            provider_meta_json: None,
-        }])
-        .await
-        .unwrap()
-        .pop()
-        .unwrap();
-
-    let old = repo
-        .rebind_library_file(committed.record.library_file.id, new_df.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(old.id, committed.record.drive_file.id);
-
-    let reloaded = repo
-        .get_library_file_with_drive_file(committed.record.library_file.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(reloaded.drive_file.id, new_df.id);
-    assert_eq!(reloaded.drive_file.drive_id, "quark-main");
-    assert_eq!(reloaded.library_file.size, 12_000);
-}
-
-#[tokio::test]
-async fn find_drive_file_by_remote_id_and_has_any_drive_files() {
+async fn find_drive_files_by_remote_id_and_has_any_drive_files() {
     let (repo, _) = setup().await;
     assert!(!repo.has_any_drive_files("pan123-main").await.unwrap());
 
-    repo.upsert_drive_files(&[DriveFileUpsert {
-        drive_id: "pan123-main".into(),
-        remote_file_id: "12345678".into(),
-        parent_remote_file_id: Some("0".into()),
-        file_name: "Legacy.mkv".into(),
-        remote_path: "/Media/Legacy.mkv".into(),
-        is_dir: false,
-        size: 777,
-        hash: None,
-        provider_meta_json: None,
-    }])
+    repo.reconcile_drive_inventory(
+        "pan123-main",
+        &[DriveFileUpsert {
+            drive_id: "pan123-main".into(),
+            remote_file_id: "12345678".into(),
+            parent_remote_file_id: Some("0".into()),
+            file_name: "Legacy.mkv".into(),
+            remote_path: "/Media/Legacy.mkv".into(),
+            is_dir: false,
+            size: 777,
+            hash: None,
+            provider_meta_json: None,
+        }],
+        1,
+    )
     .await
     .unwrap();
 
     assert!(repo.has_any_drive_files("pan123-main").await.unwrap());
     assert!(!repo.has_any_drive_files("pan115-main").await.unwrap());
-
-    let by_drive = repo
-        .find_drive_file_by_remote_id("pan123-main", "12345678")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(by_drive.file_name, "Legacy.mkv");
 
     let any_drive = repo
         .find_drive_files_by_remote_id("12345678")
@@ -496,6 +441,7 @@ async fn find_drive_file_by_remote_id_and_has_any_drive_files() {
         .unwrap();
     assert_eq!(any_drive.len(), 1);
     assert_eq!(any_drive[0].drive_id, "pan123-main");
+    assert_eq!(any_drive[0].file_name, "Legacy.mkv");
 }
 
 #[tokio::test]
@@ -590,8 +536,9 @@ async fn reconcile_drive_inventory_prunes_unbound_and_marks_bound_missing() {
         .await
         .unwrap();
 
-    let extra = repo
-        .upsert_drive_files(&[DriveFileUpsert {
+    repo.reconcile_drive_inventory(
+        "pan123-main",
+        &[DriveFileUpsert {
             drive_id: "pan123-main".into(),
             remote_file_id: "unbound_1".into(),
             parent_remote_file_id: None,
@@ -601,10 +548,17 @@ async fn reconcile_drive_inventory_prunes_unbound_and_marks_bound_missing() {
             size: 100,
             hash: None,
             provider_meta_json: None,
-        }])
+        }],
+        1,
+    )
+    .await
+    .unwrap();
+    let extra = repo
+        .list_drive_files_by_drive("pan123-main")
         .await
         .unwrap()
-        .pop()
+        .into_iter()
+        .find(|d| d.remote_file_id == "unbound_1")
         .unwrap();
 
     let res = repo

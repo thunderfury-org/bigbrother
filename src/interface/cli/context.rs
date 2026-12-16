@@ -115,63 +115,6 @@ impl LibraryGateway for UnimplementedLibraryGateway {
 }
 
 #[derive(Clone)]
-enum RuntimeLibraryGateway {
-    Pan123(PanLibraryGateway),
-    Unconfigured(UnimplementedLibraryGateway),
-}
-
-#[async_trait::async_trait]
-impl LibraryGateway for RuntimeLibraryGateway {
-    async fn list_library_files(&self, dir_id: &str) -> AppResult<Vec<LibraryFile>> {
-        match self {
-            Self::Pan123(gw) => gw.list_library_files(dir_id).await,
-            Self::Unconfigured(gw) => gw.list_library_files(dir_id).await,
-        }
-    }
-
-    async fn get_library_dir_id_by_path(&self, path: &str) -> AppResult<Option<String>> {
-        match self {
-            Self::Pan123(gw) => gw.get_library_dir_id_by_path(path).await,
-            Self::Unconfigured(gw) => gw.get_library_dir_id_by_path(path).await,
-        }
-    }
-
-    async fn ensure_dir(&self, path: &str) -> AppResult<String> {
-        match self {
-            Self::Pan123(gw) => gw.ensure_dir(path).await,
-            Self::Unconfigured(gw) => gw.ensure_dir(path).await,
-        }
-    }
-
-    async fn trash_library_files(&self, file_ids: &[String]) -> AppResult<()> {
-        match self {
-            Self::Pan123(gw) => gw.trash_library_files(file_ids).await,
-            Self::Unconfigured(gw) => gw.trash_library_files(file_ids).await,
-        }
-    }
-
-    async fn upload(
-        &self,
-        parent_dir_id: &str,
-        file_name: &str,
-        hash: &FileHash,
-        size: u64,
-    ) -> AppResult<Option<String>> {
-        match self {
-            Self::Pan123(gw) => gw.upload(parent_dir_id, file_name, hash, size).await,
-            Self::Unconfigured(gw) => gw.upload(parent_dir_id, file_name, hash, size).await,
-        }
-    }
-
-    async fn download_library_file(&self, file_id: &str, local_path: &str) -> AppResult<()> {
-        match self {
-            Self::Pan123(gw) => gw.download_library_file(file_id, local_path).await,
-            Self::Unconfigured(gw) => gw.download_library_file(file_id, local_path).await,
-        }
-    }
-}
-
-#[derive(Clone)]
 struct LibrarySnapshot {
     drives_by_id: HashMap<String, DriveRuntimeEntry>,
     ordered_enabled_ids: Vec<String>,
@@ -207,27 +150,27 @@ impl LibrarySnapshot {
         }
     }
 
-    /// Temporary helper until #217-#220 migrate import/sync/delete workflows to DB-first multi-drive routing.
-    fn primary_active_pan123_gateway(&self) -> (RuntimeLibraryGateway, String) {
-        if let Some(entry) = self
-            .ordered_enabled_ids
+    fn to_drive_registry(&self) -> DriveRegistryHandle {
+        let drives_by_id = self
+            .drives_by_id
+            .values()
+            .map(|entry| (entry.config.id.clone(), self.to_registered_drive(entry)))
+            .collect();
+        Arc::new(SnapshotDriveRegistry {
+            drives_by_id,
+            ordered_enabled_ids: self.ordered_enabled_ids.clone(),
+        })
+    }
+
+    fn primary_active_pan123_remote_path(&self) -> String {
+        self.ordered_enabled_ids
             .iter()
             .filter_map(|id| self.drives_by_id.get(id))
-            .find(|entry| entry.config.provider == DriveProviderKind::Pan123)
-            && let Some(gw) = &entry.pan123_gateway
-        {
-            return (
-                RuntimeLibraryGateway::Pan123(gw.clone()),
-                entry.config.normalized_remote_path(),
-            );
-        }
-
-        (
-            RuntimeLibraryGateway::Unconfigured(UnimplementedLibraryGateway {
-                message: "no enabled pan123 drive configured".to_owned(),
-            }),
-            String::new(),
-        )
+            .find(|entry| {
+                entry.config.provider == DriveProviderKind::Pan123 && entry.pan123_gateway.is_some()
+            })
+            .map(|entry| entry.config.normalized_remote_path())
+            .unwrap_or_default()
     }
 }
 
@@ -415,16 +358,8 @@ impl BusinessRuntime {
 
     pub(crate) fn snapshot_import_service(&self, db: DatabaseConnection) -> ImportService {
         let snap = self.snapshot_library();
-        let (_, fallback_remote_path) = snap.primary_active_pan123_gateway();
-        let drives_by_id = snap
-            .drives_by_id
-            .values()
-            .map(|entry| (entry.config.id.clone(), snap.to_registered_drive(entry)))
-            .collect();
-        let drive_registry: DriveRegistryHandle = Arc::new(SnapshotDriveRegistry {
-            drives_by_id,
-            ordered_enabled_ids: snap.ordered_enabled_ids,
-        });
+        let fallback_remote_path = snap.primary_active_pan123_remote_path();
+        let drive_registry = snap.to_drive_registry();
         let media_library: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
         ImportService::new(
             drive_registry,
@@ -459,8 +394,9 @@ impl BusinessRuntime {
         media_library: MediaLibraryRepo,
     ) -> SyncStrmService {
         let snap = self.snapshot_library();
+        let drive_registry = snap.to_drive_registry();
         SyncStrmService::new(
-            self.drive_registry(),
+            drive_registry,
             media_library,
             self.lock_coordinator.clone(),
             Arc::new(TokioFileStore),
@@ -477,9 +413,10 @@ impl BusinessRuntime {
         db: DatabaseConnection,
     ) -> DeleteMediaService {
         let snap = self.snapshot_library();
+        let drive_registry = snap.to_drive_registry();
         DeleteMediaService::new(
             Arc::new(SeaOrmMediaLibraryRepository::new(db)),
-            self.drive_registry(),
+            drive_registry,
             self.lock_coordinator.clone(),
             Arc::new(TokioFileStore),
             snap.library.local_path,

@@ -38,21 +38,17 @@ pub trait LibraryGateway: Send + Sync {
         hash: &FileHash,
         size: u64,
     ) -> AppResult<Option<String>>;
-    async fn save_from_share(&self, request: &ShareSaveFileRequest) -> AppResult<Option<String>> {
-        self.upload(
-            &request.target_parent_dir_id,
-            &request.target_file_name,
-            &request.hash,
-            request.size,
-        )
-        .await
-    }
     async fn save_from_share_with_meta(
         &self,
         request: &ShareSaveFileRequest,
     ) -> AppResult<Option<TransferSavedFile>> {
         Ok(self
-            .save_from_share(request)
+            .upload(
+                &request.target_parent_dir_id,
+                &request.target_file_name,
+                &request.hash,
+                request.size,
+            )
             .await?
             .map(|remote_file_id| TransferSavedFile {
                 remote_file_id,

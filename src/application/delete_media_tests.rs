@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -8,10 +8,10 @@ use tokio::sync::Notify;
 use super::*;
 use crate::application::import::{MediaImporter, TransferWorkflow};
 use crate::application::import_local_store::ImportLocalStore;
+use crate::application::ports::media_library::test_support::InMemoryMediaLibraryRepo;
 use crate::application::ports::media_library::{
-    CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
-    DriveFileSyncState, DriveFileUpsert, MediaEpisodeRecord, MediaEpisodeTree,
-    MediaLibraryRepository, MediaSeasonRecord, MediaSeasonTree, ReconcileInventoryResult,
+    DriveFileRecord, DriveFileSyncState, MediaEpisodeRecord, MediaEpisodeTree, MediaItemTree,
+    MediaSeasonRecord, MediaSeasonTree,
 };
 use crate::application::ports::{
     DriveRegistry, FileStore, LibraryGateway, LibraryMediaUpdate, LibraryMediaUpdateKind,
@@ -157,286 +157,6 @@ impl FileStore for RecordingFileStore {
     async fn remove_dir_all_if_exists(&self, path: &str) -> AppResult<()> {
         self.removed_dirs.lock().unwrap().push(path.to_owned());
         Ok(())
-    }
-}
-
-type PreWriteHook = Box<dyn FnOnce(&mut FakeMediaLibraryState) + Send>;
-
-#[derive(Default)]
-struct FakeMediaLibraryState {
-    trees: BTreeMap<i64, MediaItemTree>,
-    drive_dirs: HashMap<(String, String), String>,
-    invalidated_prefixes: Vec<(String, String)>,
-    deleted_media_item_ids: Vec<i64>,
-    before_locked_get_hook: Option<PreWriteHook>,
-}
-
-#[derive(Clone, Default)]
-struct FakeMediaLibraryRepo {
-    state: Arc<Mutex<FakeMediaLibraryState>>,
-}
-
-impl FakeMediaLibraryRepo {
-    fn seed_tree(&self, tree: MediaItemTree) {
-        let mut state = self.state.lock().unwrap();
-        state.trees.insert(tree.item.id, tree);
-    }
-
-    fn seed_drive_dir(&self, drive_id: &str, remote_path: &str, dir_id: &str) {
-        let mut state = self.state.lock().unwrap();
-        state.drive_dirs.insert(
-            (drive_id.to_owned(), normalize_remote_path(remote_path)),
-            dir_id.to_owned(),
-        );
-    }
-
-    fn deleted_media_item_ids(&self) -> Vec<i64> {
-        self.state.lock().unwrap().deleted_media_item_ids.clone()
-    }
-
-    fn invalidated_prefixes(&self) -> Vec<(String, String)> {
-        self.state.lock().unwrap().invalidated_prefixes.clone()
-    }
-}
-
-#[async_trait::async_trait]
-impl MediaLibraryRepository for FakeMediaLibraryRepo {
-    async fn get_library_file_with_drive_file(
-        &self,
-        _library_file_id: i64,
-    ) -> AppResult<Option<crate::application::ports::LibraryFileWithDriveRecord>> {
-        unimplemented!()
-    }
-
-    async fn find_drive_file_by_remote_id(
-        &self,
-        _drive_id: &str,
-        _remote_file_id: &str,
-    ) -> AppResult<Option<DriveFileRecord>> {
-        unimplemented!()
-    }
-
-    async fn find_drive_files_by_remote_id(
-        &self,
-        _remote_file_id: &str,
-    ) -> AppResult<Vec<DriveFileRecord>> {
-        unimplemented!()
-    }
-
-    async fn has_any_drive_files(&self, _drive_id: &str) -> AppResult<bool> {
-        Ok(true)
-    }
-
-    async fn find_media_library_files(
-        &self,
-        media_type: MediaType,
-        tmdb_id: u32,
-        season_number: Option<u32>,
-        episode_number: Option<u32>,
-    ) -> AppResult<Vec<crate::application::ports::LibraryFileWithDriveRecord>> {
-        let state = self.state.lock().unwrap();
-        let Some(tree) = state
-            .trees
-            .values()
-            .find(|t| t.item.media_type == media_type && t.item.tmdb_id == tmdb_id)
-        else {
-            return Ok(Vec::new());
-        };
-        Ok(collect_bound_records(tree)
-            .into_iter()
-            .filter(|rec| {
-                (season_number.is_none() || rec.season_number == season_number)
-                    && (episode_number.is_none() || rec.episode_number == episode_number)
-            })
-            .cloned()
-            .collect())
-    }
-
-    async fn commit_library_file_binding(
-        &self,
-        _input: &CommitLibraryFileInput,
-    ) -> AppResult<CommitLibraryFileResult> {
-        unimplemented!()
-    }
-
-    async fn rebind_library_file(
-        &self,
-        _library_file_id: i64,
-        _new_drive_file_id: i64,
-    ) -> AppResult<Option<DriveFileRecord>> {
-        unimplemented!()
-    }
-
-    async fn mark_drive_file_orphaned(&self, _drive_file_id: i64, _reason: &str) -> AppResult<()> {
-        unimplemented!()
-    }
-
-    async fn list_orphaned_drive_files(
-        &self,
-        _drive_id: Option<&str>,
-    ) -> AppResult<Vec<DriveFileRecord>> {
-        Ok(Vec::new())
-    }
-
-    async fn delete_drive_file_by_id(&self, _drive_file_id: i64) -> AppResult<()> {
-        Ok(())
-    }
-
-    async fn resolve_drive_dir_id(
-        &self,
-        drive_id: &str,
-        remote_path: &str,
-    ) -> AppResult<Option<String>> {
-        let state = self.state.lock().unwrap();
-        Ok(state
-            .drive_dirs
-            .get(&(drive_id.to_owned(), normalize_remote_path(remote_path)))
-            .cloned())
-    }
-
-    async fn upsert_drive_dirs(
-        &self,
-        _drive_id: &str,
-        _dirs: &[DriveDirInput],
-    ) -> AppResult<Vec<DriveFileRecord>> {
-        Ok(Vec::new())
-    }
-
-    async fn invalidate_drive_dir_subtree(
-        &self,
-        drive_id: &str,
-        remote_path: &str,
-    ) -> AppResult<u64> {
-        let mut state = self.state.lock().unwrap();
-        let norm = normalize_remote_path(remote_path);
-        state
-            .invalidated_prefixes
-            .push((drive_id.to_owned(), norm.clone()));
-        let prefix = format!("{norm}/");
-        let before = state.drive_dirs.len();
-        state
-            .drive_dirs
-            .retain(|(d, p), _| !(d == drive_id && (p == &norm || p.starts_with(&prefix))));
-        Ok((before - state.drive_dirs.len()) as u64)
-    }
-
-    async fn upsert_drive_files(
-        &self,
-        _files: &[DriveFileUpsert],
-    ) -> AppResult<Vec<DriveFileRecord>> {
-        Ok(Vec::new())
-    }
-
-    async fn reconcile_drive_inventory(
-        &self,
-        _drive_id: &str,
-        _entries: &[DriveFileUpsert],
-        _sync_generation: i64,
-    ) -> AppResult<ReconcileInventoryResult> {
-        unimplemented!()
-    }
-
-    async fn list_drive_files_by_drive(&self, _drive_id: &str) -> AppResult<Vec<DriveFileRecord>> {
-        Ok(Vec::new())
-    }
-
-    async fn list_all_library_files(
-        &self,
-    ) -> AppResult<Vec<crate::application::ports::LibraryFileWithDriveRecord>> {
-        Ok(Vec::new())
-    }
-
-    async fn delete_library_file(
-        &self,
-        _library_file_id: i64,
-    ) -> AppResult<Option<DriveFileRecord>> {
-        Ok(None)
-    }
-
-    async fn prune_empty_media_nodes(&self) -> AppResult<u64> {
-        Ok(0)
-    }
-
-    async fn list_media_items(&self) -> AppResult<Vec<MediaItemSummary>> {
-        let state = self.state.lock().unwrap();
-        Ok(state.trees.values().map(tree_to_summary).collect())
-    }
-
-    async fn search_media_items(
-        &self,
-        keyword: &str,
-        limit: u64,
-    ) -> AppResult<Vec<MediaItemSummary>> {
-        let kw = keyword.to_lowercase();
-        let state = self.state.lock().unwrap();
-        Ok(state
-            .trees
-            .values()
-            .filter(|tree| {
-                tree.item.title.to_lowercase().contains(&kw)
-                    || tree
-                        .item
-                        .original_title
-                        .as_deref()
-                        .is_some_and(|orig| orig.to_lowercase().contains(&kw))
-                    || tree.item.library_dir_rel_path.to_lowercase().contains(&kw)
-            })
-            .take(limit as usize)
-            .map(tree_to_summary)
-            .collect())
-    }
-
-    async fn get_media_item_tree(
-        &self,
-        media_type: MediaType,
-        tmdb_id: u32,
-    ) -> AppResult<Option<MediaItemTree>> {
-        let mut state = self.state.lock().unwrap();
-        if let Some(hook) = state.before_locked_get_hook.take() {
-            hook(&mut state);
-        }
-        Ok(state
-            .trees
-            .values()
-            .find(|tree| tree.item.media_type == media_type && tree.item.tmdb_id == tmdb_id)
-            .cloned())
-    }
-
-    async fn get_media_item_tree_by_id(
-        &self,
-        media_item_id: i64,
-    ) -> AppResult<Option<MediaItemTree>> {
-        let state = self.state.lock().unwrap();
-        Ok(state.trees.get(&media_item_id).cloned())
-    }
-
-    async fn delete_media_item(&self, media_item_id: i64) -> AppResult<Vec<DriveFileRecord>> {
-        let mut state = self.state.lock().unwrap();
-        state.deleted_media_item_ids.push(media_item_id);
-        let removed = state.trees.remove(&media_item_id);
-        Ok(removed
-            .map(|t| {
-                collect_bound_records(&t)
-                    .into_iter()
-                    .map(|r| r.drive_file.clone())
-                    .collect()
-            })
-            .unwrap_or_default())
-    }
-}
-
-fn tree_to_summary(tree: &MediaItemTree) -> MediaItemSummary {
-    let records = collect_bound_records(tree);
-    let drive_ids: Vec<String> = records
-        .iter()
-        .map(|r| r.drive_file.drive_id.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    MediaItemSummary {
-        item: tree.item.clone(),
-        drive_ids,
-        library_file_count: records.len() as u64,
     }
 }
 
@@ -686,7 +406,7 @@ fn multi_drive_tv_tree(id: i64) -> MediaItemTree {
 
 #[tokio::test]
 async fn search_and_virtual_browse_use_db_with_zero_remote_calls() {
-    let repo = FakeMediaLibraryRepo::default();
+    let repo = InMemoryMediaLibraryRepo::default();
     repo.seed_tree(inception_movie_tree(1, "pan123-main"));
     repo.seed_tree(multi_drive_tv_tree(2));
 
@@ -768,7 +488,7 @@ async fn search_and_virtual_browse_use_db_with_zero_remote_calls() {
 
 #[tokio::test]
 async fn cross_drive_delete_trashes_per_drive_cleans_local_files_and_notifies_emby() {
-    let repo = FakeMediaLibraryRepo::default();
+    let repo = InMemoryMediaLibraryRepo::default();
     repo.seed_tree(multi_drive_tv_tree(2));
     // pan123-main remote dir becomes empty after trashing r-ep1-vid -> should trash media_dir_id too
     repo.seed_drive_dir(
@@ -910,7 +630,7 @@ async fn cross_drive_delete_trashes_per_drive_cleans_local_files_and_notifies_em
 
 #[tokio::test]
 async fn delete_media_items_keeps_db_rows_if_remote_trash_fails_and_tolerates_notifier_error() {
-    let repo = FakeMediaLibraryRepo::default();
+    let repo = InMemoryMediaLibraryRepo::default();
     repo.seed_tree(inception_movie_tree(1, "pan123-main"));
 
     let failing_gw = FakeLibraryGateway {
@@ -974,7 +694,7 @@ async fn delete_media_items_keeps_db_rows_if_remote_trash_fails_and_tolerates_no
 
 #[tokio::test]
 async fn delete_rejects_empty_bad_paths_and_mismatched_relative_path() {
-    let repo = FakeMediaLibraryRepo::default();
+    let repo = InMemoryMediaLibraryRepo::default();
     repo.seed_tree(inception_movie_tree(1, "pan123-main"));
     let service = DeleteMediaService::new(
         Arc::new(repo),
@@ -1021,15 +741,15 @@ async fn delete_rejects_empty_bad_paths_and_mismatched_relative_path() {
 
 #[tokio::test]
 async fn delete_reacquires_drive_locks_when_concurrent_op_adds_new_drive() {
-    let repo = FakeMediaLibraryRepo::default();
+    let repo = InMemoryMediaLibraryRepo::default();
     repo.seed_tree(inception_movie_tree(1, "pan123-main"));
     {
         // Simulate a concurrent import adding a second drive file right before the locked re-read.
         let mut state = repo.state.lock().unwrap();
         state.before_locked_get_hook = Some(Box::new(|s| {
-            let tree = s.trees.get_mut(&1).unwrap();
+            let item = s.media_items.get(&1).unwrap().clone();
             let extra = make_bound_record(BoundFileSpec {
-                media_item: &tree.item,
+                media_item: &item,
                 season_number: None,
                 episode_number: None,
                 file_id: 99,
@@ -1040,7 +760,7 @@ async fn delete_reacquires_drive_locks_when_concurrent_op_adds_new_drive() {
                 extension: "ass",
                 remote_root: "/MediaB",
             });
-            tree.movie_files.push(extra);
+            s.insert_bound_record(extra);
         }));
     }
 
@@ -1093,7 +813,7 @@ async fn delete_reacquires_drive_locks_when_concurrent_op_adds_new_drive() {
 #[tokio::test]
 async fn transfer_workflow_import_and_delete_are_mutually_exclusive_on_media_key() {
     let locks = LibraryLockCoordinator::new();
-    let repo = FakeMediaLibraryRepo::default();
+    let repo = InMemoryMediaLibraryRepo::default();
     repo.seed_tree(inception_movie_tree(1, "pan123-main"));
 
     let entered = Arc::new(Notify::new());

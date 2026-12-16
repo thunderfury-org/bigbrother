@@ -41,10 +41,16 @@ impl SyncPathMapper {
     }
 
     pub fn logical_rel_to_local_path(&self, logical_rel_path: &str) -> String {
-        let local_root = self.local_root.trim_end_matches('/');
-        let rel = logical_rel_path.trim_start_matches('/');
+        let local_root = self.local_root.trim().trim_end_matches('/');
+        let rel = logical_rel_path.trim().trim_matches('/');
         if rel.is_empty() {
-            local_root.to_owned()
+            if local_root.is_empty() {
+                "/".to_owned()
+            } else {
+                local_root.to_owned()
+            }
+        } else if local_root.is_empty() {
+            format!("/{rel}")
         } else {
             format!("{local_root}/{rel}")
         }
@@ -56,13 +62,22 @@ impl SyncPathMapper {
         extension: &str,
     ) -> String {
         let joined = self.logical_rel_to_local_path(logical_rel_path);
-        let stem = if !extension.is_empty()
-            && joined.len() >= extension.len()
-            && joined[joined.len() - extension.len()..].eq_ignore_ascii_case(extension)
-        {
-            &joined[..joined.len() - extension.len()]
+        let ext = extension.trim();
+        let stem = if !ext.is_empty() {
+            let dot_ext = if ext.starts_with('.') {
+                ext.to_owned()
+            } else {
+                format!(".{ext}")
+            };
+            if joined.len() >= dot_ext.len()
+                && joined[joined.len() - dot_ext.len()..].eq_ignore_ascii_case(&dot_ext)
+            {
+                &joined[..joined.len() - dot_ext.len()]
+            } else {
+                joined.as_str()
+            }
         } else {
-            joined.as_str()
+            joined.rsplit_once('.').map(|(s, _)| s).unwrap_or(&joined)
         };
         format!("{stem}.strm")
     }

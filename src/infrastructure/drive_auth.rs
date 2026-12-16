@@ -244,7 +244,10 @@ async fn map_pan123_request_error(client: &pan123::Client, err: RequestError) ->
     }
 }
 
-async fn map_pan115_request_error(client: &Pan115DriveClient, err: RequestError) -> AppError {
+pub(crate) async fn map_pan115_request_error(
+    client: &Pan115DriveClient,
+    err: RequestError,
+) -> AppError {
     let sanitized = client.redact_sensitive(&err.to_string()).await;
     match err {
         RequestError::Unauthorized => {
@@ -254,8 +257,9 @@ async fn map_pan115_request_error(client: &Pan115DriveClient, err: RequestError)
             AppError::ExternalService("115 网盘接口请求过于频繁 (429)".to_owned(), true)
         }
         RequestError::BadRequest(_) => AppError::InvalidParameter(sanitized),
-        RequestError::NotFound(_) => AppError::NotFound(sanitized),
-        RequestError::ShareCancelled(_) => AppError::ExternalService(sanitized, false),
+        RequestError::NotFound(_) | RequestError::ShareCancelled(_) => {
+            AppError::NotFound(sanitized)
+        }
         RequestError::ServerError(_) => AppError::ExternalService(sanitized, true),
         RequestError::ConnectError(_) | RequestError::Timeout(_) => {
             AppError::Network(sanitized, true)

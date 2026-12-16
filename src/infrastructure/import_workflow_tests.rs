@@ -322,7 +322,10 @@ impl LibraryGateway for ConfigurableFakeGateway {
         Ok(Some(id.to_string()))
     }
 
-    async fn save_from_share(&self, request: &ShareSaveFileRequest) -> AppResult<Option<String>> {
+    async fn save_from_share_with_meta(
+        &self,
+        request: &ShareSaveFileRequest,
+    ) -> AppResult<Option<crate::application::ports::TransferSavedFile>> {
         let delay = {
             let mut s = self.state.lock().unwrap();
             s.current_in_flight += 1;
@@ -363,7 +366,10 @@ impl LibraryGateway for ConfigurableFakeGateway {
         static NEXT_SHARE_FILE_ID: std::sync::atomic::AtomicU64 =
             std::sync::atomic::AtomicU64::new(50_000);
         let id = NEXT_SHARE_FILE_ID.fetch_add(1, Ordering::Relaxed) + 1;
-        Ok(Some(id.to_string()))
+        Ok(Some(crate::application::ports::TransferSavedFile {
+            remote_file_id: id.to_string(),
+            provider_meta_json: None,
+        }))
     }
 
     async fn download_library_file(&self, file_id: &str, local_path: &str) -> AppResult<()> {
@@ -1751,29 +1757,21 @@ async fn slice5_cross_drive_upgrade_rebinds_cleans_old_strm_and_subtitles_and_tr
     );
     assert!(gw_b.trashed_calls().is_empty());
 
+    let drive_a_files = repo.list_drive_files_by_drive("drive-a").await.unwrap();
+    assert!(!drive_a_files.iter().any(|d| {
+        matches!(
+            d.remote_file_id.as_str(),
+            "remote-old-mov" | "remote-old-sub" | "remote-old-tv"
+        )
+    }));
+    assert!(!drive_a_files.iter().any(|d| d.is_orphaned));
     assert!(
-        repo.find_drive_file_by_remote_id("drive-a", "remote-old-mov")
+        !repo
+            .list_drive_files_by_drive("drive-b")
             .await
             .unwrap()
-            .is_none()
-    );
-    assert!(
-        repo.find_drive_file_by_remote_id("drive-a", "remote-old-sub")
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        repo.find_drive_file_by_remote_id("drive-a", "remote-old-tv")
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        repo.list_orphaned_drive_files(None)
-            .await
-            .unwrap()
-            .is_empty()
+            .iter()
+            .any(|d| d.is_orphaned)
     );
 
     let updates = notifier.flat_updates();
@@ -1970,7 +1968,13 @@ async fn slice5_upgrade_marks_old_drive_file_orphaned_when_trash_fails_or_drive_
     assert_eq!(tv_records.len(), 1);
     assert_eq!(tv_records[0].drive_file.drive_id, "drive-b");
 
-    let orphaned = repo.list_orphaned_drive_files(None).await.unwrap();
+    let mut orphaned = repo.list_drive_files_by_drive("drive-a").await.unwrap();
+    orphaned.extend(
+        repo.list_drive_files_by_drive("drive-removed")
+            .await
+            .unwrap(),
+    );
+    orphaned.retain(|d| d.is_orphaned);
     assert_eq!(orphaned.len(), 2);
     let orphaned_mov = orphaned
         .iter()

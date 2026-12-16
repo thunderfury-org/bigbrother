@@ -234,6 +234,13 @@
     onchange={(next: SecretFieldState) => (draft.refresh_token = next)}
   />
 {:else}
+  <!-- Interim ADR-0006 (#222): Quark LibraryGateway/DriveAuthSession adapter lands in #222. -->
+  <div class="provider-guide">
+    <p class="provider-guide-copy">
+      夸克网盘目前仅支持保存配置与 Cookie；远端目录扫描、分享转存与播放直链将在后续适配完成后开放。
+    </p>
+  </div>
+
   <SecretField
     id={`${idPrefix}-cookie`}
     label="夸克 Cookie"
@@ -241,7 +248,7 @@
     field={draft.cookie}
     error={fieldErrors.cookie}
     {disabled}
-    hint="用于扫描夸克网盘媒体库并生成播放直链；严格只写不回显，留空保持不变。"
+    hint="严格只写不回显；仅修改其他项时留空即可保持原值。"
     onchange={(next: SecretFieldState) => (draft.cookie = next)}
   />
 {/if}

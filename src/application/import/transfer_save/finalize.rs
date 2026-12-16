@@ -70,8 +70,6 @@ impl TransferWorkflow {
             )
             .await?;
         info!("Strm file {} created", local_file_path);
-        self.queue_library_update(local_file_path.clone(), LibraryMediaUpdateKind::Created)
-            .await;
         Ok((commit_res, local_file_path))
     }
 

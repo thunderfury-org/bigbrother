@@ -212,7 +212,7 @@ impl SyncStrmService {
         }
 
         let (conflicts, skipped_unmatched) = self
-            .reconcile_unified_media_library(&enabled_drives, &reconciled_drives, &failed_drives)
+            .reconcile_unified_media_library(&enabled_drives, &failed_drives)
             .await?;
         report.skipped_unmatched = skipped_unmatched;
         report.conflict_count = u32::try_from(conflicts.len()).unwrap_or(u32::MAX);
@@ -377,7 +377,6 @@ impl SyncStrmService {
     async fn reconcile_unified_media_library(
         &self,
         enabled_drives: &[RegisteredDrive],
-        reconciled_drives: &HashSet<String>,
         failed_drives: &HashSet<String>,
     ) -> AppResult<(Vec<MediaSyncConflict>, u32)> {
         let drive_meta: HashMap<String, (usize, &RegisteredDrive)> = enabled_drives
@@ -502,7 +501,7 @@ impl SyncStrmService {
             let desired_slots = grouped_candidates.get(&(media_type, tmdb_id));
 
             for lf in existing {
-                if is_protected_existing_lf(&lf, reconciled_drives, failed_drives) {
+                if is_protected_existing_lf(&lf, &drive_meta, failed_drives) {
                     continue;
                 }
                 let Some(lf_slot) = slot_key_from_existing_record(&lf) else {
@@ -550,10 +549,11 @@ impl SyncStrmService {
                         cand.is_currently_bound =
                             cand.drive_file.id == live_lf.library_file.active_drive_file_id;
                     }
-                    // Preserve any concurrent import that arrived after drive inventory scan.
+                    // Preserve any concurrent import on an enabled non-failed drive that arrived
+                    // after drive inventory scan (sync_generation is None).
                     if live_lf.drive_file.sync_state == DriveFileSyncState::Active
                         && live_lf.drive_file.sync_generation.is_none()
-                        && reconciled_drives.contains(&live_lf.drive_file.drive_id)
+                        && !failed_drives.contains(&live_lf.drive_file.drive_id)
                         && !candidates
                             .iter()
                             .any(|c| c.drive_file.id == live_lf.drive_file.id)
@@ -930,7 +930,7 @@ fn slot_key_from_existing_record(lf: &LibraryFileWithDriveRecord) -> Option<Libr
 
 fn is_protected_existing_lf(
     lf: &LibraryFileWithDriveRecord,
-    reconciled_drives: &HashSet<String>,
+    drive_meta: &HashMap<String, (usize, &RegisteredDrive)>,
     failed_drives: &HashSet<String>,
 ) -> bool {
     if failed_drives.contains(&lf.drive_file.drive_id) {
@@ -938,7 +938,7 @@ fn is_protected_existing_lf(
     }
     lf.drive_file.sync_state == DriveFileSyncState::Active
         && lf.drive_file.sync_generation.is_none()
-        && reconciled_drives.contains(&lf.drive_file.drive_id)
+        && drive_meta.contains_key(&lf.drive_file.drive_id)
 }
 
 fn library_file_matches_winner(

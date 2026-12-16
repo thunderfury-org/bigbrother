@@ -12,7 +12,6 @@ import {
   createEmptyDriveDraft,
   createSecretFieldState,
   driveAuthActionLabel,
-  driveAuthNeedsAttention,
   driveAuthStatusMeta,
   driveAuthSummaryBanner,
   driveProviderLabel,
@@ -34,10 +33,8 @@ import {
   saveSectionToast,
   secretPlaceholder,
   secretStatusBadgeParts,
-  secretStatusSummary,
   sectionGroupId,
   sectionReloadBadge,
-  sectionTabId,
   setSecretInput,
   sortDrivesForDisplay,
   suggestDriveId,
@@ -127,7 +124,6 @@ describe('secret field tri-state helpers', () => {
     expect(toSecretUpdate(state)).toEqual({ action: 'keep' });
     expect(isSecretFieldDirty(state)).toBe(false);
     expect(secretPlaceholder(state)).toBe('已配置，留空保持不变');
-    expect(secretStatusSummary(state)).toBe('已配置 sk-1...abcd');
     expect(secretStatusBadgeParts(state)).toEqual({
       tone: 'configured',
       label: '已配置',
@@ -138,7 +134,6 @@ describe('secret field tri-state helpers', () => {
   test('password kind never shows preview and preserves whitespace when untrimmed', () => {
     const state = createSecretFieldState({ configured: true, preview: null });
     expect(secretPlaceholder(state, 'password')).toBe('已配置密码，留空保持不变');
-    expect(secretStatusSummary(state, 'password')).toBe('已配置');
     expect(secretStatusBadgeParts(state, 'password')).toEqual({
       tone: 'configured',
       label: '已配置',
@@ -161,7 +156,6 @@ describe('secret field tri-state helpers', () => {
     expect(isSecretFieldDirty(cleared)).toBe(true);
     expect(toSecretUpdate(cleared)).toEqual({ action: 'clear' });
     expect(secretPlaceholder(cleared)).toBe('保存后将清空当前值');
-    expect(secretStatusSummary(cleared)).toBe('待清除');
 
     const cancelled = cancelSecretClear(cleared);
     expect(isSecretFieldDirty(cancelled)).toBe(false);
@@ -172,13 +166,11 @@ describe('secret field tri-state helpers', () => {
     expect(isSecretFieldDirty(typedAfterClear)).toBe(true);
     expect(toSecretUpdate(typedAfterClear)).toEqual({ action: 'set', value: 'new-secret-value' });
     expect(secretPlaceholder(typedAfterClear)).toBe('已输入新值');
-    expect(secretStatusSummary(typedAfterClear)).toBe('待更新');
   });
 
   test('unconfigured state uses natural placeholder and empty badge', () => {
     const empty = createSecretFieldState({ configured: false, preview: null });
     expect(secretPlaceholder(empty)).toBe('输入新值，留空保持不变');
-    expect(secretStatusSummary(empty)).toBe('未配置');
     expect(secretStatusBadgeParts(empty)).toEqual({
       tone: 'empty',
       label: '未配置',
@@ -240,7 +232,6 @@ describe('section labels, groups, and URL params', () => {
     expect(sectionGroupId('emby')).toBe('playback');
     expect(sectionGroupId('emby_proxy')).toBe('playback');
     expect(sectionGroupId('console')).toBe('playback');
-    expect(sectionTabId('emby')).toBe('playback');
     expect(sectionGroupId('unknown')).toBeNull();
   });
 
@@ -562,6 +553,24 @@ describe('multi-drive readiness bar, banners, and sidebar indicators', () => {
       tone: 'muted',
       statusLabel: '未启用',
     });
+
+    // Quark drives with saved credentials remain pending adapter (#222) and are never marked green ready
+    const quarkOnlyConfig = makeConfigResponse();
+    quarkOnlyConfig.sections.drives = [
+      {
+        id: 'quark-main',
+        name: '夸克网盘',
+        provider: 'quark',
+        enabled: true,
+        priority: 80,
+        remote_path: '/Quark',
+        cookie: { configured: true, preview: '••••1234' },
+      },
+    ];
+    expect(computeReadinessItems(quarkOnlyConfig, {}).find((i) => i.id === 'drives')).toMatchObject({
+      tone: 'warn',
+      statusLabel: '待接入',
+    });
   });
 
   test('aggregates top attention banner and sidebar group indicators with danger > dirty > warn priority', () => {
@@ -640,28 +649,6 @@ describe('per-drive auth state helpers', () => {
 
     expect(driveAuthActionLabel('test')).toBe('测试连接');
     expect(driveAuthActionLabel('reauthorize')).toBe('重新授权');
-
-    expect(driveAuthNeedsAttention(null)).toBe(false);
-    expect(
-      driveAuthNeedsAttention({
-        credentials_configured: false,
-        status: 'unconfigured',
-        expires_at: null,
-        has_refresh_token: false,
-        has_cookie: false,
-        last_check: null,
-      }),
-    ).toBe(false);
-    expect(
-      driveAuthNeedsAttention({
-        credentials_configured: true,
-        status: 'expired',
-        expires_at: '2025-01-01T00:00:00Z',
-        has_refresh_token: false,
-        has_cookie: false,
-        last_check: null,
-      }),
-    ).toBe(true);
     expect(formatDriveTimestamp(null)).toBe('—');
 
     const unsupportedErr = new ApiError(

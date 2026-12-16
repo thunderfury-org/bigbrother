@@ -88,10 +88,9 @@ impl TransferWorkflow {
     ) -> AppResult<(Vec<DriveSharedGuard>, MediaLockGuard)> {
         let enabled = self.drive_registry.list_enabled_drives();
         let drive_ids: Vec<&str> = enabled.iter().map(|d| d.drive_id.as_str()).collect();
-        let session = self.lock_coordinator.session();
-        let drive_guards = session.acquire_drives_shared(&drive_ids).await?;
-        let media_guard = session.acquire_media(media_type, tmdb_id).await?;
-        Ok((drive_guards, media_guard))
+        self.lock_coordinator
+            .acquire_drives_and_media(&drive_ids, media_type, tmdb_id)
+            .await
     }
 }
 

@@ -19,11 +19,14 @@ use crate::{
             RequestError,
             pan115_drive::{Pan115DriveClient, Pan115File},
         },
+        drive_auth::map_pan115_request_error,
         share::pan115::parse_share_parts,
     },
 };
 
-use super::gateway::{LibraryDirCache, join_dir_path, normalize_dir_path, path_parts};
+use super::dir_cache::{
+    LibraryDirCache, MkdirOutcome, invalidate_dir_cache, normalize_dir_path, resolve_dir_walk,
+};
 
 #[derive(Clone)]
 pub struct Pan115LibraryGateway {
@@ -84,25 +87,7 @@ impl Pan115LibraryGateway {
     }
 
     async fn map_client_error(&self, err: RequestError) -> AppError {
-        let redacted = self.pan115.redact_sensitive(&err.to_string()).await;
-        match err {
-            RequestError::Unauthorized => {
-                AppError::Unauthorized("115 网盘授权无效或已过期，请扫码授权或检查凭据".to_owned())
-            }
-            RequestError::NotFound(_) | RequestError::ShareCancelled(_) => {
-                AppError::NotFound(redacted)
-            }
-            RequestError::TooManyRequests => {
-                AppError::ExternalService("115 网盘接口请求过于频繁 (429)".to_owned(), true)
-            }
-            RequestError::BadRequest(_) => AppError::InvalidParameter(redacted),
-            RequestError::ServerError(_) => AppError::ExternalService(redacted, true),
-            RequestError::ConnectError(_) | RequestError::Timeout(_) => {
-                AppError::Network(redacted, true)
-            }
-            RequestError::AlreadyExists => AppError::Internal(redacted),
-            RequestError::Other(_) => AppError::ExternalService(redacted, false),
-        }
+        map_pan115_request_error(&self.pan115, err).await
     }
 
     async fn list_and_cache(&self, dir_id: &str) -> AppResult<Vec<Pan115File>> {
@@ -151,104 +136,27 @@ impl Pan115LibraryGateway {
             Err(err) => return Err(self.map_client_error(err).await),
         }
 
-        let max_attempts = path_parts(path).len().max(1);
-        for attempt in 0..=max_attempts {
-            match self.resolve_dir_walk_once(path, create).await {
-                Ok(result) => return Ok(result),
-                Err((Some(stale_dir_id), err))
-                    if attempt < max_attempts && matches!(err, AppError::NotFound(_)) =>
-                {
-                    self.dir_cache.write().await.remove_ids(&[stale_dir_id]);
+        resolve_dir_walk(
+            &self.dir_cache,
+            path,
+            create,
+            |parent_id| async move {
+                let files = self.list_and_cache(&parent_id).await?;
+                Ok(files
+                    .into_iter()
+                    .filter(|file| file.is_dir)
+                    .map(|file| (file.file_name, file.file_id))
+                    .collect())
+            },
+            |parent_id, part| async move {
+                match self.pan115.mkdir(&parent_id, &part).await {
+                    Ok(id) => MkdirOutcome::Created(id),
+                    Err(RequestError::AlreadyExists) => MkdirOutcome::AlreadyExists,
+                    Err(err) => MkdirOutcome::Err(self.map_client_error(err).await),
                 }
-                Err((_, err)) => return Err(err),
-            }
-        }
-        unreachable!("loop returns when attempt == max_attempts")
-    }
-
-    async fn resolve_dir_walk_once(
-        &self,
-        path: &str,
-        create: bool,
-    ) -> Result<Option<String>, (Option<String>, AppError)> {
-        let normalized = normalize_dir_path(path);
-        if let Some(id) = self.dir_cache.read().await.get_path(&normalized) {
-            return Ok(Some(id));
-        }
-
-        let parts = path_parts(path);
-        if parts.is_empty() {
-            return Ok(Some("0".to_owned()));
-        }
-
-        let mut current_id = "0".to_owned();
-        let mut current_path = String::new();
-        for part in parts {
-            let next_path = join_dir_path(&current_path, part);
-            {
-                let cache = self.dir_cache.read().await;
-                if let Some(id) = cache.get_path(&next_path) {
-                    current_id = id;
-                    current_path = next_path;
-                    continue;
-                }
-                if let Some(id) = cache.get_child(&current_id, part) {
-                    drop(cache);
-                    self.dir_cache.write().await.put_dir(&next_path, &id);
-                    current_id = id;
-                    current_path = next_path;
-                    continue;
-                }
-            }
-
-            let stale_candidate = (current_id != "0").then(|| current_id.clone());
-            let files = self
-                .list_and_cache(&current_id)
-                .await
-                .map_err(|err| (stale_candidate.clone(), err))?;
-            if let Some(id) = files
-                .iter()
-                .find(|file| file.is_dir && file.file_name == part)
-                .map(|file| file.file_id.clone())
-            {
-                current_id = id;
-                current_path = next_path;
-                continue;
-            }
-
-            if !create {
-                return Ok(None);
-            }
-
-            let created_id = match self.pan115.mkdir(&current_id, part).await {
-                Ok(id) => id,
-                Err(RequestError::AlreadyExists) => {
-                    let files = self
-                        .list_and_cache(&current_id)
-                        .await
-                        .map_err(|err| (stale_candidate.clone(), err))?;
-                    files
-                        .iter()
-                        .find(|file| file.is_dir && file.file_name == part)
-                        .map(|file| file.file_id.clone())
-                        .ok_or_else(|| {
-                            AppError::NotFound(format!(
-                                "pan115 folder {part} not found in parent {current_id}"
-                            ))
-                        })
-                        .map_err(|err| (stale_candidate.clone(), err))?
-                }
-                Err(err) => return Err((stale_candidate, self.map_client_error(err).await)),
-            };
-            self.dir_cache
-                .write()
-                .await
-                .put_child(&current_id, part, &created_id);
-            current_id = created_id;
-            current_path = next_path;
-        }
-
-        Ok(Some(current_id))
+            },
+        )
+        .await
     }
 }
 
@@ -492,21 +400,7 @@ impl LibraryGateway for Pan115LibraryGateway {
     }
 
     async fn invalidate_dir_cache(&self, dir_id: &str, remote_path: &str) {
-        let normalized = normalize_dir_path(remote_path);
-        let mut cache = self.dir_cache.write().await;
-        let mut ids = Vec::new();
-        if !dir_id.is_empty() && dir_id != "0" {
-            ids.push(dir_id.to_owned());
-        }
-        if let Some(cached_id) = cache.get_path(&normalized)
-            && cached_id != "0"
-            && !ids.contains(&cached_id)
-        {
-            ids.push(cached_id);
-        }
-        if !ids.is_empty() {
-            cache.remove_ids(&ids);
-        }
+        invalidate_dir_cache(&self.dir_cache, dir_id, remote_path).await;
     }
 }
 

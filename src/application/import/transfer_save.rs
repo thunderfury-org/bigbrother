@@ -117,29 +117,7 @@ impl TransferWorkflow {
         let mut new_drive_file_ids = HashSet::new();
         let mut replaced_drive_files = Vec::new();
 
-        for (subtitle, subtitle_file_name, sub_saved, sub_parent_dir_id) in uploaded_subtitles {
-            let (commit_res, local_path) = self
-                .persist_and_finish_subtitle_transfer(
-                    &winner.drive,
-                    &winner.remote_dir,
-                    rel_dir,
-                    target,
-                    subtitle,
-                    &subtitle_file_name,
-                    &sub_saved.remote_file_id,
-                    sub_saved.provider_meta_json,
-                    &sub_parent_dir_id,
-                )
-                .await?;
-            committed_library_file_ids.insert(commit_res.record.library_file.id);
-            new_drive_file_ids.insert(commit_res.record.drive_file.id);
-            local_written_paths.insert(local_path);
-            if let Some(replaced) = commit_res.replaced_drive_file {
-                replaced_drive_files.push(replaced);
-            }
-        }
-
-        let (video_commit, strm_path) = self
+        let video_commit_res = self
             .persist_and_finish_video_transfer(
                 &winner.drive,
                 &winner.remote_dir,
@@ -151,13 +129,73 @@ impl TransferWorkflow {
                 winner.provider_meta_json,
                 &video_parent_dir_id,
             )
-            .await?;
+            .await;
+
+        let (video_commit, strm_path) = match video_commit_res {
+            Ok(ok) => ok,
+            Err(err) => {
+                let mut cleanup_ids = vec![winner.remote_file_id];
+                cleanup_ids.extend(
+                    uploaded_subtitles
+                        .into_iter()
+                        .map(|(_, _, saved, _)| saved.remote_file_id),
+                );
+                let _ = winner.drive.gateway.trash_library_files(&cleanup_ids).await;
+                return Err(err);
+            }
+        };
+
         committed_library_file_ids.insert(video_commit.record.library_file.id);
         new_drive_file_ids.insert(video_commit.record.drive_file.id);
-        local_written_paths.insert(strm_path);
+        local_written_paths.insert(strm_path.clone());
         if let Some(replaced) = video_commit.replaced_drive_file {
             replaced_drive_files.push(replaced);
         }
+
+        for (subtitle, subtitle_file_name, sub_saved, sub_parent_dir_id) in uploaded_subtitles {
+            match self
+                .persist_and_finish_subtitle_transfer(
+                    &winner.drive,
+                    &winner.remote_dir,
+                    rel_dir,
+                    target,
+                    subtitle,
+                    &subtitle_file_name,
+                    &sub_saved.remote_file_id,
+                    sub_saved.provider_meta_json,
+                    &sub_parent_dir_id,
+                )
+                .await
+            {
+                Ok((commit_res, local_path)) => {
+                    committed_library_file_ids.insert(commit_res.record.library_file.id);
+                    new_drive_file_ids.insert(commit_res.record.drive_file.id);
+                    local_written_paths.insert(local_path);
+                    if let Some(replaced) = commit_res.replaced_drive_file {
+                        replaced_drive_files.push(replaced);
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        drive_id = %winner.drive.drive_id,
+                        subtitle = %subtitle_file_name,
+                        error = %err,
+                        "Subtitle persistence failed after video commit; continuing without failing video import"
+                    );
+                    let _ = winner
+                        .drive
+                        .gateway
+                        .trash_library_files(&[sub_saved.remote_file_id])
+                        .await;
+                }
+            }
+        }
+
+        self.queue_library_update(
+            strm_path,
+            crate::application::ports::LibraryMediaUpdateKind::Created,
+        )
+        .await;
 
         Ok(Some(SavedMediaTransfer {
             committed_library_file_ids,
