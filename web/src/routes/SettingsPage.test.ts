@@ -147,9 +147,11 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
     }) as typeof fetch;
 
     const first = render(SettingsPage);
-    await screen.findByRole('article', { name: '主 123 网盘 授权状态' });
-    await screen.findByRole('article', { name: '115 备份库 授权状态' });
-    await screen.findByRole('article', { name: '夸克盘 授权状态' });
+    await screen.findByTestId('drives-card-grid');
+    expect(screen.queryByRole('navigation', { name: '网盘列表' })).toBeNull();
+    expect(screen.getByTestId('drive-card-pan123-main')).toBeTruthy();
+    expect(screen.getByTestId('drive-card-pan115-backup')).toBeTruthy();
+    expect(screen.getByTestId('drive-card-quark-extra')).toBeTruthy();
     expect(screen.queryByRole('status')).toBeNull();
     first.unmount();
 
@@ -187,6 +189,10 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
     render(SettingsPage);
     const banner = await screen.findByRole('status');
     expect(banner.textContent).toContain('1 个网盘访问令牌已过期：主 123 网盘');
+    await fireEvent.click(within(banner).getByRole('button', { name: '前往处理' }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByRole('article', { name: '主 123 网盘 授权状态' });
+    expect(window.location.search).toBe('?drive=pan123-main');
   });
 
   test('supports creating pan115 and quark drives, reordering drives, and deleting with confirmation', async () => {
@@ -304,11 +310,13 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
     }) as typeof fetch;
 
     render(SettingsPage);
-    await screen.findByRole('form', { name: '主 123 网盘 凭据' });
+    await screen.findByTestId('drives-card-grid');
+    expect(screen.queryByRole('navigation', { name: '网盘列表' })).toBeNull();
 
-    // Create a Pan115 drive
+    // Create a Pan115 drive via modal trigger
     await fireEvent.click(screen.getByRole('button', { name: '添加网盘' }));
-    const createForm = await screen.findByRole('form', { name: '添加网盘' });
+    const createDialog = await screen.findByRole('dialog');
+    const createForm = within(createDialog).getByRole('form', { name: '添加网盘' });
     const providerSelect = within(createForm).getByLabelText('网盘类型') as HTMLSelectElement;
     await fireEvent.change(providerSelect, { target: { value: 'pan115' } });
 
@@ -330,7 +338,8 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
     });
     await fireEvent.click(within(createForm).getByRole('button', { name: '创建网盘' }));
 
-    await screen.findByRole('form', { name: '115 网盘 凭据' });
+    // Seamlessly transitions inside modal to newly created Pan115 edit & auth view
+    await within(createDialog).findByRole('form', { name: '115 网盘 凭据' });
     expect(createPayloads[0]).toEqual({
       id: 'pan115-main',
       name: '115 网盘',
@@ -342,10 +351,13 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
       refresh_token: { action: 'set', value: 'rt-secret-token' },
       cookie: { action: 'set', value: 'UID=u1; CID=c1; SEID=s1' },
     });
+    await fireEvent.click(within(createDialog).getByRole('button', { name: '关闭' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     // Create a Quark drive
     await fireEvent.click(screen.getByRole('button', { name: '添加网盘' }));
-    const quarkCreateForm = await screen.findByRole('form', { name: '添加网盘' });
+    const quarkDialog = await screen.findByRole('dialog');
+    const quarkCreateForm = within(quarkDialog).getByRole('form', { name: '添加网盘' });
     await fireEvent.change(within(quarkCreateForm).getByLabelText('网盘类型'), {
       target: { value: 'quark' },
     });
@@ -357,7 +369,7 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
     });
     await fireEvent.click(within(quarkCreateForm).getByRole('button', { name: '创建网盘' }));
 
-    await screen.findByRole('form', { name: '夸克网盘 凭据' });
+    await within(quarkDialog).findByRole('form', { name: '夸克网盘 凭据' });
     expect(createPayloads[1]).toEqual({
       id: 'quark-main',
       name: '夸克网盘',
@@ -367,17 +379,18 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
       remote_path: '/Quark',
       cookie: { action: 'set', value: 'cookie-abc' },
     });
+    await fireEvent.click(within(quarkDialog).getByRole('button', { name: '关闭' }));
 
-    // Reorder: move pan115-main up (from index 1 to index 0)
-    const pan115Card = screen.getByTestId('drive-card-pan115-main');
-    await fireEvent.click(within(pan115Card).getByRole('button', { name: '上移优先级' }));
+    // Reorder pan115-main up (from index 1 to index 0) directly on card
+    const pan115Card = await screen.findByTestId('drive-card-pan115-main');
+    await fireEvent.click(within(pan115Card).getByRole('button', { name: '上移 115 网盘' }));
     await waitFor(() => {
       expect(reorderPayloads).toEqual([{ drive_ids: ['pan115-main', 'pan123-main', 'quark-main'] }]);
     });
 
-    // Delete quark-main requires inline confirmation
+    // Delete quark-main from card requires inline confirmation
     const quarkCard = screen.getByTestId('drive-card-quark-main');
-    await fireEvent.click(within(quarkCard).getByRole('button', { name: '删除网盘' }));
+    await fireEvent.click(within(quarkCard).getByRole('button', { name: '删除 夸克网盘' }));
     expect(deletedIds).toEqual([]);
     await fireEvent.click(within(quarkCard).getByRole('button', { name: '确认删除' }));
     await waitFor(() => {
@@ -472,9 +485,14 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
     }) as typeof fetch;
 
     render(SettingsPage);
-    const driveAuthCard = await screen.findByRole('article', { name: '主 123 网盘 授权状态' });
+    await screen.findByTestId('drives-card-grid');
     expect((await screen.findByRole('status')).textContent).toContain('1 个网盘尚未完成授权：主 123 网盘');
     expect(authFetchCount).toBe(1);
+
+    const pan123Card = screen.getByTestId('drive-card-pan123-main');
+    await fireEvent.click(within(pan123Card).getByRole('button', { name: '编辑与授权 主 123 网盘' }));
+    const pan123Modal = await screen.findByRole('dialog');
+    const driveAuthCard = within(pan123Modal).getByRole('article', { name: '主 123 网盘 授权状态' });
 
     const testBtn = within(driveAuthCard).getByRole('button', {
       name: '测试连接',
@@ -511,13 +529,13 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
     };
     resolveTest!(jsonResponse(authState));
 
-    await screen.findByText('OpenAPI 连接正常，根目录共 4 个条目');
+    await within(driveAuthCard).findByText('OpenAPI 连接正常，根目录共 4 个条目');
     expect(screen.queryByRole('status')).toBeNull();
     expect(within(driveAuthCard).getByText('已持有')).toBeTruthy();
 
     // Failed reauthorize surfaces error once in check box without duplicate alert banner
     await fireEvent.click(reauthBtn);
-    const errNodes = await screen.findAllByText('unauthorized: bad password');
+    const errNodes = await within(driveAuthCard).findAllByText('unauthorized: bad password');
     expect(errNodes).toHaveLength(1);
     expect(screen.queryByRole('alert')).toBeNull();
 
@@ -533,18 +551,12 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
       expect(clearCallCount).toBe(1);
     });
 
-    // Editing Pan115 does NOT lock Pan123's auth buttons!
-    const pan115Form = screen.getByRole('form', { name: '115 备份库 凭据' });
-    await fireEvent.input(within(pan115Form).getByLabelText('Client ID'), {
-      target: { value: 'cid-edited' },
-    });
-    expect(testBtn.disabled).toBe(false);
-
     // Editing Pan123 locks Pan123's auth buttons until saved
-    const pan123Form = screen.getByRole('form', { name: '主 123 网盘 凭据' });
+    const pan123Form = within(pan123Modal).getByRole('form', { name: '主 123 网盘 凭据' });
     const saveBtn = within(pan123Form).getByRole('button', { name: '保存更改' }) as HTMLButtonElement;
     expect(saveBtn.disabled).toBe(true);
 
+    await fireEvent.click(within(pan123Form).getByRole('button', { name: '修改凭据' }));
     const usernameInput = within(pan123Form).getByLabelText('账号') as HTMLInputElement;
     await fireEvent.input(usernameInput, { target: { value: '13900000000' } });
     expect(saveBtn.disabled).toBe(false);
@@ -555,9 +567,33 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
     await waitFor(() => {
       expect(authFetchCount).toBe(2);
       expect(saveBtn.disabled).toBe(true);
-      // Saving Pan123 preserves unsaved edit on Pan115!
-      expect((within(pan115Form).getByLabelText('Client ID') as HTMLInputElement).value).toBe('cid-edited');
     });
+    await fireEvent.click(within(pan123Modal).getByRole('button', { name: '关闭' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // Opening Pan115 modal & closing while dirty triggers inline discard confirmation
+    const pan115Card = screen.getByTestId('drive-card-pan115-backup');
+    await fireEvent.click(within(pan115Card).getByRole('button', { name: '编辑与授权 115 备份库' }));
+    const pan115Modal = await screen.findByRole('dialog');
+    const pan115Form = within(pan115Modal).getByRole('form', { name: '115 备份库 凭据' });
+    expect(within(pan115Form).queryByLabelText('Client ID')).toBeNull();
+    await fireEvent.click(within(pan115Form).getByRole('button', { name: '修改凭据' }));
+    await fireEvent.input(within(pan115Form).getByLabelText('Client ID'), {
+      target: { value: 'cid-edited' },
+    });
+
+    await fireEvent.click(within(pan115Modal).getByRole('button', { name: '关闭' }));
+    const discardAlert = await within(pan115Modal).findByRole('alert');
+    expect(discardAlert.textContent).toContain('确定放弃修改并关闭弹框');
+    await fireEvent.click(within(discardAlert).getByRole('button', { name: '继续编辑' }));
+    expect((within(pan115Form).getByLabelText('Client ID') as HTMLInputElement).value).toBe(
+      'cid-edited',
+    );
+
+    await fireEvent.click(within(pan115Modal).getByRole('button', { name: '关闭' }));
+    const discardAlert2 = await within(pan115Modal).findByRole('alert');
+    await fireEvent.click(within(discardAlert2).getByRole('button', { name: '放弃并关闭' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   test('supports pan115 cookie status telemetry, hybrid QR flow with fallback transition, openapi_only toggle, and timer cleanup', async () => {
@@ -640,7 +676,10 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
       }) as typeof fetch;
 
       render(SettingsPage);
-      const authCard = await screen.findByRole('article', { name: '115 备份库 授权状态' });
+      const card = await screen.findByTestId('drive-card-pan115-backup');
+      await fireEvent.click(within(card).getByRole('button', { name: '编辑与授权 115 备份库' }));
+      const modal = await screen.findByRole('dialog');
+      const authCard = within(modal).getByRole('article', { name: '115 备份库 授权状态' });
       const cookieDt = within(authCard).getByText('Cookie 状态');
       expect(cookieDt.parentElement?.textContent).toContain('未配置');
 
@@ -787,6 +826,8 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
     }) as typeof fetch;
 
     render(SettingsPage);
+    await fireEvent.click(await screen.findByRole('tab', { name: /分享来源与解析/ }));
+    expect(window.location.search).toBe('?section=sources');
     const pan1Form = await screen.findByRole('form', { name: '123 分享社区' });
 
     const pan1SaveBtn = within(pan1Form).getByRole('button', { name: '保存更改' }) as HTMLButtonElement;
@@ -910,7 +951,8 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
     const restartBanner = await screen.findByRole('status');
     expect(restartBanner.textContent).toContain('需重启 BigBrother 服务后生效：Media Server');
 
-    const pan115Form = screen.getByRole('form', { name: '115 分享解析' });
+    await fireEvent.click(screen.getByRole('tab', { name: /分享来源与解析/ }));
+    const pan115Form = await screen.findByRole('form', { name: '115 分享解析' });
     const intervalInput = within(pan115Form).getByLabelText('请求最小间隔（毫秒）') as HTMLInputElement;
     await fireEvent.input(intervalInput, { target: { value: '2500' } });
 
@@ -923,7 +965,7 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
     expect(configFetchCount).toBe(1);
 
     await fireEvent.click(within(confirmBox).getByRole('button', { name: '取消' }));
-    await fireEvent.click(screen.getByRole('tab', { name: /网盘与来源/ }));
+    await fireEvent.click(screen.getByRole('tab', { name: /分享来源与解析/ }));
     const restoredIntervalInput = within(
       await screen.findByRole('form', { name: '115 分享解析' }),
     ).getByLabelText('请求最小间隔（毫秒）') as HTMLInputElement;
@@ -992,7 +1034,11 @@ describe('SettingsPage refresh concurrency locking', () => {
     }) as typeof fetch;
 
     render(SettingsPage);
-    const pan115Form = await screen.findByRole('form', { name: '115 分享解析' });
+    const card = await screen.findByTestId('drive-card-pan123-main');
+    await fireEvent.click(within(card).getByRole('button', { name: '编辑与授权 主 123 网盘' }));
+    const pan123Modal = await screen.findByRole('dialog');
+    const pan123FormInitial = within(pan123Modal).getByRole('form', { name: '主 123 网盘 凭据' });
+    await fireEvent.click(within(pan123FormInitial).getByRole('button', { name: '修改凭据' }));
 
     const refreshBtn = screen.getByRole('button', { name: '刷新配置' }) as HTMLButtonElement;
     await fireEvent.click(refreshBtn);
@@ -1031,7 +1077,8 @@ describe('SettingsPage refresh concurrency locking', () => {
         .disabled,
     ).toBe(true);
 
-    const pan1Form = screen.getByRole('form', { name: '123 分享社区' });
+    await fireEvent.click(screen.getByRole('tab', { name: /分享来源与解析/ }));
+    const pan1Form = await screen.findByRole('form', { name: '123 分享社区' });
     expect((within(pan1Form).getByLabelText('社区地址') as HTMLInputElement).disabled).toBe(true);
     expect((within(pan1Form).getByLabelText('会话 Cookie') as HTMLInputElement).disabled).toBe(
       true,
@@ -1043,6 +1090,7 @@ describe('SettingsPage refresh concurrency locking', () => {
       (within(pan1Form).getByRole('button', { name: '测试连接' }) as HTMLButtonElement).disabled,
     ).toBe(true);
 
+    const pan115Form = screen.getByRole('form', { name: '115 分享解析' });
     const pan115Fieldset = pan115Form.querySelector('fieldset') as HTMLFieldSetElement;
     const intervalInput = within(pan115Form).getByLabelText(
       '请求最小间隔（毫秒）',
@@ -1078,7 +1126,7 @@ describe('SettingsPage refresh concurrency locking', () => {
     expect(embyEnableCheckbox.disabled).toBe(false);
     expect(embyEnableCheckbox.checked).toBe(true);
 
-    await fireEvent.click(screen.getByRole('tab', { name: /网盘与来源/ }));
+    await fireEvent.click(screen.getByRole('tab', { name: /分享来源与解析/ }));
     const refreshedIntervalInput = within(
       await screen.findByRole('form', { name: '115 分享解析' }),
     ).getByLabelText('请求最小间隔（毫秒）') as HTMLInputElement;
@@ -1123,6 +1171,7 @@ describe('SettingsPage refresh concurrency locking', () => {
     }) as typeof fetch;
 
     render(SettingsPage);
+    await fireEvent.click(await screen.findByRole('tab', { name: /分享来源与解析/ }));
     const pan115Form = await screen.findByRole('form', { name: '115 分享解析' });
     const intervalInput = within(pan115Form).getByLabelText(
       '请求最小间隔（毫秒）',
@@ -1171,5 +1220,76 @@ describe('SettingsPage refresh concurrency locking', () => {
       expect(saveBtn.disabled).toBe(true);
     });
     expect(intervalInput.value).toBe('3000');
+  });
+
+  test('displays drives as cards without sidebar subtree, opens split modal on click, collapses configured credentials, and syncs ?drive= URL', async () => {
+    const cfg = makeMultiDriveConfigResponse();
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === '/api/config' && method === 'GET') {
+        return jsonResponse(cfg);
+      }
+      if (url === '/api/drives/pan123-main/auth' && method === 'GET') {
+        return jsonResponse({
+          credentials_configured: true,
+          status: 'authorized',
+          expires_at: '2027-01-01T00:00:00Z',
+          has_refresh_token: true,
+          has_cookie: false,
+          last_check: null,
+        } satisfies DriveAuthStatus);
+      }
+      if (url === '/api/drives/pan115-backup/auth' && method === 'GET') {
+        return jsonResponse({
+          credentials_configured: true,
+          status: 'authorized',
+          expires_at: null,
+          has_refresh_token: true,
+          has_cookie: true,
+          last_check: null,
+        } satisfies DriveAuthStatus);
+      }
+      if (url === '/api/drives/quark-extra/auth' && method === 'GET') {
+        return jsonResponse({
+          credentials_configured: true,
+          status: 'authorized',
+          expires_at: null,
+          has_refresh_token: false,
+          has_cookie: true,
+          last_check: null,
+        } satisfies DriveAuthStatus);
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    }) as typeof fetch;
+
+    render(SettingsPage);
+
+    // Multi-drive config renders card grid with no sidebar drive tree and no open modal
+    const cardGrid = await screen.findByTestId('drives-card-grid');
+    expect(screen.queryByRole('navigation', { name: '网盘列表' })).toBeNull();
+    expect(within(cardGrid).getByTestId('drive-card-pan123-main')).toBeTruthy();
+    expect(within(cardGrid).getByTestId('drive-card-pan115-backup')).toBeTruthy();
+    expect(within(cardGrid).getByTestId('drive-card-quark-extra')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // Clicking "编辑与授权" opens standalone Split Modal and syncs ?drive=pan115-backup
+    const backupCard = within(cardGrid).getByTestId('drive-card-pan115-backup');
+    await fireEvent.click(within(backupCard).getByRole('button', { name: '编辑与授权 115 备份库' }));
+    const modal = await screen.findByRole('dialog');
+    const inspectorForm = within(modal).getByRole('form', { name: '115 备份库 凭据' });
+    expect(within(modal).getByRole('article', { name: '115 备份库 授权状态' })).toBeTruthy();
+    expect(window.location.search).toContain('drive=pan115-backup');
+
+    // Credentials on an already-authorized drive start collapsed and reveal on toggle
+    expect(within(inspectorForm).queryByLabelText('Refresh Token')).toBeNull();
+    await fireEvent.click(within(inspectorForm).getByRole('button', { name: '修改凭据' }));
+    expect(within(inspectorForm).getByLabelText('Refresh Token')).toBeTruthy();
+
+    // Pressing Escape when clean closes the modal and clears ?drive=
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(window.location.search).toBe('');
   });
 });

@@ -11,6 +11,7 @@
   import PlaybackGroup from '../lib/settings/PlaybackGroup.svelte';
   import SettingsReadinessBar from '../lib/settings/SettingsReadinessBar.svelte';
   import SettingsSidebar from '../lib/settings/SettingsSidebar.svelte';
+  import SourcesGroup from '../lib/settings/SourcesGroup.svelte';
   import { createSettingsController } from '../lib/settings/settingsController.svelte';
   import '../lib/settings/settings.css';
 
@@ -107,6 +108,7 @@
           <Skeleton width="100%" height="3.25rem" />
           <Skeleton width="100%" height="3.25rem" />
           <Skeleton width="100%" height="3.25rem" />
+          <Skeleton width="100%" height="3.25rem" />
         </div>
         <div class="loading-workspace s-surface">
           <div class="s-surface-body">
@@ -124,7 +126,9 @@
       authAlert={ctrl.authAttentionBanner}
       pendingRestartLabels={ctrl.pendingRestartLabels}
       activeGroup={ctrl.activeGroup}
-      onNavigate={(group, anchorId) => void ctrl.selectGroup(group, anchorId)}
+      activeDriveModal={ctrl.activeDriveModal}
+      onNavigate={(group, anchorId, driveTarget) =>
+        void ctrl.selectGroup(group, anchorId, driveTarget)}
     />
 
     <div class="settings-shell">
@@ -144,28 +148,26 @@
         <div class="workspace-bands">
           {#if ctrl.activeGroup === 'drives'}
             <DrivesGroup
-              bind:drafts={ctrl.drafts}
+              bind:driveDrafts={ctrl.drafts.drives}
+              activeDriveModal={ctrl.activeDriveModal}
               pendingRestartSections={ctrl.pendingRestartSections}
               dirtyMap={ctrl.dirtyMap}
               dirtyDrives={ctrl.dirtyDrives}
-              saving={ctrl.saving}
               savingDrives={ctrl.savingDrives}
               deletingDriveId={ctrl.deletingDriveId}
               reorderingDrives={ctrl.reorderingDrives}
               refreshing={ctrl.refreshing}
-              sectionError={ctrl.sectionError}
-              fieldErrors={ctrl.fieldErrors}
               driveErrors={ctrl.driveErrors}
               driveFieldErrors={ctrl.driveFieldErrors}
               driveAuthMap={ctrl.driveAuthMap}
               bind:createDriveDraft={ctrl.createDriveDraft}
+              createDriveDirty={ctrl.createDriveDirty}
               creatingDrive={ctrl.creatingDrive}
               createDriveError={ctrl.createDriveError}
               createDriveFieldErrors={ctrl.createDriveFieldErrors}
-              testingIntegration={ctrl.testingIntegration}
-              integrationResults={ctrl.integrationResults}
+              onOpenDriveModal={(target) => void ctrl.openDriveModal(target)}
+              onCloseDriveModal={(discardDirty) => ctrl.closeDriveModal(discardDirty)}
               onOpenCreateDrive={ctrl.openCreateDrive}
-              onCancelCreateDrive={ctrl.cancelCreateDrive}
               onSubmitCreateDrive={ctrl.submitCreateDrive}
               onDriveAuthAction={(driveId, action) => void ctrl.runDriveAuthAction(driveId, action)}
               onDriveQrStatus={(driveId, status, confirmed) =>
@@ -174,6 +176,18 @@
               onDeleteDrive={(driveId) => void ctrl.handleDeleteDrive(driveId)}
               onSubmitDrive={(driveId, e) => void ctrl.submitDrive(driveId, e)}
               onResetDrive={ctrl.resetDrive}
+            />
+          {:else if ctrl.activeGroup === 'sources'}
+            <SourcesGroup
+              bind:drafts={ctrl.drafts}
+              pendingRestartSections={ctrl.pendingRestartSections}
+              dirtyMap={ctrl.dirtyMap}
+              saving={ctrl.saving}
+              refreshing={ctrl.refreshing}
+              sectionError={ctrl.sectionError}
+              fieldErrors={ctrl.fieldErrors}
+              testingIntegration={ctrl.testingIntegration}
+              integrationResults={ctrl.integrationResults}
               onRunTest={(target) => void ctrl.runIntegrationTest(target)}
               onResetSection={ctrl.resetSection}
               onSubmitPan1={ctrl.submitPan1}
@@ -260,11 +274,10 @@
 
 <style>
   .settings-root {
-    max-width: 1160px;
-    margin: 0 auto;
+    width: 100%;
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    gap: 18px;
   }
 
   .settings-header {
@@ -340,7 +353,7 @@
   .settings-shell {
     display: flex;
     align-items: flex-start;
-    gap: 36px;
+    gap: 28px;
   }
 
   .settings-workspace {
@@ -349,7 +362,9 @@
   }
 
   .workspace-head {
-    padding-bottom: 16px;
+    padding-bottom: 14px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--color-bb-line);
   }
 
   .workspace-title {
@@ -361,26 +376,26 @@
   }
 
   .workspace-desc {
-    margin: 4px 0 0;
-    font-size: 13px;
+    margin: 3px 0 0;
+    font-size: 12.5px;
     line-height: 1.5;
     color: var(--color-bb-muted);
-    max-width: 65ch;
   }
 
   .workspace-bands {
     display: flex;
     flex-direction: column;
+    gap: 18px;
   }
 
   .loading-shell {
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    gap: 18px;
   }
 
   .loading-sidebar {
-    width: 236px;
+    width: 264px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -400,7 +415,7 @@
     .settings-shell {
       flex-direction: column;
       align-items: stretch;
-      gap: 18px;
+      gap: 16px;
     }
 
     .loading-sidebar {

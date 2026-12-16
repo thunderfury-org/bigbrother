@@ -335,6 +335,7 @@ export interface DriveAuthBannerInfo {
   tone: 'warn' | 'danger';
   title: string;
   detail: string;
+  targetDriveId: string | null;
 }
 
 export function driveAuthSummaryBanner(
@@ -348,7 +349,8 @@ export function driveAuthSummaryBanner(
     return {
       tone: 'danger',
       title: `${expired.length} 个网盘访问令牌已过期：${names}`,
-      detail: '请前往对应网盘卡片点击「测试连接」尝试自动续期，或点击「重新授权」刷新令牌。',
+      detail: '请前往对应网盘点击「测试连接」尝试自动续期，或点击「重新授权」刷新令牌。',
+      targetDriveId: expired.length === 1 ? expired[0].id : null,
     };
   }
   const unauthorized = enabled.filter((d) => authMap[d.id]?.status?.status === 'unauthorized');
@@ -357,7 +359,8 @@ export function driveAuthSummaryBanner(
     return {
       tone: 'warn',
       title: `${unauthorized.length} 个网盘尚未完成授权：${names}`,
-      detail: '凭据已保存，但当前未持有有效访问令牌。请前往对应网盘卡片完成连接测试或授权。',
+      detail: '凭据已保存，但当前未持有有效访问令牌。请前往对应网盘完成连接测试或授权。',
+      targetDriveId: unauthorized.length === 1 ? unauthorized[0].id : null,
     };
   }
   return null;

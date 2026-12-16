@@ -14,6 +14,7 @@ import {
 import {
   dirtySectionsInGroup,
   SETTINGS_GROUPS,
+  type DriveModalTarget,
   type SettingsGroupId,
 } from './settings/settingsReadiness';
 
@@ -271,4 +272,9 @@ export function hasAnyDirtySection(
 }
 
 // Keep SETTINGS_GROUPS and SettingsGroupId imported cleanly for re-export checks
-export { dirtySectionsInGroup, SETTINGS_GROUPS, type SettingsGroupId };
+export {
+  dirtySectionsInGroup,
+  SETTINGS_GROUPS,
+  type DriveModalTarget,
+  type SettingsGroupId,
+};

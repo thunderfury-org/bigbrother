@@ -49,24 +49,35 @@ import {
   type DriveAuthMap,
   type DriveAuthSlot,
   type DriveDraft,
+  type DriveModalTarget,
   type GroupIndicator,
   type SettingsDrafts,
   type SettingsGroupId,
 } from '../settingsState';
 import { toasts } from '../toast.svelte';
 
+function readInitialUrlParams(): { section: SettingsGroupId; drive: string | null } {
+  if (typeof window === 'undefined') {
+    return { section: 'drives', drive: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  return {
+    section: parseSettingsGroupParam(params.get('section')),
+    drive: params.get('drive')?.trim() || null,
+  };
+}
+
 export function createSettingsController() {
+  const initialParams = readInitialUrlParams();
   let loading = $state(true);
   let loadInFlight = false;
   let loadError = $state('');
   let config = $state<ConfigResponse | null>(null);
-  let activeGroup = $state<SettingsGroupId>(
-    parseSettingsGroupParam(
-      typeof window !== 'undefined'
-        ? new URLSearchParams(window.location.search).get('section')
-        : null,
-    ),
+  let activeGroup = $state<SettingsGroupId>(initialParams.section);
+  let activeDriveModal = $state<DriveModalTarget | null>(
+    initialParams.drive && initialParams.drive !== 'overview' ? initialParams.drive : null,
   );
+  let explicitDriveParam = $state<string | null>(initialParams.drive);
 
   let drafts = $state<SettingsDrafts>(createInitialDrafts());
   let confirmingRefresh = $state(false);
@@ -114,6 +125,7 @@ export function createSettingsController() {
   const readinessItems = $derived(config ? computeReadinessItems(config, driveAuthMap) : []);
   const groupIndicators = $derived<Record<SettingsGroupId, GroupIndicator | null>>({
     drives: computeGroupIndicator('drives', config, driveAuthMap, dirtyMap),
+    sources: computeGroupIndicator('sources', config, driveAuthMap, dirtyMap),
     library: computeGroupIndicator('library', config, driveAuthMap, dirtyMap),
     messaging: computeGroupIndicator('messaging', config, driveAuthMap, dirtyMap),
     playback: computeGroupIndicator('playback', config, driveAuthMap, dirtyMap),
@@ -161,7 +173,39 @@ export function createSettingsController() {
     };
   }
 
-  function syncAllDrafts(data: ConfigResponse) {
+  function writeUrlState(group: SettingsGroupId, driveModal: DriveModalTarget | null) {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (group === 'drives') {
+      url.searchParams.delete('section');
+    } else {
+      url.searchParams.set('section', group);
+    }
+    if (group === 'drives' && driveModal) {
+      url.searchParams.set('drive', driveModal);
+    } else {
+      url.searchParams.delete('drive');
+    }
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${url.pathname}${url.search}${url.hash}`,
+    );
+  }
+
+  function resolveDriveModalFromConfig(
+    data: ConfigResponse,
+    preferred: string | null,
+  ): DriveModalTarget | null {
+    if (!preferred || preferred === 'overview') return null;
+    if (preferred === 'new') return 'new';
+    if (data.sections.drives.some((d) => d.id === preferred)) {
+      return preferred;
+    }
+    return null;
+  }
+
+  function syncAllDrafts(data: ConfigResponse, preserveModal = false) {
     drafts = buildAllDrafts(data);
     sectionError = {};
     fieldErrors = {};
@@ -170,22 +214,74 @@ export function createSettingsController() {
     createDriveDraft = null;
     createDriveError = '';
     createDriveFieldErrors = {};
+    const preferred = explicitDriveParam ?? (preserveModal ? activeDriveModal : null);
+    const target = resolveDriveModalFromConfig(data, preferred);
+    if (target === 'new') {
+      createDriveDraft = createEmptyDriveDraft('pan123', data.sections.drives);
+      activeDriveModal = 'new';
+    } else {
+      activeDriveModal = target;
+    }
+    explicitDriveParam = null;
   }
 
-  async function selectGroup(group: SettingsGroupId, anchorId?: string) {
-    activeGroup = group;
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      if (group === 'drives') {
-        url.searchParams.delete('section');
-      } else {
-        url.searchParams.set('section', group);
+  async function openDriveModal(target: DriveModalTarget) {
+    activeGroup = 'drives';
+    if (target === 'new') {
+      if (!createDriveDraft && config) {
+        createDriveDraft = createEmptyDriveDraft('pan123', config.sections.drives);
+        createDriveError = '';
+        createDriveFieldErrors = {};
       }
-      window.history.replaceState(
-        window.history.state,
-        '',
-        `${url.pathname}${url.search}${url.hash}`,
-      );
+    }
+    activeDriveModal = target;
+    writeUrlState('drives', target);
+    await tick();
+  }
+
+  function closeDriveModal(discardDirty = false) {
+    const current = activeDriveModal;
+    if (!current) return;
+    if (current === 'new') {
+      if (creatingDrive) return;
+      if (discardDirty) {
+        createDriveDraft = null;
+        createDriveError = '';
+        createDriveFieldErrors = {};
+      }
+      activeDriveModal = null;
+      writeUrlState(activeGroup, null);
+      return;
+    }
+    if (savingDrives[current] || deletingDriveId === current) return;
+    if (discardDirty) {
+      resetDrive(current);
+    }
+    activeDriveModal = null;
+    writeUrlState(activeGroup, null);
+  }
+
+  async function selectGroup(
+    group: SettingsGroupId,
+    anchorId?: string,
+    driveTarget?: DriveModalTarget | null,
+  ) {
+    activeGroup = group;
+    if (group === 'drives') {
+      if (driveTarget !== undefined) {
+        if (driveTarget === 'new' && !createDriveDraft && config) {
+          createDriveDraft = createEmptyDriveDraft('pan123', config.sections.drives);
+          createDriveError = '';
+          createDriveFieldErrors = {};
+        }
+        activeDriveModal = driveTarget;
+        writeUrlState(group, driveTarget);
+      } else {
+        writeUrlState(group, activeDriveModal);
+      }
+    } else {
+      activeDriveModal = null;
+      writeUrlState(group, null);
     }
     if (anchorId) {
       await tick();
@@ -263,9 +359,10 @@ export function createSettingsController() {
         toasts.error(`加载配置失败: ${parsed.summary}`);
         return;
       }
+      const preserveTarget = config !== null;
       await loadAllDriveAuthStatuses(loadedConfig.sections.drives);
       config = loadedConfig;
-      syncAllDrafts(loadedConfig);
+      syncAllDrafts(loadedConfig, preserveTarget);
     } finally {
       loading = false;
       loadInFlight = false;
@@ -507,6 +604,7 @@ export function createSettingsController() {
     const payload = buildDrivePatchFromDraft(draft, false, priorityRes.value);
     savingDrives = { ...savingDrives, [driveId]: true };
     clearDriveErrors(driveId);
+    let saved = false;
     try {
       const updated = await updateDrive(driveId, payload);
       config = updated;
@@ -517,7 +615,7 @@ export function createSettingsController() {
       } else {
         toasts.success(toast.message);
       }
-      await loadSingleDriveAuthStatus(driveId);
+      saved = true;
     } catch (err) {
       const parsed = parseConfigApiError(err);
       driveErrors = { ...driveErrors, [driveId]: parsed.summary };
@@ -528,6 +626,9 @@ export function createSettingsController() {
       delete nextSaving[driveId];
       savingDrives = nextSaving;
     }
+    if (saved) {
+      await loadSingleDriveAuthStatus(driveId);
+    }
   }
 
   function openCreateDrive() {
@@ -536,13 +637,14 @@ export function createSettingsController() {
     createDriveDraft = createEmptyDriveDraft('pan123', existing);
     createDriveError = '';
     createDriveFieldErrors = {};
+    activeGroup = 'drives';
+    activeDriveModal = 'new';
+    writeUrlState('drives', 'new');
   }
 
   function cancelCreateDrive() {
     if (creatingDrive) return;
-    createDriveDraft = null;
-    createDriveError = '';
-    createDriveFieldErrors = {};
+    closeDriveModal(true);
   }
 
   async function submitCreateDrive(event: SubmitEvent) {
@@ -567,13 +669,17 @@ export function createSettingsController() {
     creatingDrive = true;
     createDriveError = '';
     createDriveFieldErrors = {};
+    let created = false;
     try {
       const updated = await createDrive(payload);
       config = updated;
       createDriveDraft = null;
       syncDrivesFromConfig(updated, true);
+      activeGroup = 'drives';
+      activeDriveModal = createdId;
+      writeUrlState('drives', createdId);
       toasts.success(`已添加网盘「${label}」，已立即生效`);
-      await loadSingleDriveAuthStatus(createdId);
+      created = true;
     } catch (err) {
       const parsed = parseConfigApiError(err);
       createDriveError = parsed.summary;
@@ -581,6 +687,9 @@ export function createSettingsController() {
       toasts.error(`添加网盘失败: ${parsed.summary}`);
     } finally {
       creatingDrive = false;
+    }
+    if (created) {
+      await loadSingleDriveAuthStatus(createdId);
     }
   }
 
@@ -596,6 +705,10 @@ export function createSettingsController() {
       delete nextAuth[driveId];
       driveAuthMap = nextAuth;
       syncDrivesFromConfig(updated, true);
+      if (activeDriveModal === driveId) {
+        activeDriveModal = null;
+        writeUrlState('drives', null);
+      }
       toasts.success(`已删除网盘「${label}」`);
     } catch (err) {
       const parsed = parseConfigApiError(err);
@@ -730,9 +843,19 @@ export function createSettingsController() {
   }
 
   function syncGroupFromUrl() {
-    activeGroup = parseSettingsGroupParam(
-      new URLSearchParams(window.location.search).get('section'),
-    );
+    const params = new URLSearchParams(window.location.search);
+    activeGroup = parseSettingsGroupParam(params.get('section'));
+    const driveParam = params.get('drive')?.trim() || null;
+    if (config) {
+      const target = resolveDriveModalFromConfig(config, driveParam);
+      if (target === 'new' && !createDriveDraft) {
+        createDriveDraft = createEmptyDriveDraft('pan123', config.sections.drives);
+      }
+      activeDriveModal = target;
+    } else {
+      explicitDriveParam = driveParam;
+      activeDriveModal = driveParam && driveParam !== 'overview' ? driveParam : null;
+    }
   }
 
   return {
@@ -747,6 +870,12 @@ export function createSettingsController() {
     },
     get activeGroup() {
       return activeGroup;
+    },
+    get activeDriveModal() {
+      return activeDriveModal;
+    },
+    get createDriveDirty() {
+      return createDriveDirty;
     },
     get drafts() {
       return drafts;
@@ -846,6 +975,8 @@ export function createSettingsController() {
     },
     loadConfig,
     selectGroup,
+    openDriveModal,
+    closeDriveModal,
     handleRefreshClick,
     copyMobileConfigPath,
     handleDriveQrStatus,

@@ -50,8 +50,9 @@
   }: Props = $props();
 </script>
 
-<SettingsSectionBand
-  id="section-library"
+<div class="settings-grid">
+  <SettingsSectionBand
+    id="section-library"
   title="媒体库路径"
   description="配置所有云盘统一映射的本地 STRM 与字幕根目录。"
   badge={sectionReloadBadge('library', pendingRestartSections)}
@@ -179,3 +180,4 @@
     result={integrationResults.openai ?? null}
   />
 </SettingsSectionBand>
+</div>

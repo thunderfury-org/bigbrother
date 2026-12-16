@@ -8,8 +8,9 @@ import {
   type DriveAuthMap,
 } from './driveDrafts';
 
-export type SettingsGroupId = 'drives' | 'library' | 'messaging' | 'playback';
+export type SettingsGroupId = 'drives' | 'sources' | 'library' | 'messaging' | 'playback';
 export type SettingsTabId = SettingsGroupId;
+export type DriveModalTarget = 'new' | string;
 export type ConfigSectionName = EditableConfigSection | 'console';
 export type SectionReloadKind = 'live' | 'restart' | 'readonly';
 
@@ -24,10 +25,17 @@ export interface SettingsGroupMeta {
 export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
   {
     id: 'drives',
-    label: '网盘与来源',
-    sublabel: '123 云盘、115、夸克、分享社区',
-    description: '管理多网盘媒体库与优先级、分享社区及公开链接解析',
-    sections: ['drives', 'pan1', 'pan115'],
+    label: '媒体网盘',
+    sublabel: '多网盘实例、优先级与授权',
+    description: '统一管理 123 云盘、115 网盘与夸克网盘实例、目录映射及授权状态',
+    sections: ['drives'],
+  },
+  {
+    id: 'sources',
+    label: '分享来源与解析',
+    sublabel: '123 社区、115 解析',
+    description: '配置 123 分享社区会话凭据与公开 115 分享链接解析限流策略',
+    sections: ['pan1', 'pan115'],
   },
   {
     id: 'library',
@@ -104,9 +112,10 @@ export function pendingRestartLabel(section: string): string {
 export function sectionGroupId(section: string): SettingsGroupId | null {
   switch (section) {
     case 'drives':
+      return 'drives';
     case 'pan1':
     case 'pan115':
-      return 'drives';
+      return 'sources';
     case 'library':
     case 'tmdb':
     case 'openai':

@@ -15,6 +15,7 @@
     existingDrives: readonly DriveDraft[];
     creating: boolean;
     disabled?: boolean;
+    inModal?: boolean;
     error: string;
     fieldErrors: Record<string, string>;
     onSubmit: (e: SubmitEvent) => void;
@@ -26,6 +27,7 @@
     existingDrives,
     creating,
     disabled = false,
+    inModal = false,
     error,
     fieldErrors,
     onSubmit,
@@ -50,28 +52,30 @@
 </script>
 
 <form
-  class="s-surface is-highlighted create-drive-form"
+  class={inModal ? 'create-drive-form is-modal-embedded' : 's-surface is-highlighted create-drive-form'}
   aria-label="添加网盘"
   aria-busy={disabled || creating || undefined}
   novalidate
   onsubmit={onSubmit}
 >
   <fieldset class="s-fieldset" disabled={disabled || creating}>
-    <div class="create-drive-head">
-      <div>
-        <h4 class="create-drive-title">新增媒体网盘</h4>
-        <p class="create-drive-sub">支持同时挂载多个 123 云盘、115 网盘与夸克网盘实例。</p>
+    {#if !inModal}
+      <div class="create-drive-head">
+        <div>
+          <h4 class="create-drive-title">新增媒体网盘</h4>
+          <p class="create-drive-sub">支持同时挂载多个 123 云盘、115 网盘与夸克网盘实例；创建后可直接完成授权。</p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          disabled={disabled || creating}
+          onclick={onCancel}
+        >
+          <X size={14} />
+          <span>取消</span>
+        </button>
       </div>
-      <button
-        type="button"
-        class="btn btn-ghost btn-sm"
-        disabled={disabled || creating}
-        onclick={onCancel}
-      >
-        <X size={14} />
-        <span>取消</span>
-      </button>
-    </div>
+    {/if}
 
     <div class="s-surface-body">
       {#if error}
@@ -84,6 +88,7 @@
         disabled={disabled || creating}
         idPrefix="create-drive"
         isCreate={true}
+        section="all"
         onProviderChange={handleProviderChange}
         onIdInput={() => (idEdited = true)}
         onNameInput={() => (nameEdited = true)}
@@ -114,6 +119,21 @@
 </form>
 
 <style>
+  .is-modal-embedded {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .is-modal-embedded .s-surface-body {
+    padding: 0;
+  }
+
+  .is-modal-embedded .s-surface-footer {
+    margin-top: 18px;
+    padding: 16px 0 0;
+    background: transparent;
+  }
+
   .create-drive-head {
     display: flex;
     align-items: flex-start;

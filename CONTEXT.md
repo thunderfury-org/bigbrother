@@ -93,6 +93,10 @@ _Avoid_: library entry, file fingerprint, global file_id
 An external forum or thread catalog (such as the 123 sharing community) accessed with an operator session cookie to unlock hidden share links; it is neither a cloud drive nor a **Supported Share Link** provider.
 _Avoid_: pan1 drive, cloud drive
 
+**Share Link Parser**:
+A rate-limited upstream resolver configuration (such as anonymous 115 share-link parsing intervals) that translates **Supported Share Links** into inspectable files; distinct from a **Library Drive** and a **Community Source**.
+_Avoid_: drive adapter, pan115 library drive
+
 ## Relationships
 
 - A Telegram message may contain zero or more **Media Sources**
@@ -120,6 +124,7 @@ _Avoid_: pan1 drive, cloud drive
 - Each **Library File** binds to exactly one active **Drive File** so Emby sees consistent media metadata per playback entry
 - A movie or TV episode keeps one best **Library File** across all **Library Drives**; upgrading to a better file on another **Library Drive** replaces the active binding
 - A **Community Source** may yield one or more **Supported Share Links** after unlocking a thread, but is not itself a **Library Drive** or share-link provider
+- A **Share Link Parser** configures how **Supported Share Links** are anonymously resolved and rate-limited, independently of any **Library Drive** or **Community Source**
 
 ## Example dialogue
 
@@ -150,6 +155,7 @@ _Avoid_: pan1 drive, cloud drive
 - "`DSNP` 这类词" was ambiguous between title text and source metadata — resolved: treat it as a **Source Tag**, not as a title candidate or release group.
 - "网盘认证" was ambiguous between configured account input and active access state — resolved: separate **Drive Credential** (long-lived operator input) from **Drive Authorization** (short-lived, refreshable, clearable access grant).
 - "`pan1` 社区" was ambiguous with cloud drive providers — resolved: treat it as a **Community Source** that unlocks threads to reveal **Supported Share Links**, not a cloud drive.
+- "`pan115` 分享解析间隔" was previously grouped with **Library Drives** in console settings — resolved: treat it as **Share Link Parser** configuration alongside **Community Source** (`sources`), separate from **Library Drives** (`drives`).
 - Supported share-link providers after removing `pan189` and adding Quark — resolved: **Supported Share Links** cover Pan123, Pan115, and Quark; Pan189 remains removed (see `docs/adr/0005-remove-pan189-support.md` and `docs/adr/0006-multi-drive-library-and-local-media-db.md`).
 - "媒体库数据" vs "文件索引" — resolved: **Media Library** tracks organized movies, TV shows, seasons, episodes, **Library Files**, and **Drive Files** across **Library Drives**, whereas **File Index** only tracks raw upstream **File Fingerprints** observed in shares and exports.
 - "多网盘单条媒体 1:N 副本" vs "1:1 绑定" — resolved: each **Library File** binds strictly 1:1 to one active **Drive File** because Emby caches `MediaInfo` and playback position per `.strm` entry and providers expose incompatible hashes (MD5 vs SHA1).

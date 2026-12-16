@@ -211,19 +211,23 @@ describe('parseConfigApiError', () => {
 });
 
 describe('section labels, groups, and URL params', () => {
-  test('drives group sublabel covers all supported drive providers', () => {
+  test('drives and sources groups expose clear domain labels and sublabels', () => {
     const drivesGroup = SETTINGS_GROUPS.find((g) => g.id === 'drives');
-    expect(drivesGroup?.sublabel).toBe('123 云盘、115、夸克、分享社区');
+    const sourcesGroup = SETTINGS_GROUPS.find((g) => g.id === 'sources');
+    expect(drivesGroup?.label).toBe('媒体网盘');
+    expect(drivesGroup?.sublabel).toBe('多网盘实例、优先级与授权');
+    expect(sourcesGroup?.label).toBe('分享来源与解析');
+    expect(sourcesGroup?.sublabel).toBe('123 社区、115 解析');
   });
 
-  test('maps restart sections and 4 groups consistently', () => {
+  test('maps restart sections and 5 domain groups consistently', () => {
     expect(pendingRestartLabel('media_server')).toBe('Media Server');
     expect(pendingRestartLabel('emby_proxy')).toBe('Emby 播放代理');
     expect(pendingRestartLabel('console')).toBe('Web 控制台');
 
     expect(sectionGroupId('drives')).toBe('drives');
-    expect(sectionGroupId('pan1')).toBe('drives');
-    expect(sectionGroupId('pan115')).toBe('drives');
+    expect(sectionGroupId('pan1')).toBe('sources');
+    expect(sectionGroupId('pan115')).toBe('sources');
     expect(sectionGroupId('library')).toBe('library');
     expect(sectionGroupId('tmdb')).toBe('library');
     expect(sectionGroupId('openai')).toBe('library');
@@ -237,6 +241,7 @@ describe('section labels, groups, and URL params', () => {
 
   test('parseSettingsGroupParam accepts valid ids and defaults invalid values to drives', () => {
     expect(parseSettingsGroupParam('drives')).toBe('drives');
+    expect(parseSettingsGroupParam('sources')).toBe('sources');
     expect(parseSettingsGroupParam('library')).toBe('library');
     expect(parseSettingsGroupParam('messaging')).toBe('messaging');
     expect(parseSettingsGroupParam('playback')).toBe('playback');
@@ -610,7 +615,12 @@ describe('multi-drive readiness bar, banners, and sidebar indicators', () => {
     });
 
     drafts.pan1.reply_message = 'edited';
+    drafts.drives[0].remote_path = '/Other';
     const withDirtyDrives = computeDirtySections(config, drafts);
+    expect(computeGroupIndicator('sources', config, unauthorizedMap, withDirtyDrives)).toEqual({
+      tone: 'dirty',
+      title: '存在未保存更改',
+    });
     expect(computeGroupIndicator('drives', config, unauthorizedMap, withDirtyDrives)).toEqual({
       tone: 'dirty',
       title: '存在未保存更改',

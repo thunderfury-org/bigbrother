@@ -1,17 +1,19 @@
 <script lang="ts">
   import Plus from '@lucide/svelte/icons/plus';
   import type { DriveAuthStatus } from '../api';
-  import type {
-    DriveAuthMap,
-    DriveDraft,
-    SectionReloadBadge,
+  import {
+    type DriveAuthMap,
+    type DriveDraft,
+    type DriveModalTarget,
+    type SectionReloadBadge,
   } from '../settingsState';
   import DriveCard from './DriveCard.svelte';
-  import DriveCreatePanel from './DriveCreatePanel.svelte';
+  import DriveEditorDialog from './DriveEditorDialog.svelte';
   import './settings.css';
 
   interface Props {
     driveDrafts: DriveDraft[];
+    activeDriveModal: DriveModalTarget | null;
     badge: SectionReloadBadge;
     anyDriveDirty: boolean;
     dirtyDrives: Record<string, boolean>;
@@ -23,11 +25,13 @@
     driveFieldErrors: Record<string, Record<string, string>>;
     driveAuthMap: DriveAuthMap;
     createDraft: DriveDraft | null;
+    createDirty: boolean;
     creatingDrive: boolean;
     createError: string;
     createFieldErrors: Record<string, string>;
+    onOpenDriveModal: (target: DriveModalTarget) => void;
+    onCloseDriveModal: (discardDirty?: boolean) => void;
     onOpenCreate: () => void;
-    onCancelCreate: () => void;
     onSubmitCreate: (e: SubmitEvent) => void;
     onAuthAction: (driveId: string, action: 'test' | 'reauthorize' | 'clear') => void;
     onQrStatus?: (
@@ -43,6 +47,7 @@
 
   let {
     driveDrafts = $bindable(),
+    activeDriveModal,
     badge,
     anyDriveDirty,
     dirtyDrives,
@@ -54,11 +59,13 @@
     driveFieldErrors,
     driveAuthMap,
     createDraft = $bindable(),
+    createDirty,
     creatingDrive,
     createError,
     createFieldErrors,
+    onOpenDriveModal,
+    onCloseDriveModal,
     onOpenCreate,
-    onCancelCreate,
     onSubmitCreate,
     onAuthAction,
     onQrStatus,
@@ -69,39 +76,34 @@
   }: Props = $props();
 </script>
 
-<section id="section-drives" class="s-band">
-  <div class="s-meta">
-    <div class="s-meta-title-row">
-      <h3 class="s-meta-title">媒体网盘</h3>
-    </div>
-    <div class="s-meta-badges">
-      <span
-        class="s-pill"
-        class:is-live={badge.kind === 'live'}
-        class:is-warn={badge.kind === 'restart'}
-      >
-        {badge.label}
-      </span>
-      <span class="s-pill tabular-nums">{driveDrafts.length} 个网盘</span>
-      {#if anyDriveDirty}
-        <span class="s-pill is-dirty">未保存</span>
-      {/if}
-    </div>
-    <p class="s-meta-desc">
-      统一管理 123 云盘、115 网盘与夸克网盘媒体库，按优先级顺序合并与去重本地 STRM 目录。
-    </p>
-  </div>
+<section id="section-drives" class="drives-root">
+  <div class="s-surface drives-toolbar">
+    <header class="s-card-head drives-toolbar-head">
+      <div class="s-card-head-main">
+        <div class="s-card-title-row">
+          <h3 class="s-card-title">已配置网盘</h3>
+          <span
+            class="s-pill"
+            class:is-live={badge.kind === 'live'}
+            class:is-warn={badge.kind === 'restart'}
+          >
+            {badge.label}
+          </span>
+          <span class="s-pill tabular-nums">{driveDrafts.length} 个网盘</span>
+          {#if anyDriveDirty}
+            <span class="s-pill is-dirty">存在未保存修改</span>
+          {/if}
+        </div>
+        <p class="s-card-desc">
+          {#if anyDriveDirty}
+            存在未保存更改，请先在对应编辑弹框内保存或放弃后再调整网盘优先级顺序。
+          {:else}
+            卡片按优先级从高到低排列，多网盘重复影片保留优先级最高的来源；点击卡片「编辑与授权」打开配置弹框。
+          {/if}
+        </p>
+      </div>
 
-  <div class="drives-column">
-    <div class="drives-toolbar">
-      <p class="drives-toolbar-note">
-        {#if anyDriveDirty}
-          存在未保存修改，请先保存或放弃后再调整网盘顺序。
-        {:else}
-          列表按优先级从高到低排列；使用上移/下移可快速重排优先级。
-        {/if}
-      </p>
-      {#if !createDraft}
+      <div class="s-card-head-right">
         <button
           type="button"
           class="btn btn-primary btn-sm"
@@ -111,117 +113,117 @@
           <Plus size={14} />
           <span>添加网盘</span>
         </button>
-      {/if}
-    </div>
-
-    {#if createDraft}
-      <DriveCreatePanel
-        bind:draft={createDraft}
-        existingDrives={driveDrafts}
-        creating={creatingDrive}
-        {disabled}
-        error={createError}
-        fieldErrors={createFieldErrors}
-        onSubmit={onSubmitCreate}
-        onCancel={onCancelCreate}
-      />
-    {/if}
-
-    {#if driveDrafts.length === 0 && !createDraft}
-      <div class="s-surface drives-empty">
-        <p class="drives-empty-title">尚未配置媒体网盘</p>
-        <p class="drives-empty-sub">添加 123 云盘、115 网盘或夸克网盘后即可同步本地库与导入分享。</p>
-        <button
-          type="button"
-          class="btn btn-primary btn-sm"
-          {disabled}
-          onclick={onOpenCreate}
-        >
-          <Plus size={14} />
-          <span>立即添加网盘</span>
-        </button>
       </div>
-    {:else}
-      <div class="drives-stack">
-        {#each driveDrafts as _, idx (driveDrafts[idx].drive_id)}
-          {@const driveId = driveDrafts[idx].drive_id}
-          <DriveCard
-            bind:draft={driveDrafts[idx]}
-            index={idx}
-            total={driveDrafts.length}
-            dirty={Boolean(dirtyDrives[driveId])}
-            {anyDriveDirty}
-            saving={Boolean(savingDrives[driveId])}
-            deleting={deletingDriveId === driveId}
-            reordering={reorderingDrives}
-            {disabled}
-            sectionError={driveErrors[driveId] ?? ''}
-            fieldErrors={driveFieldErrors[driveId] ?? {}}
-            authSlot={driveAuthMap[driveId]}
-            onAuthAction={(action) => onAuthAction(driveId, action)}
-            onQrStatus={(status, confirmed) => onQrStatus?.(driveId, status, confirmed)}
-            onMove={(dir) => onMoveDrive(idx, dir)}
-            onDelete={() => onDeleteDrive(driveId)}
-            onSubmit={(e) => onSubmitDrive(driveId, e)}
-            onReset={() => onResetDrive(driveId)}
-          />
-        {/each}
-      </div>
-    {/if}
+    </header>
   </div>
+
+  {#if driveDrafts.length === 0}
+    <div class="s-surface drives-empty">
+      <p class="drives-empty-title">尚未配置媒体网盘</p>
+      <p class="drives-empty-sub">添加 123 云盘、115 网盘或夸克网盘后即可同步本地库与导入分享。</p>
+      <button
+        type="button"
+        class="btn btn-primary btn-sm"
+        {disabled}
+        onclick={onOpenCreate}
+      >
+        <Plus size={14} />
+        <span>立即添加网盘</span>
+      </button>
+    </div>
+  {:else}
+    <div class="drives-card-grid" data-testid="drives-card-grid">
+      {#each driveDrafts as drive, idx (drive.drive_id)}
+        {@const driveId = drive.drive_id}
+        <DriveCard
+          draft={drive}
+          index={idx}
+          total={driveDrafts.length}
+          dirty={Boolean(dirtyDrives[driveId])}
+          {anyDriveDirty}
+          saving={Boolean(savingDrives[driveId])}
+          deleting={deletingDriveId === driveId}
+          reordering={reorderingDrives}
+          {disabled}
+          authSlot={driveAuthMap[driveId]}
+          onEdit={() => onOpenDriveModal(driveId)}
+          onMove={(dir) => onMoveDrive(idx, dir)}
+          onDelete={() => onDeleteDrive(driveId)}
+        />
+      {/each}
+    </div>
+  {/if}
+
+  <DriveEditorDialog
+    {activeDriveModal}
+    bind:driveDrafts
+    {dirtyDrives}
+    {savingDrives}
+    {deletingDriveId}
+    {reorderingDrives}
+    {disabled}
+    {driveErrors}
+    {driveFieldErrors}
+    {driveAuthMap}
+    bind:createDraft
+    {createDirty}
+    {creatingDrive}
+    {createError}
+    {createFieldErrors}
+    onClose={onCloseDriveModal}
+    {onSubmitCreate}
+    {onAuthAction}
+    {onQrStatus}
+    {onSubmitDrive}
+    {onResetDrive}
+  />
 </section>
 
 <style>
-  .drives-column {
+  .drives-root {
     display: flex;
     flex-direction: column;
     gap: 16px;
-    min-width: 0;
   }
 
-  .drives-toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 10px 14px;
-    padding: 12px 16px;
-    border-radius: 10px;
-    border: 1px solid var(--color-bb-line);
-    background: var(--color-bb-surface);
+  .drives-toolbar-head {
+    border-bottom: none;
+    background: transparent;
   }
 
-  .drives-toolbar-note {
-    margin: 0;
-    font-size: 12.5px;
-    color: var(--color-bb-muted);
-  }
-
-  .drives-stack {
-    display: flex;
-    flex-direction: column;
+  .drives-card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
     gap: 16px;
+    align-items: stretch;
   }
 
   .drives-empty {
-    padding: 28px 20px;
-    text-align: center;
+    padding: 40px 24px;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
+    text-align: center;
+    gap: 10px;
   }
 
   .drives-empty-title {
     margin: 0;
-    font-size: 14px;
-    font-weight: 650;
-    color: #f8fafc;
+    font-size: 15px;
+    font-weight: 600;
+    color: #ffffff;
   }
 
   .drives-empty-sub {
     margin: 0 0 6px;
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--color-bb-muted);
+    max-width: 420px;
+  }
+
+  @media (max-width: 768px) {
+    .drives-card-grid {
+      grid-template-columns: 1fr;
+    }
   }
 </style>

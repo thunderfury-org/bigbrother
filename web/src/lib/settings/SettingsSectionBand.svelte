@@ -58,27 +58,7 @@
   const testDisabled = $derived(Boolean(disabled || testAction?.testing || saving || dirty));
 </script>
 
-<section {id} class="s-band">
-  <div class="s-meta">
-    <div class="s-meta-title-row">
-      <h3 class="s-meta-title">{title}</h3>
-    </div>
-    <div class="s-meta-badges">
-      <span
-        class="s-pill"
-        class:is-live={badge.kind === 'live'}
-        class:is-warn={badge.kind === 'restart'}
-        class:is-readonly={badge.kind === 'readonly'}
-      >
-        {badge.label}
-      </span>
-      {#if dirty}
-        <span class="s-pill is-dirty">未保存</span>
-      {/if}
-    </div>
-    <p class="s-meta-desc">{description}</p>
-  </div>
-
+<section {id} class="s-band-wrap">
   {#if formLabel}
     <form
       class="s-surface"
@@ -89,30 +69,47 @@
       onsubmit={onSubmit}
     >
       <fieldset class="s-fieldset" {disabled}>
-        {#if toggle}
-          <div class="toggle-bar">
-            <div class="toggle-meta">
-              <span class="toggle-title">{toggle.label}</span>
+        <header class="s-card-head">
+          <div class="s-card-head-main">
+            <div class="s-card-title-row">
+              <h3 class="s-card-title">{title}</h3>
+              <span
+                class="s-pill"
+                class:is-live={badge.kind === 'live'}
+                class:is-warn={badge.kind === 'restart'}
+                class:is-readonly={badge.kind === 'readonly'}
+              >
+                {badge.label}
+              </span>
+              {#if dirty}
+                <span class="s-pill is-dirty">未保存</span>
+              {/if}
+            </div>
+            <p class="s-card-desc">{description}</p>
+          </div>
+
+          {#if toggle}
+            <div class="s-card-head-right toggle-inline">
               <span class="toggle-state" class:is-on={toggle.checked}>
                 {toggle.checked ? '已启用' : '未启用'}
               </span>
+              <label class="bb-switch" for={toggle.id} title={toggle.label}>
+                <input
+                  id={toggle.id}
+                  type="checkbox"
+                  class="bb-switch-input"
+                  checked={toggle.checked}
+                  {disabled}
+                  aria-label={toggle.label}
+                  onchange={(e) => toggle.onChange(e.currentTarget.checked)}
+                />
+                <span class="bb-switch-track" aria-hidden="true">
+                  <span class="bb-switch-thumb"></span>
+                </span>
+              </label>
             </div>
-            <label class="bb-switch" for={toggle.id}>
-              <input
-                id={toggle.id}
-                type="checkbox"
-                class="bb-switch-input"
-                checked={toggle.checked}
-                {disabled}
-                aria-label={toggle.label}
-                onchange={(e) => toggle.onChange(e.currentTarget.checked)}
-              />
-              <span class="bb-switch-track" aria-hidden="true">
-                <span class="bb-switch-thumb"></span>
-              </span>
-            </label>
-          </div>
-        {/if}
+          {/if}
+        </header>
 
         <div class="s-surface-body" class:is-muted={bodyMuted}>
           {#if sectionError}
@@ -167,6 +164,15 @@
     </form>
   {:else}
     <article class="s-surface s-surface-readonly" aria-label={title}>
+      <header class="s-card-head">
+        <div class="s-card-head-main">
+          <div class="s-card-title-row">
+            <h3 class="s-card-title">{title}</h3>
+            <span class="s-pill is-readonly">{badge.label}</span>
+          </div>
+          <p class="s-card-desc">{description}</p>
+        </div>
+      </header>
       <div class="s-surface-body">
         {@render children()}
       </div>
@@ -175,32 +181,19 @@
 </section>
 
 <style>
-  .toggle-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 13px 20px;
-    background: rgba(10, 14, 20, 0.35);
-    border-bottom: 1px solid var(--color-bb-line);
+  .s-band-wrap {
+    min-width: 0;
   }
 
-  .toggle-meta {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-
-  .toggle-title {
-    font-size: 13px;
-    font-weight: 600;
-    color: #f8fafc;
+  .toggle-inline {
+    padding-top: 2px;
   }
 
   .toggle-state {
     font-size: 12px;
+    font-weight: 550;
     color: var(--color-bb-muted);
+    white-space: nowrap;
   }
 
   .toggle-state.is-on {
@@ -209,11 +202,5 @@
 
   .surface-error {
     margin-bottom: 0;
-  }
-
-  @media (max-width: 640px) {
-    .toggle-bar {
-      padding: 12px 16px;
-    }
   }
 </style>
