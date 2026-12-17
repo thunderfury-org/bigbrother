@@ -12,6 +12,7 @@ pub(crate) mod drive_auth;
 pub(crate) mod emby_proxy;
 pub(crate) mod integration_check;
 pub(crate) mod library;
+pub(crate) mod library_workbench;
 pub(crate) mod log;
 pub(crate) mod media;
 pub(crate) mod media_dirs;

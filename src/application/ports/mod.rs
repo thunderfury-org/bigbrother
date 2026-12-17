@@ -33,10 +33,11 @@ pub use library_update::{
 };
 pub use media_library::{
     CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
-    DriveFileSyncState, DriveFileUpsert, EpisodeSlotInput, LibraryFileMetadataInput,
-    LibraryFileRecord, LibraryFileWithDriveRecord, MediaEpisodeRecord, MediaEpisodeTree,
-    MediaItemRecord, MediaItemSummary, MediaItemTree, MediaItemUpsert, MediaLibraryRepo,
-    MediaLibraryRepository, MediaSeasonRecord, MediaSeasonTree, ReconcileInventoryResult,
+    DriveFileSyncState, DriveFileUpsert, DriveSyncStateRecord, DriveSyncStateUpsert,
+    EpisodeSlotInput, LibraryFileMetadataInput, LibraryFileRecord, LibraryFileWithDriveRecord,
+    MediaEpisodeRecord, MediaEpisodeTree, MediaItemCatalogRow, MediaItemRecord, MediaItemSummary,
+    MediaItemTree, MediaItemUpsert, MediaLibraryRepo, MediaLibraryRepository, MediaSeasonRecord,
+    MediaSeasonTree, PersistedDriveSyncStatus, ReconcileInventoryResult,
 };
 pub use notify::{Message, MessageSender};
 pub use share::{ShareResolver, ShareResolverHandle};

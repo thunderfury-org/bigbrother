@@ -11,8 +11,8 @@ use super::{SeaOrmMediaLibraryRepository, queries::SQLITE_IN_CHUNK_SIZE};
 use crate::{
     application::ports::{
         CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
-        DriveFileSyncState, DriveFileUpsert, LibraryFileWithDriveRecord, MediaItemUpsert,
-        ReconcileInventoryResult,
+        DriveFileSyncState, DriveFileUpsert, DriveSyncStateRecord, DriveSyncStateUpsert,
+        LibraryFileWithDriveRecord, MediaItemUpsert, ReconcileInventoryResult,
     },
     domain::{
         library::{LibraryFileRole, path_mapping::normalize_remote_path},
@@ -21,10 +21,13 @@ use crate::{
     error::{AppError, AppResult},
     infrastructure::entity::{
         media_library::{
-            drive_file_active_model, drive_file_to_record, escape_like_pattern,
-            library_file_to_record, map_db_err, media_item_to_record, to_i32, to_u32,
+            drive_file_active_model, drive_file_to_record, drive_sync_state_active_model,
+            drive_sync_state_to_record, escape_like_pattern, library_file_to_record, map_db_err,
+            media_item_to_record, to_i32, to_u32,
         },
-        model::{drive_file, library_file, media_episode, media_item, media_season},
+        model::{
+            drive_file, drive_sync_state, library_file, media_episode, media_item, media_season,
+        },
     },
 };
 
@@ -380,44 +383,9 @@ impl SeaOrmMediaLibraryRepository {
 
     pub(super) async fn prune_empty_media_nodes_impl(&self) -> AppResult<u64> {
         let txn = self.db.begin().await?;
-        let ep_res = txn
-            .execute_unprepared(
-                r#"
-                DELETE FROM "media_episode"
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM "library_file"
-                    WHERE "library_file"."media_episode_id" = "media_episode"."id"
-                )
-                "#,
-            )
-            .await
-            .map_err(map_db_err)?;
-        let season_res = txn
-            .execute_unprepared(
-                r#"
-                DELETE FROM "media_season"
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM "media_episode"
-                    WHERE "media_episode"."media_season_id" = "media_season"."id"
-                )
-                "#,
-            )
-            .await
-            .map_err(map_db_err)?;
-        let item_res = txn
-            .execute_unprepared(
-                r#"
-                DELETE FROM "media_item"
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM "library_file"
-                    WHERE "library_file"."media_item_id" = "media_item"."id"
-                )
-                "#,
-            )
-            .await
-            .map_err(map_db_err)?;
+        let pruned = prune_empty_media_nodes_in_txn(&txn).await?;
         txn.commit().await?;
-        Ok(ep_res.rows_affected() + season_res.rows_affected() + item_res.rows_affected())
+        Ok(pruned)
     }
 
     pub(super) async fn delete_media_item_impl(
@@ -433,35 +401,229 @@ impl SeaOrmMediaLibraryRepository {
             .all(&txn)
             .await?;
 
-        let mut bound_drive_files = Vec::new();
-        for chunk in drive_file_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
-            let rows = drive_file::Entity::find()
-                .filter(drive_file::Column::Id.is_in(chunk.iter().copied()))
-                .order_by_asc(drive_file::Column::Id)
-                .all(&txn)
-                .await?;
-            for row in rows {
-                bound_drive_files.push(drive_file_to_record(row)?);
-            }
-        }
-        bound_drive_files.sort_by_key(|df| df.id);
+        let bound_drive_files = load_drive_files_by_ids(&txn, &drive_file_ids).await?;
 
         media_item::Entity::delete_by_id(media_item_id)
             .exec(&txn)
             .await
             .map_err(map_db_err)?;
 
-        for chunk in drive_file_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
-            drive_file::Entity::delete_many()
-                .filter(drive_file::Column::Id.is_in(chunk.iter().copied()))
-                .exec(&txn)
-                .await
-                .map_err(map_db_err)?;
-        }
+        delete_drive_files_by_ids(&txn, &drive_file_ids).await?;
 
         txn.commit().await?;
         Ok(bound_drive_files)
     }
+
+    pub(super) async fn upsert_drive_sync_states_impl(
+        &self,
+        records: &[DriveSyncStateUpsert],
+    ) -> AppResult<Vec<DriveSyncStateRecord>> {
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let now = Utc::now();
+        let txn = self.db.begin().await?;
+        let on_conflict = OnConflict::columns([drive_sync_state::Column::DriveId])
+            .update_columns([
+                drive_sync_state::Column::Status,
+                drive_sync_state::Column::StartedAt,
+                drive_sync_state::Column::FinishedAt,
+                drive_sync_state::Column::Error,
+                drive_sync_state::Column::ScannedFiles,
+                drive_sync_state::Column::ScannedDirs,
+                drive_sync_state::Column::UpsertedFiles,
+                drive_sync_state::Column::PrunedFiles,
+                drive_sync_state::Column::StrmCreated,
+                drive_sync_state::Column::StrmModified,
+                drive_sync_state::Column::StrmDeleted,
+                drive_sync_state::Column::StrmUnchanged,
+                drive_sync_state::Column::SkippedUnmatched,
+                drive_sync_state::Column::UpdatedAt,
+            ])
+            .to_owned();
+
+        let mut models = Vec::with_capacity(records.len());
+        for record in records {
+            models.push(drive_sync_state_active_model(record, now)?);
+        }
+        drive_sync_state::Entity::insert_many(models)
+            .on_conflict(on_conflict)
+            .exec(&txn)
+            .await
+            .map_err(map_db_err)?;
+
+        let drive_ids: Vec<String> = records.iter().map(|r| r.drive_id.clone()).collect();
+        let rows = drive_sync_state::Entity::find()
+            .filter(drive_sync_state::Column::DriveId.is_in(drive_ids))
+            .order_by_asc(drive_sync_state::Column::DriveId)
+            .all(&txn)
+            .await?;
+        txn.commit().await?;
+
+        rows.into_iter().map(drive_sync_state_to_record).collect()
+    }
+
+    pub(super) async fn delete_media_season_impl(
+        &self,
+        media_item_id: i64,
+        season_number: u32,
+    ) -> AppResult<Vec<DriveFileRecord>> {
+        let season_i32 = to_i32(season_number, "season_number")?;
+        let txn = self.db.begin().await?;
+        let Some(season) = media_season::Entity::find()
+            .filter(media_season::Column::MediaItemId.eq(media_item_id))
+            .filter(media_season::Column::SeasonNumber.eq(season_i32))
+            .one(&txn)
+            .await?
+        else {
+            txn.commit().await?;
+            return Ok(Vec::new());
+        };
+
+        let ep_ids = media_episode::Entity::find()
+            .filter(media_episode::Column::MediaSeasonId.eq(season.id))
+            .select_only()
+            .column(media_episode::Column::Id)
+            .into_tuple::<i64>()
+            .all(&txn)
+            .await?;
+
+        let mut drive_file_ids = Vec::new();
+        for chunk in ep_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let ids = library_file::Entity::find()
+                .filter(library_file::Column::MediaEpisodeId.is_in(chunk.iter().copied()))
+                .select_only()
+                .column(library_file::Column::ActiveDriveFileId)
+                .into_tuple::<i64>()
+                .all(&txn)
+                .await?;
+            drive_file_ids.extend(ids);
+        }
+
+        let bound_drive_files = load_drive_files_by_ids(&txn, &drive_file_ids).await?;
+        media_season::Entity::delete_by_id(season.id)
+            .exec(&txn)
+            .await
+            .map_err(map_db_err)?;
+        delete_drive_files_by_ids(&txn, &drive_file_ids).await?;
+        prune_empty_media_nodes_in_txn(&txn).await?;
+
+        txn.commit().await?;
+        Ok(bound_drive_files)
+    }
+
+    pub(super) async fn delete_media_episode_impl(
+        &self,
+        media_item_id: i64,
+        season_number: u32,
+        episode_number: u32,
+    ) -> AppResult<Vec<DriveFileRecord>> {
+        let season_i32 = to_i32(season_number, "season_number")?;
+        let ep_i32 = to_i32(episode_number, "episode_number")?;
+        let txn = self.db.begin().await?;
+        let Some(episode) = media_episode::Entity::find()
+            .filter(media_episode::Column::MediaItemId.eq(media_item_id))
+            .filter(media_episode::Column::SeasonNumber.eq(season_i32))
+            .filter(media_episode::Column::EpisodeNumber.eq(ep_i32))
+            .one(&txn)
+            .await?
+        else {
+            txn.commit().await?;
+            return Ok(Vec::new());
+        };
+
+        let drive_file_ids = library_file::Entity::find()
+            .filter(library_file::Column::MediaEpisodeId.eq(episode.id))
+            .select_only()
+            .column(library_file::Column::ActiveDriveFileId)
+            .into_tuple::<i64>()
+            .all(&txn)
+            .await?;
+
+        let bound_drive_files = load_drive_files_by_ids(&txn, &drive_file_ids).await?;
+        media_episode::Entity::delete_by_id(episode.id)
+            .exec(&txn)
+            .await
+            .map_err(map_db_err)?;
+        delete_drive_files_by_ids(&txn, &drive_file_ids).await?;
+        prune_empty_media_nodes_in_txn(&txn).await?;
+
+        txn.commit().await?;
+        Ok(bound_drive_files)
+    }
+}
+
+async fn prune_empty_media_nodes_in_txn<C: ConnectionTrait>(txn: &C) -> AppResult<u64> {
+    let ep_res = txn
+        .execute_unprepared(
+            r#"
+            DELETE FROM "media_episode"
+            WHERE NOT EXISTS (
+                SELECT 1 FROM "library_file"
+                WHERE "library_file"."media_episode_id" = "media_episode"."id"
+            )
+            "#,
+        )
+        .await
+        .map_err(map_db_err)?;
+    let season_res = txn
+        .execute_unprepared(
+            r#"
+            DELETE FROM "media_season"
+            WHERE NOT EXISTS (
+                SELECT 1 FROM "media_episode"
+                WHERE "media_episode"."media_season_id" = "media_season"."id"
+            )
+            "#,
+        )
+        .await
+        .map_err(map_db_err)?;
+    let item_res = txn
+        .execute_unprepared(
+            r#"
+            DELETE FROM "media_item"
+            WHERE NOT EXISTS (
+                SELECT 1 FROM "library_file"
+                WHERE "library_file"."media_item_id" = "media_item"."id"
+            )
+            "#,
+        )
+        .await
+        .map_err(map_db_err)?;
+    Ok(ep_res.rows_affected() + season_res.rows_affected() + item_res.rows_affected())
+}
+
+async fn load_drive_files_by_ids<C: ConnectionTrait>(
+    txn: &C,
+    drive_file_ids: &[i64],
+) -> AppResult<Vec<DriveFileRecord>> {
+    let mut bound_drive_files = Vec::new();
+    for chunk in drive_file_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+        let rows = drive_file::Entity::find()
+            .filter(drive_file::Column::Id.is_in(chunk.iter().copied()))
+            .order_by_asc(drive_file::Column::Id)
+            .all(txn)
+            .await?;
+        for row in rows {
+            bound_drive_files.push(drive_file_to_record(row)?);
+        }
+    }
+    bound_drive_files.sort_by_key(|df| df.id);
+    Ok(bound_drive_files)
+}
+
+async fn delete_drive_files_by_ids<C: ConnectionTrait>(
+    txn: &C,
+    drive_file_ids: &[i64],
+) -> AppResult<()> {
+    for chunk in drive_file_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+        drive_file::Entity::delete_many()
+            .filter(drive_file::Column::Id.is_in(chunk.iter().copied()))
+            .exec(txn)
+            .await
+            .map_err(map_db_err)?;
+    }
+    Ok(())
 }
 
 async fn batch_upsert_drive_files<C: ConnectionTrait>(

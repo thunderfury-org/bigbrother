@@ -313,6 +313,10 @@ impl BusinessRuntime {
         Arc::new(self.dynamic_library_gateway())
     }
 
+    pub(crate) fn snapshot_drive_registry(&self) -> DriveRegistryHandle {
+        self.snapshot_library().to_drive_registry()
+    }
+
     pub(crate) fn clear_drive_dir_cache(&self, drive_id: &str) {
         self.write_library_snapshot(|snap| {
             if let Some(entry) = snap.drives_by_id.get_mut(drive_id) {

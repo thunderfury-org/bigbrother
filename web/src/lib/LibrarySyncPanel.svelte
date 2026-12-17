@@ -1,9 +1,8 @@
 <script lang="ts">
   import AlertTriangle from '@lucide/svelte/icons/triangle-alert';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
-  import type { DriveConfigView, LibrarySyncStatus } from './api';
-  import { formatSize } from './importDisplay';
-  import { formatConflictTarget } from './mediaDisplay';
+  import type { DriveConfigView, DriveSyncOutcome, LibrarySyncStatus } from './api';
+  import { formatSyncStatusLabel } from './mediaDisplay';
   import { driveProviderLabel, sortDrivesForDisplay } from './settingsState';
 
   interface Props {
@@ -17,6 +16,7 @@
     onCancelConfirm: () => void;
     onConfirmSync: () => void;
     onSyncSingleDrive: (driveId: string) => void;
+    onOpenAnomalies?: (tab: 'shadowed' | 'orphans') => void;
   }
 
   let {
@@ -30,14 +30,64 @@
     onCancelConfirm,
     onConfirmSync,
     onSyncSingleDrive,
+    onOpenAnomalies,
   }: Props = $props();
 
   const enabledDrives = $derived(sortDrivesForDisplay(configuredDrives).filter((d) => d.enabled));
-  const driveOutcomes = $derived(syncStatus?.drives ?? []);
-  const conflicts = $derived(syncStatus?.conflicts ?? []);
-  const conflictCount = $derived(syncStatus?.conflict_count ?? conflicts.length);
 
-  function formatSyncTime(value: string | null): string {
+  const mergedDrives = $derived.by<DriveSyncOutcome[]>(() => {
+    const outcomes = syncStatus?.drives ?? [];
+    if (outcomes.length === 0) {
+      return enabledDrives.map((d) => ({
+        drive_id: d.id,
+        drive_name: d.name || d.id,
+        provider: d.provider,
+        priority: d.priority,
+        status: 'idle',
+        started_at: null,
+        finished_at: null,
+        scanned_files: 0,
+        scanned_dirs: 0,
+        upserted_files: 0,
+        pruned_files: 0,
+        error: null,
+      }));
+    }
+    const outcomeIds = new Set(outcomes.map((o) => o.drive_id));
+    const missingEnabled: DriveSyncOutcome[] = enabledDrives
+      .filter((d) => !outcomeIds.has(d.id))
+      .map((d) => ({
+        drive_id: d.id,
+        drive_name: d.name || d.id,
+        provider: d.provider,
+        priority: d.priority,
+        status: 'idle',
+        started_at: null,
+        finished_at: null,
+        scanned_files: 0,
+        scanned_dirs: 0,
+        upserted_files: 0,
+        pruned_files: 0,
+        error: null,
+      }));
+    return [...outcomes, ...missingEnabled];
+  });
+
+  const overallStatus = $derived(syncStatus?.status ?? 'idle');
+  const hasDriveFailure = $derived(mergedDrives.some((d) => d.status === 'failed'));
+  const conflictCount = $derived(
+    syncStatus?.conflict_count ?? syncStatus?.conflicts?.length ?? 0,
+  );
+  const shadowedCount = $derived(syncStatus?.shadowed_count ?? conflictCount);
+  const orphanCount = $derived(syncStatus?.orphan_count ?? 0);
+  const hasAnomalies = $derived(
+    conflictCount > 0 || shadowedCount > 0 || orphanCount > 0 || (syncStatus?.conflicts?.length ?? 0) > 0,
+  );
+  const showExpandedBanner = $derived(
+    overallStatus === 'running' || overallStatus === 'failed' || hasDriveFailure,
+  );
+
+  function formatSyncTime(value: string | null | undefined): string {
     if (!value) return '';
     const parsed = new Date(value);
     if (Number.isNaN(parsed.getTime())) return value;
@@ -47,24 +97,23 @@
   function targetDriveLabel(driveId: string): string {
     return (
       configuredDrives.find((d) => d.id === driveId)?.name.trim() ||
-      driveOutcomes.find((d) => d.drive_id === driveId)?.drive_name.trim() ||
+      mergedDrives.find((d) => d.drive_id === driveId)?.drive_name.trim() ||
       driveId
     );
   }
 
-  function syncSummary(status: LibrarySyncStatus): string {
+  function providerOf(outcome: DriveSyncOutcome): string {
+    const provider =
+      outcome.provider ?? configuredDrives.find((d) => d.id === outcome.drive_id)?.provider;
+    return provider ? driveProviderLabel(provider) : '';
+  }
+
+  function strmSummary(status: LibrarySyncStatus): string {
     const base = `新建 ${status.created} · 更新 ${status.modified} · 删除 ${status.deleted} · 未变化 ${status.unchanged}`;
     if ((status.skipped_unmatched ?? 0) > 0) {
       return `${base} · 跳过未匹配 ${status.skipped_unmatched}`;
     }
     return base;
-  }
-
-  function candidateWinnerDriveName(
-    winnerDriveId: string,
-    candidates: { drive_id: string; drive_name: string }[],
-  ): string {
-    return candidates.find((c) => c.drive_id === winnerDriveId)?.drive_name || winnerDriveId;
   }
 </script>
 
@@ -116,108 +165,122 @@
   </div>
 {/if}
 
-{#if syncStatus && (syncStatus.status !== 'idle' || driveOutcomes.length > 0 || enabledDrives.length > 0)}
+{#if syncStatus || mergedDrives.length > 0}
   <section class="panel sync-panel" aria-label="多网盘同步状态">
-    <div class="panel-header">
-      <h2 class="panel-title sync-title-row">
-        <span>本地库同步状态</span>
-        {#if syncStatus.status === 'running'}
-          <span class="status status-running"><span class="pulse-dot"></span>同步中</span>
-        {:else if syncStatus.status === 'succeeded'}
-          <span class="status status-succeeded"><span class="pulse-dot"></span>已完成</span>
-        {:else if syncStatus.status === 'failed'}
-          <span class="status status-failed"><span class="pulse-dot"></span>失败</span>
-        {:else}
-          <span class="status status-skipped"><span class="pulse-dot"></span>待同步</span>
+    <div class="sync-strip-head">
+      <div class="sync-strip-title">
+        <span class="panel-title">多盘同步态势</span>
+        <span
+          class="status"
+          class:status-running={overallStatus === 'running'}
+          class:status-succeeded={overallStatus === 'succeeded'}
+          class:status-failed={overallStatus === 'failed'}
+          class:status-skipped={overallStatus === 'idle'}
+        >
+          <span class="pulse-dot"></span>
+          {formatSyncStatusLabel(overallStatus)}
+        </span>
+        {#if syncStatus?.target_drive_id}
+          <span class="tag">单盘：{targetDriveLabel(syncStatus.target_drive_id)}</span>
         {/if}
-      </h2>
-      {#if syncStatus.finished_at || syncStatus.started_at}
+        {#if syncStatus && overallStatus === 'succeeded'}
+          <span class="sync-strm-inline">
+            <span class="summary-kicker">本地 STRM 变更：</span>
+            <span class="mono">{strmSummary(syncStatus)}</span>
+          </span>
+        {/if}
+      </div>
+      {#if syncStatus?.finished_at || syncStatus?.started_at}
         <span class="cell-sub mono">
           {formatSyncTime(syncStatus.finished_at ?? syncStatus.started_at)}
         </span>
       {/if}
     </div>
 
-    {#if syncStatus.status === 'running'}
-      <p class="confirm-copy">
-        正在同步{syncStatus.target_drive_id
-          ? `「${targetDriveLabel(syncStatus.target_drive_id)}」`
-          : '全部启用网盘'}{syncStatus.started_at
-          ? `，开始于 ${formatSyncTime(syncStatus.started_at)}`
-          : '…'}
-      </p>
-    {:else if syncStatus.status === 'succeeded'}
-      <p class="confirm-copy">
-        {syncStatus.target_drive_id
-          ? `单盘同步 · ${targetDriveLabel(syncStatus.target_drive_id)}`
-          : '全盘同步'}：{syncSummary(syncStatus)}
-      </p>
-    {:else if syncStatus.status === 'failed'}
-      <div class="banner banner-error" style="margin-bottom: 10px;">
-        同步失败：{syncStatus.error || '未知错误'}
+    {#if showExpandedBanner}
+      <div class="sync-strm-summary">
+        {#if overallStatus === 'running'}
+          <span>
+            正在同步{syncStatus?.target_drive_id
+              ? `「${targetDriveLabel(syncStatus.target_drive_id)}」`
+              : '全部启用网盘'}{syncStatus?.started_at
+              ? `（开始于 ${formatSyncTime(syncStatus.started_at)}）`
+              : '…'}
+          </span>
+        {:else if overallStatus === 'failed'}
+          <div class="banner banner-error" style="margin-bottom: 0; width: 100%;">
+            同步失败：{syncStatus?.error || '未知错误'}
+          </div>
+        {:else if hasDriveFailure}
+          <div class="banner banner-error" style="margin-bottom: 0; width: 100%;">
+            部分网盘同步失败，请检查下方对应网盘错误信息。
+          </div>
+        {/if}
       </div>
-    {:else}
-      <p class="confirm-copy">尚未触发同步，可点击右上角「同步本地库」或按单个网盘增量对账。</p>
     {/if}
 
-    {#if driveOutcomes.length > 0}
-      <div class="drive-outcome-list">
-        {#each driveOutcomes as outcome (outcome.drive_id)}
-          <div class="drive-outcome-row" data-testid={`sync-drive-${outcome.drive_id}`}>
-            <div class="drive-outcome-main">
-              <div class="drive-outcome-head">
+    {#if mergedDrives.length > 0}
+      <div class="drive-strip-grid">
+        {#each mergedDrives as outcome (outcome.drive_id)}
+          {@const providerLabel = providerOf(outcome)}
+          {@const driveTime = formatSyncTime(outcome.finished_at ?? outcome.started_at)}
+          <div class="drive-outcome-card" data-testid={`sync-drive-${outcome.drive_id}`}>
+            <div class="drive-outcome-top">
+              <div class="drive-outcome-title">
                 <strong class="drive-outcome-name">{outcome.drive_name || outcome.drive_id}</strong>
+                {#if providerLabel}
+                  <span class="tag">{providerLabel}</span>
+                {/if}
                 <span class="tag mono">优先级 {outcome.priority}</span>
                 <span
                   class="status"
+                  class:status-running={outcome.status === 'running'}
                   class:status-succeeded={outcome.status === 'succeeded'}
                   class:status-failed={outcome.status === 'failed'}
+                  class:status-skipped={outcome.status === 'idle'}
                 >
                   <span class="pulse-dot"></span>
-                  {outcome.status === 'succeeded' ? '成功' : '失败'}
+                  {outcome.status === 'succeeded'
+                    ? '成功'
+                    : outcome.status === 'failed'
+                      ? '失败'
+                      : outcome.status === 'running'
+                        ? '同步中'
+                        : '待同步'}
                 </span>
               </div>
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm shrink-0 whitespace-nowrap"
+                disabled={syncing}
+                onclick={() => onSyncSingleDrive(outcome.drive_id)}
+              >
+                <RefreshCw size={12} />
+                <span>仅同步此盘</span>
+              </button>
+            </div>
+
+            {#if outcome.status !== 'idle' || outcome.scanned_files > 0}
               <div class="drive-outcome-metrics mono">
-                <span>扫描 {outcome.scanned_files}</span>
-                <span>更新 {outcome.upserted_files}</span>
+                <span>扫描 {outcome.scanned_files} 文件</span>
+                {#if outcome.scanned_dirs !== undefined && outcome.scanned_dirs > 0}
+                  <span>{outcome.scanned_dirs} 目录</span>
+                {/if}
+                <span>入库 {outcome.upserted_files}</span>
                 <span>清理 {outcome.pruned_files}</span>
+                {#if driveTime}
+                  <span class="drive-time">{driveTime}</span>
+                {/if}
               </div>
-              {#if outcome.error}
-                <p class="drive-outcome-error">{outcome.error}</p>
-              {/if}
-            </div>
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              disabled={syncing}
-              onclick={() => onSyncSingleDrive(outcome.drive_id)}
-            >
-              <RefreshCw size={12} />
-              <span>仅同步此盘</span>
-            </button>
-          </div>
-        {/each}
-      </div>
-    {:else if enabledDrives.length > 0}
-      <div class="drive-outcome-list">
-        {#each enabledDrives as drive (drive.id)}
-          <div class="drive-outcome-row" data-testid={`sync-drive-${drive.id}`}>
-            <div class="drive-outcome-main">
-              <div class="drive-outcome-head">
-                <strong class="drive-outcome-name">{drive.name || drive.id}</strong>
-                <span class="tag">{driveProviderLabel(drive.provider)}</span>
-                <span class="tag mono">优先级 {drive.priority}</span>
+            {:else}
+              <div class="drive-outcome-metrics">
+                <span>暂无同步记录</span>
               </div>
-            </div>
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              disabled={syncing}
-              onclick={() => onSyncSingleDrive(drive.id)}
-            >
-              <RefreshCw size={12} />
-              <span>仅同步此盘</span>
-            </button>
+            {/if}
+
+            {#if outcome.error}
+              <p class="drive-outcome-error">{outcome.error}</p>
+            {/if}
           </div>
         {/each}
       </div>
@@ -225,47 +288,30 @@
   </section>
 {/if}
 
-{#if conflictCount > 0 || conflicts.length > 0}
-  <section class="panel conflict-panel" aria-label="跨网盘重复文件冲突">
-    <div class="panel-header">
-      <h2 class="panel-title conflict-title">
-        <AlertTriangle size={16} />
-        <span>检测到 {conflictCount} 处跨网盘重复文件冲突</span>
-      </h2>
-    </div>
-    <p class="conflict-note">
-      已按网盘优先级与文件规格自动保留本地 1:1 绑定，不会自动删除远程网盘中的重复文件。
-    </p>
-    {#if conflicts.length > 0}
-      <div class="conflict-list">
-        {#each conflicts as conflict, idx (`${conflict.tmdb_id}-${conflict.file_role}-${idx}`)}
-          <article class="conflict-card">
-            <div class="conflict-card-head">
-              <strong>{formatConflictTarget(conflict)}</strong>
-              <span class="tag">
-                已选用：{candidateWinnerDriveName(conflict.winner_drive_id, conflict.candidates)}
-              </span>
-            </div>
-            <div class="conflict-winner mono">
-              本地映射：{conflict.winner_logical_rel_path}（{formatSize(conflict.winner_size)}）
-            </div>
-            <ul class="conflict-candidates">
-              {#each conflict.candidates as candidate (`${candidate.drive_id}-${candidate.remote_path}`)}
-                <li class:is-winner={candidate.drive_id === conflict.winner_drive_id}>
-                  <span class="candidate-badge">
-                    {candidate.drive_id === conflict.winner_drive_id ? '生效中' : '未选用'}
-                  </span>
-                  <span class="candidate-drive">
-                    {candidate.drive_name}（优先级 {candidate.drive_priority}）
-                  </span>
-                  <span class="mono candidate-path">{candidate.remote_path}</span>
-                  <span class="mono candidate-size">{formatSize(candidate.size)}</span>
-                </li>
-              {/each}
-            </ul>
-          </article>
-        {/each}
+{#if hasAnomalies}
+  <section class="banner banner-warn conflict-strip" aria-label="跨网盘重复文件冲突">
+    <AlertTriangle size={16} class="shrink-0 mt-0.5" />
+    <div class="conflict-strip-body">
+      <div class="conflict-strip-headline">
+        {#if conflictCount > 0 || shadowedCount > 0}
+          <strong>检测到 {Math.max(conflictCount, shadowedCount)} 处跨网盘重复文件冲突</strong>
+        {/if}
+        {#if orphanCount > 0}
+          <strong>另有 {orphanCount} 个孤立异常文件</strong>
+        {/if}
       </div>
+      <p class="conflict-strip-note">
+        已按网盘优先级与文件规格自动保留本地 1:1 绑定，不会自动删除远程网盘中的重复文件。
+      </p>
+    </div>
+    {#if onOpenAnomalies}
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm shrink-0"
+        onclick={() => onOpenAnomalies(shadowedCount > 0 ? 'shadowed' : 'orphans')}
+      >
+        查看异常治理
+      </button>
     {/if}
   </section>
 {/if}
@@ -303,38 +349,80 @@
     margin-top: 12px;
   }
 
-  .drive-outcome-list {
+  .sync-panel {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    margin-top: 12px;
+    padding: 10px 14px;
   }
 
-  .drive-outcome-row {
+  .sync-strip-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
     flex-wrap: wrap;
-    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .sync-strip-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .sync-strm-inline {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--color-bb-muted);
+  }
+
+  .sync-strm-summary {
+    font-size: 12px;
+    color: var(--color-bb-muted);
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .summary-kicker {
+    font-weight: 650;
+    color: #cbd5e1;
+  }
+
+  .drive-strip-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 8px;
+  }
+
+  .drive-outcome-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
     border-radius: 7px;
     border: 1px solid var(--color-bb-line);
     background: rgba(10, 14, 20, 0.55);
   }
 
-  .drive-outcome-main {
+  .drive-outcome-top {
     display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-    flex: 1;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
   }
 
-  .drive-outcome-head {
+  .drive-outcome-title {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 5px;
+    min-width: 0;
   }
 
   .drive-outcome-name {
@@ -345,109 +433,45 @@
   .drive-outcome-metrics {
     display: flex;
     flex-wrap: wrap;
-    gap: 12px;
+    gap: 10px;
     font-size: 12px;
     color: var(--color-bb-muted);
   }
 
+  .drive-time {
+    margin-left: auto;
+    color: var(--color-bb-subtle);
+  }
+
   .drive-outcome-error {
-    margin: 2px 0 0;
+    margin: 0;
     font-size: 12px;
     color: #fda4af;
     overflow-wrap: anywhere;
   }
 
-  .conflict-panel {
-    border-color: rgba(245, 158, 11, 0.35);
-    background: rgba(245, 158, 11, 0.06);
-  }
-
-  .conflict-title {
-    margin: 0;
-    color: #fbbf24;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .conflict-note {
-    margin: 0 0 12px;
-    font-size: 13px;
-    line-height: 1.55;
-    color: #fde68a;
-  }
-
-  .conflict-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .conflict-card {
-    padding: 12px 14px;
-    border-radius: 7px;
-    border: 1px solid rgba(245, 158, 11, 0.24);
-    background: rgba(10, 14, 20, 0.65);
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .conflict-card-head {
-    display: flex;
+  .conflict-strip {
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 8px;
-    font-size: 13px;
-    color: #ffffff;
+    gap: 10px;
   }
 
-  .conflict-winner {
-    font-size: 12px;
-    color: #cbd5e1;
-    overflow-wrap: anywhere;
+  .conflict-strip-body {
+    flex: 1;
+    min-width: 220px;
   }
 
-  .conflict-candidates {
-    margin: 4px 0 0;
-    padding: 0;
-    list-style: none;
+  .conflict-strip-headline {
     display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-
-  .conflict-candidates li {
-    display: flex;
-    align-items: center;
     flex-wrap: wrap;
     gap: 8px;
+    font-size: 13px;
+  }
+
+  .conflict-strip-note {
+    margin: 2px 0 0;
     font-size: 12px;
-    color: var(--color-bb-muted);
-    padding: 5px 8px;
-    border-radius: 5px;
-    background: rgba(255, 255, 255, 0.03);
-  }
-
-  .conflict-candidates li.is-winner {
-    color: #d1fae5;
-    background: rgba(16, 185, 129, 0.08);
-  }
-
-  .candidate-badge {
-    font-weight: 650;
-    font-size: 11px;
-    padding: 1px 6px;
-    border-radius: 4px;
-    border: 1px solid var(--color-bb-line);
-  }
-
-  .candidate-path {
-    overflow-wrap: anywhere;
-  }
-
-  .candidate-size {
-    margin-left: auto;
+    color: #fde68a;
   }
 </style>

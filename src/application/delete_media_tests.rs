@@ -11,7 +11,7 @@ use crate::application::import_local_store::ImportLocalStore;
 use crate::application::ports::media_library::test_support::InMemoryMediaLibraryRepo;
 use crate::application::ports::media_library::{
     DriveFileRecord, DriveFileSyncState, MediaEpisodeRecord, MediaEpisodeTree, MediaItemTree,
-    MediaSeasonRecord, MediaSeasonTree,
+    MediaLibraryRepository, MediaSeasonRecord, MediaSeasonTree,
 };
 use crate::application::ports::{
     DriveRegistry, FileStore, LibraryGateway, LibraryMediaUpdate, LibraryMediaUpdateKind,
@@ -919,4 +919,291 @@ async fn transfer_workflow_import_and_delete_are_mutually_exclusive_on_media_key
     delete_task.await.unwrap();
     assert_eq!(delete_done.load(Ordering::SeqCst), 1);
     assert_eq!(repo.deleted_media_item_ids(), vec![1]);
+}
+
+#[tokio::test]
+async fn delete_episode_and_season_preserve_siblings_and_prune_empty_ancestors() {
+    let repo = InMemoryMediaLibraryRepo::default();
+    repo.seed_tree(multi_drive_tv_tree(2));
+    repo.seed_drive_dir(
+        "pan123-main",
+        "/MediaA/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01",
+        "dir-a-s1",
+    );
+    repo.seed_drive_dir(
+        "pan115-alt",
+        "/MediaB/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01",
+        "dir-b-s1",
+    );
+    repo.seed_drive_dir(
+        "pan115-alt",
+        "/MediaB/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}",
+        "dir-b-bb",
+    );
+
+    let mut children_a = HashMap::new();
+    children_a.insert(
+        "dir-a-s1".to_owned(),
+        vec![LibraryFile {
+            file_id: "r-ep1-vid".to_owned(),
+            file_name: "S01E01.mkv".to_owned(),
+            is_dir: false,
+            size: 100,
+            hash: String::new(),
+            provider_meta_json: None,
+        }],
+    );
+    let mut children_b = HashMap::new();
+    children_b.insert(
+        "dir-b-s1".to_owned(),
+        vec![
+            LibraryFile {
+                file_id: "r-ep2-vid".to_owned(),
+                file_name: "S01E02.mkv".to_owned(),
+                is_dir: false,
+                size: 100,
+                hash: String::new(),
+                provider_meta_json: None,
+            },
+            LibraryFile {
+                file_id: "r-ep2-sub".to_owned(),
+                file_name: "S01E02.zh.srt".to_owned(),
+                is_dir: false,
+                size: 10,
+                hash: String::new(),
+                provider_meta_json: None,
+            },
+        ],
+    );
+    children_b.insert(
+        "dir-b-bb".to_owned(),
+        vec![LibraryFile {
+            file_id: "dir-b-s1".to_owned(),
+            file_name: "Season 01".to_owned(),
+            is_dir: true,
+            size: 0,
+            hash: String::new(),
+            provider_meta_json: None,
+        }],
+    );
+
+    let gw_a = FakeLibraryGateway {
+        children: Arc::new(Mutex::new(children_a)),
+        ..Default::default()
+    };
+    let gw_b = FakeLibraryGateway {
+        children: Arc::new(Mutex::new(children_b)),
+        ..Default::default()
+    };
+    let registry = FakeDriveRegistry::with_drives(vec![
+        registered_drive(
+            "pan123-main",
+            "主 123 盘",
+            DriveProviderKind::Pan123,
+            "/MediaA",
+            gw_a.clone(),
+        ),
+        registered_drive(
+            "pan115-alt",
+            "备用 115",
+            DriveProviderKind::Pan115,
+            "/MediaB",
+            gw_b.clone(),
+        ),
+    ]);
+    let file_store = RecordingFileStore::default();
+    let notifier = RecordingLibraryUpdateNotifier::default();
+    let service = DeleteMediaService::new(
+        Arc::new(repo.clone()),
+        Arc::new(registry),
+        LibraryLockCoordinator::new(),
+        Arc::new(file_store.clone()),
+        "/local",
+        Arc::new(notifier.clone()),
+    );
+
+    // 1. Delete S01E01 only -> S01E02 & Season 01 stay alive.
+    service
+        .delete_media_items(&[DeleteMediaTarget::Episode {
+            media_item_id: 2,
+            season_number: 1,
+            episode_number: 1,
+        }])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        gw_a.trashed.lock().unwrap().as_slice(),
+        &[vec!["r-ep1-vid".to_owned()]]
+    );
+    assert!(gw_b.trashed.lock().unwrap().is_empty());
+    assert!(file_store.removed_dirs.lock().unwrap().is_empty());
+    assert_eq!(
+        file_store.removed_files.lock().unwrap().as_slice(),
+        &["/local/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01/S01E01.strm".to_owned()]
+    );
+    let tree = repo.get_media_item_tree_by_id(2).await.unwrap().unwrap();
+    assert_eq!(tree.seasons.len(), 1);
+    assert_eq!(tree.seasons[0].episodes.len(), 1);
+    assert_eq!(tree.seasons[0].episodes[0].episode.episode_number, 2);
+
+    // 2. Delete Season 1 -> trashes S01E02 files & empty dirs, prunes Breaking Bad item.
+    service
+        .delete_media_items(&[DeleteMediaTarget::Season {
+            media_item_id: 2,
+            season_number: 1,
+        }])
+        .await
+        .unwrap();
+
+    assert!(repo.get_media_item_tree_by_id(2).await.unwrap().is_none());
+    assert_eq!(
+        gw_b.trashed.lock().unwrap().as_slice(),
+        &[
+            vec!["r-ep2-vid".to_owned(), "r-ep2-sub".to_owned()],
+            vec!["dir-b-s1".to_owned()],
+            vec!["dir-b-bb".to_owned()],
+        ]
+    );
+    assert_eq!(
+        file_store.removed_dirs.lock().unwrap().as_slice(),
+        &[
+            "/local/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}/Season 01".to_owned(),
+            "/local/电视剧/欧美/Breaking Bad (2008) {tmdb-1396}".to_owned(),
+        ]
+    );
+    assert_eq!(notifier.batches().len(), 2);
+}
+
+#[tokio::test]
+async fn cleanup_orphan_and_shadowed_drive_files_guard_bound_files() {
+    use crate::application::ports::DriveFileUpsert;
+
+    let repo = InMemoryMediaLibraryRepo::default();
+    repo.seed_tree(inception_movie_tree(1, "pan123-main"));
+
+    // Seed an orphan file and a shadowed file on pan115-alt.
+    repo.reconcile_drive_inventory(
+        "pan115-alt",
+        &[
+            DriveFileUpsert {
+                drive_id: "pan115-alt".into(),
+                remote_file_id: "shadow-vid-1".into(),
+                parent_remote_file_id: None,
+                file_name: "Inception.2010.720p.mkv".into(),
+                remote_path:
+                    "/MediaB/电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.720p.mkv"
+                        .into(),
+                is_dir: false,
+                size: 512,
+                hash: None,
+                provider_meta_json: None,
+            },
+            DriveFileUpsert {
+                drive_id: "pan115-alt".into(),
+                remote_file_id: "orphan-vid-1".into(),
+                parent_remote_file_id: None,
+                file_name: "Inception.2010.old.mkv".into(),
+                remote_path:
+                    "/MediaB/电影/欧美/Inception (2010) {tmdb-27205}/Inception.2010.old.mkv".into(),
+                is_dir: false,
+                size: 256,
+                hash: None,
+                provider_meta_json: None,
+            },
+        ],
+        1,
+    )
+    .await
+    .unwrap();
+
+    let shadow_df = repo
+        .find_drive_files_by_remote_id("shadow-vid-1")
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let orphan_df = repo
+        .find_drive_files_by_remote_id("orphan-vid-1")
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    repo.mark_drive_file_orphaned(orphan_df.id, "trash failed earlier")
+        .await
+        .unwrap();
+
+    let gw_main = FakeLibraryGateway::default();
+    let gw_alt = FakeLibraryGateway::default();
+    let registry = FakeDriveRegistry::with_drives(vec![
+        registered_drive(
+            "pan123-main",
+            "主 123 盘",
+            DriveProviderKind::Pan123,
+            "/MediaA",
+            gw_main.clone(),
+        ),
+        registered_drive(
+            "pan115-alt",
+            "备用 115",
+            DriveProviderKind::Pan115,
+            "/MediaB",
+            gw_alt.clone(),
+        ),
+    ]);
+    let service = DeleteMediaService::new(
+        Arc::new(repo.clone()),
+        Arc::new(registry),
+        LibraryLockCoordinator::new(),
+        Arc::new(RecordingFileStore::default()),
+        "/local",
+        Arc::new(NoopLibraryUpdateNotifier),
+    );
+
+    // Must refuse to delete a bound drive_file as shadowed!
+    let bound_df_id = repo
+        .get_media_item_tree_by_id(1)
+        .await
+        .unwrap()
+        .unwrap()
+        .movie_files[0]
+        .drive_file
+        .id;
+    let err = service
+        .delete_shadowed_drive_file(bound_df_id)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::InvalidParameter(_)));
+    assert!(gw_main.trashed.lock().unwrap().is_empty());
+
+    // Delete shadowed file succeeds & trashes remote + removes DB row.
+    service
+        .delete_shadowed_drive_file(shadow_df.id)
+        .await
+        .unwrap();
+    assert!(
+        repo.get_drive_file_by_id(shadow_df.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Cleanup orphan succeeds & trashes remote + removes DB row.
+    service
+        .cleanup_orphaned_drive_file(orphan_df.id, false)
+        .await
+        .unwrap();
+    assert!(
+        repo.get_drive_file_by_id(orphan_df.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        gw_alt.trashed.lock().unwrap().as_slice(),
+        &[
+            vec!["shadow-vid-1".to_owned()],
+            vec!["orphan-vid-1".to_owned()],
+        ]
+    );
 }

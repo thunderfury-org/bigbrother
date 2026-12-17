@@ -6,7 +6,8 @@ use super::*;
 use crate::{
     application::ports::{
         CommitLibraryFileInput, DriveDirInput, DriveFileSyncState, DriveFileUpsert,
-        EpisodeSlotInput, LibraryFileMetadataInput, MediaItemUpsert, MediaLibraryRepo,
+        DriveSyncStateUpsert, EpisodeSlotInput, LibraryFileMetadataInput, MediaItemUpsert,
+        MediaLibraryRepo, PersistedDriveSyncStatus,
     },
     domain::{library::LibraryFileRole, media::MediaType, share::FileHash},
     error::AppError,
@@ -704,4 +705,324 @@ async fn browse_search_tree_and_delete_media_item() {
     );
     // Movie remains intact.
     assert_eq!(repo.list_media_items().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn drive_sync_state_upserts_and_preserves_other_drives() {
+    use chrono::TimeZone;
+
+    let (repo, _) = setup().await;
+    let t1 = chrono::Utc.with_ymd_and_hms(2026, 12, 17, 1, 0, 0).unwrap();
+    let t2 = chrono::Utc.with_ymd_and_hms(2026, 12, 17, 1, 1, 0).unwrap();
+    let t3 = chrono::Utc.with_ymd_and_hms(2026, 12, 17, 2, 0, 0).unwrap();
+    let t4 = chrono::Utc
+        .with_ymd_and_hms(2026, 12, 17, 2, 0, 30)
+        .unwrap();
+
+    let saved = repo
+        .upsert_drive_sync_states(&[
+            DriveSyncStateUpsert {
+                drive_id: "pan115-main".into(),
+                status: PersistedDriveSyncStatus::Succeeded,
+                started_at: t1,
+                finished_at: t2,
+                error: None,
+                scanned_files: 100,
+                scanned_dirs: 20,
+                upserted_files: 120,
+                pruned_files: 2,
+                strm_created: 5,
+                strm_modified: 1,
+                strm_deleted: 0,
+                strm_unchanged: 94,
+                skipped_unmatched: 3,
+            },
+            DriveSyncStateUpsert {
+                drive_id: "pan123-main".into(),
+                status: PersistedDriveSyncStatus::Failed,
+                started_at: t1,
+                finished_at: t2,
+                error: Some("rate limited".into()),
+                scanned_files: 0,
+                scanned_dirs: 0,
+                upserted_files: 0,
+                pruned_files: 0,
+                strm_created: 0,
+                strm_modified: 0,
+                strm_deleted: 0,
+                strm_unchanged: 0,
+                skipped_unmatched: 0,
+            },
+        ])
+        .await
+        .unwrap();
+    assert_eq!(saved.len(), 2);
+
+    // Update only pan123-main; pan115-main must remain untouched.
+    repo.upsert_drive_sync_states(&[DriveSyncStateUpsert {
+        drive_id: "pan123-main".into(),
+        status: PersistedDriveSyncStatus::Succeeded,
+        started_at: t3,
+        finished_at: t4,
+        error: None,
+        scanned_files: 50,
+        scanned_dirs: 10,
+        upserted_files: 60,
+        pruned_files: 0,
+        strm_created: 2,
+        strm_modified: 0,
+        strm_deleted: 0,
+        strm_unchanged: 48,
+        skipped_unmatched: 0,
+    }])
+    .await
+    .unwrap();
+
+    let all = repo.list_drive_sync_states().await.unwrap();
+    assert_eq!(all.len(), 2);
+    let p115 = all.iter().find(|r| r.drive_id == "pan115-main").unwrap();
+    assert_eq!(p115.status, PersistedDriveSyncStatus::Succeeded);
+    assert_eq!(p115.scanned_files, 100);
+    assert_eq!(p115.scanned_dirs, 20);
+    assert_eq!(p115.strm_created, 5);
+    let p123 = all.iter().find(|r| r.drive_id == "pan123-main").unwrap();
+    assert_eq!(p123.status, PersistedDriveSyncStatus::Succeeded);
+    assert_eq!(p123.error, None);
+    assert_eq!(p123.scanned_files, 50);
+    assert_eq!(p123.scanned_dirs, 10);
+    assert_eq!(p123.started_at, t3);
+}
+
+#[tokio::test]
+async fn catalog_stats_anomaly_queries_and_partial_season_episode_deletes() {
+    let (repo, _) = setup().await;
+
+    // Seed TV show with S01E01, S01E02, S02E01 + subtitles.
+    let s1e1 = repo
+        .commit_library_file_binding(&CommitLibraryFileInput {
+            media_item: tv_item(1429, "Attack on Titan"),
+            episode: Some(EpisodeSlotInput {
+                season_number: 1,
+                season_rel_path: "电视剧/欧美/Attack on Titan (2020) {tmdb-1429}/Season 01".into(),
+                episode_number: 1,
+                second_episode_number: None,
+            }),
+            drive_file: DriveFileUpsert {
+                drive_id: "pan115-main".into(),
+                remote_file_id: "aot_s1e1".into(),
+                parent_remote_file_id: None,
+                file_name: "S01E01.mkv".into(),
+                remote_path:
+                    "/Media/电视剧/欧美/Attack on Titan (2020) {tmdb-1429}/Season 01/S01E01.mkv"
+                        .into(),
+                is_dir: false,
+                size: 1_000,
+                hash: None,
+                provider_meta_json: None,
+            },
+            library_file: video_meta(
+                "电视剧/欧美/Attack on Titan (2020) {tmdb-1429}/Season 01/S01E01.mkv",
+                "S01E01.mkv",
+            ),
+        })
+        .await
+        .unwrap();
+
+    let s1e2 = repo
+        .commit_library_file_binding(&CommitLibraryFileInput {
+            media_item: tv_item(1429, "Attack on Titan"),
+            episode: Some(EpisodeSlotInput {
+                season_number: 1,
+                season_rel_path: "电视剧/欧美/Attack on Titan (2020) {tmdb-1429}/Season 01".into(),
+                episode_number: 2,
+                second_episode_number: None,
+            }),
+            drive_file: DriveFileUpsert {
+                drive_id: "pan115-main".into(),
+                remote_file_id: "aot_s1e2".into(),
+                parent_remote_file_id: None,
+                file_name: "S01E02.mkv".into(),
+                remote_path:
+                    "/Media/电视剧/欧美/Attack on Titan (2020) {tmdb-1429}/Season 01/S01E02.mkv"
+                        .into(),
+                is_dir: false,
+                size: 2_000,
+                hash: None,
+                provider_meta_json: None,
+            },
+            library_file: video_meta(
+                "电视剧/欧美/Attack on Titan (2020) {tmdb-1429}/Season 01/S01E02.mkv",
+                "S01E02.mkv",
+            ),
+        })
+        .await
+        .unwrap();
+
+    let s2e1 = repo
+        .commit_library_file_binding(&CommitLibraryFileInput {
+            media_item: tv_item(1429, "Attack on Titan"),
+            episode: Some(EpisodeSlotInput {
+                season_number: 2,
+                season_rel_path: "电视剧/欧美/Attack on Titan (2020) {tmdb-1429}/Season 02".into(),
+                episode_number: 1,
+                second_episode_number: None,
+            }),
+            drive_file: DriveFileUpsert {
+                drive_id: "pan123-main".into(),
+                remote_file_id: "aot_s2e1".into(),
+                parent_remote_file_id: None,
+                file_name: "S02E01.mkv".into(),
+                remote_path:
+                    "/Media/电视剧/欧美/Attack on Titan (2020) {tmdb-1429}/Season 02/S02E01.mkv"
+                        .into(),
+                is_dir: false,
+                size: 3_000,
+                hash: None,
+                provider_meta_json: None,
+            },
+            library_file: video_meta(
+                "电视剧/欧美/Attack on Titan (2020) {tmdb-1429}/Season 02/S02E01.mkv",
+                "S02E01.mkv",
+            ),
+        })
+        .await
+        .unwrap();
+
+    // Seed an unbound active shadowed drive_file and an orphaned drive_file.
+    repo.reconcile_drive_inventory(
+        "pan123-main",
+        &[
+            DriveFileUpsert {
+                drive_id: "pan123-main".into(),
+                remote_file_id: "aot_s2e1".into(),
+                parent_remote_file_id: None,
+                file_name: "S02E01.mkv".into(),
+                remote_path:
+                    "/Media/电视剧/欧美/Attack on Titan (2020) {tmdb-1429}/Season 02/S02E01.mkv"
+                        .into(),
+                is_dir: false,
+                size: 3_000,
+                hash: None,
+                provider_meta_json: None,
+            },
+            DriveFileUpsert {
+                drive_id: "pan123-main".into(),
+                remote_file_id: "aot_s1e1_shadow".into(),
+                parent_remote_file_id: None,
+                file_name: "S01E01.mkv".into(),
+                remote_path:
+                    "/Media/电视剧/欧美/Attack on Titan (2020) {tmdb-1429}/Season 01/S01E01.mkv"
+                        .into(),
+                is_dir: false,
+                size: 500,
+                hash: None,
+                provider_meta_json: None,
+            },
+            DriveFileUpsert {
+                drive_id: "pan123-main".into(),
+                remote_file_id: "orphan_1".into(),
+                parent_remote_file_id: None,
+                file_name: "S01E01.old.mkv".into(),
+                remote_path:
+                    "/Media/电视剧/欧美/Attack on Titan (2020) {tmdb-1429}/Season 01/S01E01.old.mkv"
+                        .into(),
+                is_dir: false,
+                size: 400,
+                hash: None,
+                provider_meta_json: None,
+            },
+        ],
+        10,
+    )
+    .await
+    .unwrap();
+
+    let orphan_row = repo
+        .find_drive_files_by_remote_id("orphan_1")
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    repo.mark_drive_file_orphaned(orphan_row.id, "trash failed")
+        .await
+        .unwrap();
+
+    let rows = repo.list_media_item_catalog_rows().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].season_count, 2);
+    assert_eq!(rows[0].episode_count, 3);
+    assert_eq!(rows[0].library_file_count, 3);
+    assert_eq!(rows[0].total_size, 6_000);
+    assert_eq!(rows[0].resolutions, vec!["2160p"]);
+    assert_eq!(rows[0].video_codecs, vec!["H265"]);
+    assert_eq!(rows[0].hdr_formats, vec!["HDR10"]);
+    assert_eq!(rows[0].drive_ids, vec!["pan115-main", "pan123-main"]);
+
+    let unbound = repo.list_unbound_active_drive_files().await.unwrap();
+    assert_eq!(unbound.len(), 1);
+    assert_eq!(unbound[0].remote_file_id, "aot_s1e1_shadow");
+
+    let orphans = repo.list_orphaned_drive_files().await.unwrap();
+    assert_eq!(orphans.len(), 1);
+    assert_eq!(orphans[0].id, orphan_row.id);
+
+    assert!(
+        repo.is_drive_file_bound(s1e1.record.drive_file.id)
+            .await
+            .unwrap()
+    );
+    assert!(!repo.is_drive_file_bound(unbound[0].id).await.unwrap());
+
+    let item_id = s1e1.record.media_item.id;
+
+    // Delete S01E01 only -> S01E02 stays, Season 1 stays.
+    let del_ep = repo.delete_media_episode(item_id, 1, 1).await.unwrap();
+    assert_eq!(del_ep.len(), 1);
+    assert_eq!(del_ep[0].id, s1e1.record.drive_file.id);
+    assert!(
+        repo.get_drive_file_by_id(s1e1.record.drive_file.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let tree_after_ep = repo
+        .get_media_item_tree_by_id(item_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tree_after_ep.seasons.len(), 2);
+    assert_eq!(tree_after_ep.seasons[0].episodes.len(), 1);
+    assert_eq!(
+        tree_after_ep.seasons[0].episodes[0].episode.episode_number,
+        2
+    );
+
+    // Delete Season 1 -> removes S01E02 and Season 1, keeps Season 2.
+    let del_s1 = repo.delete_media_season(item_id, 1).await.unwrap();
+    assert_eq!(del_s1.len(), 1);
+    assert_eq!(del_s1[0].id, s1e2.record.drive_file.id);
+
+    let tree_after_s1 = repo
+        .get_media_item_tree_by_id(item_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tree_after_s1.seasons.len(), 1);
+    assert_eq!(tree_after_s1.seasons[0].season.season_number, 2);
+    assert_eq!(
+        tree_after_s1.seasons[0].episodes[0].files[0].drive_file.id,
+        s2e1.record.drive_file.id
+    );
+
+    // Delete Season 2 -> prunes empty media_item too.
+    let del_s2 = repo.delete_media_season(item_id, 2).await.unwrap();
+    assert_eq!(del_s2.len(), 1);
+    assert_eq!(del_s2[0].id, s2e1.record.drive_file.id);
+    assert!(
+        repo.get_media_item_tree_by_id(item_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

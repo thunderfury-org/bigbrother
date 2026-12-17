@@ -8,7 +8,7 @@ use crate::{
         import::MediaImporterHandle,
         integration_check::IntegrationCheckService,
         media_source_observation::ProcessObservationService,
-        ports::{CommunityCatalogHandle, MediaLibraryRepo},
+        ports::{CommunityCatalogHandle, DriveRegistryHandle, MediaLibraryRepo},
         recorded_import::RecordedImportService,
     },
     error::{AppError, AppResult},
@@ -258,6 +258,10 @@ async fn run_with_shutdown_ctx(
             let media_library_repo = media_library_repo.clone();
             move || runtime.snapshot_sync_strm_service(media_library_repo.clone())
         });
+        let drive_registry_factory: Arc<dyn Fn() -> DriveRegistryHandle + Send + Sync> = {
+            let runtime = business_runtime.clone();
+            Arc::new(move || runtime.snapshot_drive_registry())
+        };
         let integration_probe = Arc::new(RuntimeIntegrationProbe::new({
             let runtime = business_runtime.clone();
             let coordinator = config_coordinator.clone();
@@ -300,6 +304,9 @@ async fn run_with_shutdown_ctx(
                 community_catalog_factory,
                 Arc::new(ctx.share_resolver()),
                 library_sync_controller,
+                media_library_repo,
+                drive_registry_factory,
+                Arc::new(download_url_service),
                 config_coordinator,
                 drive_auth,
                 integration_check,
