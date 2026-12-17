@@ -89,6 +89,18 @@ _Avoid_: remote file, replica set, raw file
 A physical file or directory stored on a specific **Library Drive**, identified within that drive's own namespace and bound to at most one active **Library File**.
 _Avoid_: library entry, file fingerprint, global file_id
 
+**Orphaned Drive File**:
+A **Drive File** that is no longer bound to any **Library File** and could not be removed from its **Library Drive** during replacement or cleanup (e.g., due to a failed remote delete or missing drive), awaiting operator review or retry cleanup.
+_Avoid_: duplicate file, stale library item
+
+**Shadowed Drive File**:
+An active, unbound **Drive File** on a secondary **Library Drive** that represents the same movie or episode slot as an active **Library File** bound to another **Library Drive**, kept on the remote drive while excluded from `.strm` playback.
+_Avoid_: orphaned file, backup replica
+
+**Drive Sync Record**:
+The persisted per-**Library Drive** record of the latest reconciliation run (timestamp, outcome, error summary, and both **Media Library** `.strm` delta counts and **Drive File** inventory counts), shared across Web and CLI runs.
+_Avoid_: global sync status, in-memory job state
+
 **Community Source**:
 An external forum or thread catalog (such as the 123 sharing community) accessed with an operator session cookie to unlock hidden share links; it is neither a cloud drive nor a **Supported Share Link** provider.
 _Avoid_: pan1 drive, cloud drive
@@ -123,6 +135,9 @@ _Avoid_: drive adapter, pan115 library drive
 - The **Media Library** is distinct from the **File Index**: the **File Index** records raw upstream file observations, whereas the **Media Library** records organized media and their active **Drive Files**
 - Each **Library File** binds to exactly one active **Drive File** so Emby sees consistent media metadata per playback entry
 - A movie or TV episode keeps one best **Library File** across all **Library Drives**; upgrading to a better file on another **Library Drive** replaces the active binding
+- When replacing an old **Drive File** fails to delete the remote file, it becomes an **Orphaned Drive File** rather than rolling back the upgrade
+- When multiple **Library Drives** hold active files for the same slot, only the winning **Drive File** binds to the **Library File**; the remaining candidates become **Shadowed Drive Files**
+- Each **Library Drive** maintains its own **Drive Sync Record** so syncing one drive updates only that drive's status without erasing other drives' records
 - A **Community Source** may yield one or more **Supported Share Links** after unlocking a thread, but is not itself a **Library Drive** or share-link provider
 - A **Share Link Parser** configures how **Supported Share Links** are anonymously resolved and rate-limited, independently of any **Library Drive** or **Community Source**
 
@@ -159,3 +174,6 @@ _Avoid_: drive adapter, pan115 library drive
 - Supported share-link providers after removing `pan189` and adding Quark — resolved: **Supported Share Links** cover Pan123, Pan115, and Quark; Pan189 remains removed (see `docs/adr/0005-remove-pan189-support.md` and `docs/adr/0006-multi-drive-library-and-local-media-db.md`).
 - "媒体库数据" vs "文件索引" — resolved: **Media Library** tracks organized movies, TV shows, seasons, episodes, **Library Files**, and **Drive Files** across **Library Drives**, whereas **File Index** only tracks raw upstream **File Fingerprints** observed in shares and exports.
 - "多网盘单条媒体 1:N 副本" vs "1:1 绑定" — resolved: each **Library File** binds strictly 1:1 to one active **Drive File** because Emby caches `MediaInfo` and playback position per `.strm` entry and providers expose incompatible hashes (MD5 vs SHA1).
+- "媒体目录" vs "媒体库" — resolved: the unified Web management surface is **Media Library** (cataloging movies, TV shows, seasons, episodes, **Library Files**, and **Drive Files**), replacing the legacy directory-tree naming "媒体目录".
+- "孤儿文件" vs "跨网盘重复冲突" — resolved: an **Orphaned Drive File** is an unbound leftover whose remote deletion failed during replacement, whereas a **Shadowed Drive File** is an active manual/multi-drive duplicate that lost the 1:1 winner selection.
+- "单盘同步后其他盘消失" / "同步统计口径混淆" — resolved: each **Library Drive** owns a persisted **Drive Sync Record** separating local `.strm` deltas from remote **Drive File** inventory counts.
