@@ -20,6 +20,7 @@ pub struct InMemoryMediaLibraryState {
     pub media_seasons: BTreeMap<(i64, u32), MediaSeasonRecord>,
     pub media_episodes: BTreeMap<(i64, u32, u32), MediaEpisodeRecord>,
     pub drive_files: BTreeMap<i64, DriveFileRecord>,
+    pub drive_sync_states: BTreeMap<String, DriveSyncStateRecord>,
     pub library_files: BTreeMap<i64, LibraryFileWithDriveRecord>,
     pub populated_drives: HashSet<String>,
     pub invalidated_prefixes: Vec<(String, String)>,
@@ -756,6 +757,263 @@ impl MediaLibraryRepository for InMemoryMediaLibraryRepo {
         for rec in &removed_lfs {
             state.library_files.remove(&rec.library_file.id);
             state.drive_files.remove(&rec.drive_file.id);
+        }
+        Ok(removed_lfs.into_iter().map(|r| r.drive_file).collect())
+    }
+
+    async fn upsert_drive_sync_states(
+        &self,
+        records: &[DriveSyncStateUpsert],
+    ) -> AppResult<Vec<DriveSyncStateRecord>> {
+        let mut state = self.state.lock().unwrap();
+        let now = Utc::now();
+        let mut out = Vec::with_capacity(records.len());
+        for input in records {
+            let (id, created_at) =
+                if let Some(existing) = state.drive_sync_states.get(&input.drive_id) {
+                    (existing.id, existing.created_at)
+                } else {
+                    (state.alloc_id(), now)
+                };
+            let rec = DriveSyncStateRecord {
+                id,
+                drive_id: input.drive_id.clone(),
+                status: input.status,
+                started_at: input.started_at,
+                finished_at: input.finished_at,
+                error: input.error.clone(),
+                scanned_files: input.scanned_files,
+                scanned_dirs: input.scanned_dirs,
+                upserted_files: input.upserted_files,
+                pruned_files: input.pruned_files,
+                strm_created: input.strm_created,
+                strm_modified: input.strm_modified,
+                strm_deleted: input.strm_deleted,
+                strm_unchanged: input.strm_unchanged,
+                skipped_unmatched: input.skipped_unmatched,
+                created_at,
+                updated_at: now,
+            };
+            state
+                .drive_sync_states
+                .insert(input.drive_id.clone(), rec.clone());
+            out.push(rec);
+        }
+        Ok(out)
+    }
+
+    async fn list_drive_sync_states(&self) -> AppResult<Vec<DriveSyncStateRecord>> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .drive_sync_states
+            .values()
+            .cloned()
+            .collect())
+    }
+
+    async fn list_media_item_catalog_rows(&self) -> AppResult<Vec<MediaItemCatalogRow>> {
+        let state = self.state.lock().unwrap();
+        let mut out = Vec::with_capacity(state.media_items.len());
+        for item in state.media_items.values() {
+            let mut drives = BTreeSet::new();
+            let mut library_file_count = 0u64;
+            let mut total_size = 0u64;
+            let mut resolutions = BTreeSet::new();
+            let mut video_codecs = BTreeSet::new();
+            let mut hdr_formats = BTreeSet::new();
+            for rec in state.library_files.values() {
+                if rec.media_item.id != item.id {
+                    continue;
+                }
+                library_file_count += 1;
+                total_size = total_size.saturating_add(rec.library_file.size);
+                drives.insert(rec.drive_file.drive_id.clone());
+                if let Some(res) = rec
+                    .library_file
+                    .resolution
+                    .as_ref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    resolutions.insert(res.clone());
+                }
+                if let Some(codec) = rec
+                    .library_file
+                    .video_codec
+                    .as_ref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    video_codecs.insert(codec.clone());
+                }
+                if let Some(hdr) = rec
+                    .library_file
+                    .hdr
+                    .as_ref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    hdr_formats.insert(hdr.clone());
+                }
+            }
+            let season_count = state
+                .media_seasons
+                .values()
+                .filter(|s| s.media_item_id == item.id)
+                .count() as u64;
+            let episode_count = state
+                .media_episodes
+                .values()
+                .filter(|e| e.media_item_id == item.id)
+                .count() as u64;
+            out.push(MediaItemCatalogRow {
+                item: item.clone(),
+                drive_ids: drives.into_iter().collect(),
+                library_file_count,
+                season_count,
+                episode_count,
+                total_size,
+                resolutions: resolutions.into_iter().collect(),
+                video_codecs: video_codecs.into_iter().collect(),
+                hdr_formats: hdr_formats.into_iter().collect(),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn list_unbound_active_drive_files(&self) -> AppResult<Vec<DriveFileRecord>> {
+        let state = self.state.lock().unwrap();
+        let bound_ids: HashSet<i64> = state
+            .library_files
+            .values()
+            .map(|lf| lf.library_file.active_drive_file_id)
+            .collect();
+        Ok(state
+            .drive_files
+            .values()
+            .filter(|df| {
+                !df.is_dir
+                    && df.sync_state == DriveFileSyncState::Active
+                    && !df.is_orphaned
+                    && !bound_ids.contains(&df.id)
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn list_orphaned_drive_files(&self) -> AppResult<Vec<DriveFileRecord>> {
+        let state = self.state.lock().unwrap();
+        Ok(state
+            .drive_files
+            .values()
+            .filter(|df| df.is_orphaned)
+            .cloned()
+            .collect())
+    }
+
+    async fn get_drive_file_by_id(&self, drive_file_id: i64) -> AppResult<Option<DriveFileRecord>> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .drive_files
+            .get(&drive_file_id)
+            .cloned())
+    }
+
+    async fn is_drive_file_bound(&self, drive_file_id: i64) -> AppResult<bool> {
+        let state = self.state.lock().unwrap();
+        Ok(state
+            .library_files
+            .values()
+            .any(|lf| lf.library_file.active_drive_file_id == drive_file_id))
+    }
+
+    async fn delete_media_season(
+        &self,
+        media_item_id: i64,
+        season_number: u32,
+    ) -> AppResult<Vec<DriveFileRecord>> {
+        let mut state = self.state.lock().unwrap();
+        let Some(season) = state.media_seasons.remove(&(media_item_id, season_number)) else {
+            return Ok(Vec::new());
+        };
+        let ep_ids: HashSet<i64> = state
+            .media_episodes
+            .values()
+            .filter(|e| e.media_season_id == season.id)
+            .map(|e| e.id)
+            .collect();
+        state
+            .media_episodes
+            .retain(|_, ep| ep.media_season_id != season.id);
+        let removed_lfs: Vec<LibraryFileWithDriveRecord> = state
+            .library_files
+            .values()
+            .filter(|rec| {
+                rec.library_file
+                    .media_episode_id
+                    .is_some_and(|ep_id| ep_ids.contains(&ep_id))
+                    || (rec.media_item.id == media_item_id
+                        && rec.season_number == Some(season_number))
+            })
+            .cloned()
+            .collect();
+        for rec in &removed_lfs {
+            state.library_files.remove(&rec.library_file.id);
+            state.drive_files.remove(&rec.drive_file.id);
+        }
+        let has_remaining_files = state
+            .library_files
+            .values()
+            .any(|rec| rec.media_item.id == media_item_id);
+        if !has_remaining_files {
+            state.media_items.remove(&media_item_id);
+        }
+        Ok(removed_lfs.into_iter().map(|r| r.drive_file).collect())
+    }
+
+    async fn delete_media_episode(
+        &self,
+        media_item_id: i64,
+        season_number: u32,
+        episode_number: u32,
+    ) -> AppResult<Vec<DriveFileRecord>> {
+        let mut state = self.state.lock().unwrap();
+        let Some(episode) =
+            state
+                .media_episodes
+                .remove(&(media_item_id, season_number, episode_number))
+        else {
+            return Ok(Vec::new());
+        };
+        let removed_lfs: Vec<LibraryFileWithDriveRecord> = state
+            .library_files
+            .values()
+            .filter(|rec| {
+                rec.library_file.media_episode_id == Some(episode.id)
+                    || (rec.media_item.id == media_item_id
+                        && rec.season_number == Some(season_number)
+                        && rec.episode_number == Some(episode_number))
+            })
+            .cloned()
+            .collect();
+        for rec in &removed_lfs {
+            state.library_files.remove(&rec.library_file.id);
+            state.drive_files.remove(&rec.drive_file.id);
+        }
+        let season_has_eps = state
+            .media_episodes
+            .values()
+            .any(|ep| ep.media_season_id == episode.media_season_id);
+        if !season_has_eps {
+            state.media_seasons.remove(&(media_item_id, season_number));
+        }
+        let has_remaining_files = state
+            .library_files
+            .values()
+            .any(|rec| rec.media_item.id == media_item_id);
+        if !has_remaining_files {
+            state.media_items.remove(&media_item_id);
         }
         Ok(removed_lfs.into_iter().map(|r| r.drive_file).collect())
     }

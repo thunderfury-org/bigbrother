@@ -744,3 +744,107 @@ async fn execute_persists_provider_meta_json_from_library_files() {
         Some(r#"{"pickcode":"pc-sync-1"}"#)
     );
 }
+
+#[tokio::test]
+async fn execute_target_persists_per_drive_sync_state_and_retains_other_drives() {
+    let remote_a = FakeRemote::default();
+    remote_a
+        .root_ids
+        .lock()
+        .unwrap()
+        .insert("/remote_a".into(), "a0".into());
+    remote_a.dirs.lock().unwrap().insert(
+        "a0".into(),
+        vec![LibraryFile {
+            file_id: "a1".into(),
+            file_name: "Inception (2010) {tmdb-27205}".into(),
+            is_dir: true,
+            size: 0,
+            hash: String::new(),
+            provider_meta_json: None,
+        }],
+    );
+    remote_a.dirs.lock().unwrap().insert(
+        "a1".into(),
+        vec![LibraryFile {
+            file_id: "a2".into(),
+            file_name: "Inception.2010.mkv".into(),
+            is_dir: false,
+            size: 1000,
+            hash: String::new(),
+            provider_meta_json: None,
+        }],
+    );
+
+    let remote_b = FakeRemote::default();
+    remote_b
+        .root_ids
+        .lock()
+        .unwrap()
+        .insert("/remote_b".into(), "b0".into());
+    remote_b.dirs.lock().unwrap().insert("b0".into(), vec![]);
+
+    let reg = FakeDriveRegistry::default();
+    reg.add_drive(FakeDriveSpec {
+        drive_id: "drive-a".into(),
+        name: "A".into(),
+        priority: 100,
+        enabled: true,
+        remote_path: "/remote_a".into(),
+        remote: remote_a.clone(),
+    });
+    reg.add_drive(FakeDriveSpec {
+        drive_id: "drive-b".into(),
+        name: "B".into(),
+        priority: 50,
+        enabled: true,
+        remote_path: "/remote_b".into(),
+        remote: remote_b.clone(),
+    });
+    let repo = InMemoryMediaLibraryRepo::default();
+    let svc = build_service(
+        reg.clone(),
+        repo.clone(),
+        FakeFileStore::default(),
+        noop_notifier(),
+    );
+
+    // 1. Full sync persists both drives.
+    let report = svc.execute().await.unwrap();
+    assert_eq!(report.drives[0].scanned_files, 1);
+    assert_eq!(report.drives[0].scanned_dirs, 2);
+    assert_eq!(report.drives[0].upserted_files, 3);
+    let states = repo.list_drive_sync_states().await.unwrap();
+    assert_eq!(states.len(), 2);
+
+    let first_b = states
+        .iter()
+        .find(|s| s.drive_id == "drive-b")
+        .unwrap()
+        .clone();
+
+    // 2. Targeted single-drive sync on drive-a fails; drive-b keeps previous Succeeded state.
+    *remote_a.fail_list.lock().unwrap() = Some(AppError::Network("timeout".into(), true));
+    let err = svc
+        .execute_target(SyncTarget::Drive("drive-a".into()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("timeout"));
+
+    let states_after = repo.list_drive_sync_states().await.unwrap();
+    let after_a = states_after
+        .iter()
+        .find(|s| s.drive_id == "drive-a")
+        .unwrap();
+    let after_b = states_after
+        .iter()
+        .find(|s| s.drive_id == "drive-b")
+        .unwrap();
+    assert_eq!(
+        after_a.status,
+        crate::application::ports::PersistedDriveSyncStatus::Failed
+    );
+    assert!(after_a.error.as_deref().unwrap().contains("timeout"));
+    assert_eq!(after_b.status, first_b.status);
+    assert_eq!(after_b.finished_at, first_b.finished_at);
+}

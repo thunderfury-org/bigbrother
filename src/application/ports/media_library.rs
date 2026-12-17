@@ -87,6 +87,68 @@ pub struct DriveFileRecord {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PersistedDriveSyncStatus {
+    Succeeded,
+    Failed,
+}
+
+impl PersistedDriveSyncStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "succeeded" => Some(Self::Succeeded),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveSyncStateRecord {
+    pub id: i64,
+    pub drive_id: String,
+    pub status: PersistedDriveSyncStatus,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+    pub error: Option<String>,
+    pub scanned_files: u64,
+    pub scanned_dirs: u64,
+    pub upserted_files: u64,
+    pub pruned_files: u64,
+    pub strm_created: u32,
+    pub strm_modified: u32,
+    pub strm_deleted: u32,
+    pub strm_unchanged: u32,
+    pub skipped_unmatched: u32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveSyncStateUpsert {
+    pub drive_id: String,
+    pub status: PersistedDriveSyncStatus,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+    pub error: Option<String>,
+    pub scanned_files: u64,
+    pub scanned_dirs: u64,
+    pub upserted_files: u64,
+    pub pruned_files: u64,
+    pub strm_created: u32,
+    pub strm_modified: u32,
+    pub strm_deleted: u32,
+    pub strm_unchanged: u32,
+    pub skipped_unmatched: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryFileRecord {
     pub id: i64,
@@ -124,6 +186,19 @@ pub struct MediaItemSummary {
     pub item: MediaItemRecord,
     pub drive_ids: Vec<String>,
     pub library_file_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaItemCatalogRow {
+    pub item: MediaItemRecord,
+    pub drive_ids: Vec<String>,
+    pub library_file_count: u64,
+    pub season_count: u64,
+    pub episode_count: u64,
+    pub total_size: u64,
+    pub resolutions: Vec<String>,
+    pub video_codecs: Vec<String>,
+    pub hdr_formats: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -308,6 +383,36 @@ pub trait MediaLibraryRepository: Send + Sync {
     ) -> AppResult<Option<MediaItemTree>>;
 
     async fn delete_media_item(&self, media_item_id: i64) -> AppResult<Vec<DriveFileRecord>>;
+
+    async fn upsert_drive_sync_states(
+        &self,
+        records: &[DriveSyncStateUpsert],
+    ) -> AppResult<Vec<DriveSyncStateRecord>>;
+
+    async fn list_drive_sync_states(&self) -> AppResult<Vec<DriveSyncStateRecord>>;
+
+    async fn list_media_item_catalog_rows(&self) -> AppResult<Vec<MediaItemCatalogRow>>;
+
+    async fn list_unbound_active_drive_files(&self) -> AppResult<Vec<DriveFileRecord>>;
+
+    async fn list_orphaned_drive_files(&self) -> AppResult<Vec<DriveFileRecord>>;
+
+    async fn get_drive_file_by_id(&self, drive_file_id: i64) -> AppResult<Option<DriveFileRecord>>;
+
+    async fn is_drive_file_bound(&self, drive_file_id: i64) -> AppResult<bool>;
+
+    async fn delete_media_season(
+        &self,
+        media_item_id: i64,
+        season_number: u32,
+    ) -> AppResult<Vec<DriveFileRecord>>;
+
+    async fn delete_media_episode(
+        &self,
+        media_item_id: i64,
+        season_number: u32,
+        episode_number: u32,
+    ) -> AppResult<Vec<DriveFileRecord>>;
 }
 
 pub type MediaLibraryRepo = Arc<dyn MediaLibraryRepository>;

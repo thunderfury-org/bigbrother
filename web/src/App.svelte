@@ -69,7 +69,7 @@
               })}
             >
               <FolderTree size={16} />
-              <span>媒体目录</span>
+              <span>媒体库</span>
             </Link>
             <Link
               to="/settings"

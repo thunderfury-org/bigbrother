@@ -145,17 +145,19 @@ async fn router_without_sync() -> Router {
     new_router(ConsoleContext::new_without_import(repo, files))
 }
 
-async fn router_with_drives(drives: Vec<RegisteredDrive>) -> Router {
-    let db = fresh_db().await;
+async fn router_with_drives_and_db(
+    db: sea_orm::DatabaseConnection,
+    drives: Vec<RegisteredDrive>,
+) -> (Router, SyncStrmService) {
     let repo = SeaOrmImportRecordRepository::new(db.clone());
     let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db.clone()));
     let media_library: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
     let registry: DriveRegistryHandle = Arc::new(FakeDriveRegistry {
         drives: Arc::new(Mutex::new(drives)),
     });
-    let controller = LibrarySyncController::new(SyncStrmService::new(
-        registry,
-        media_library,
+    let service = SyncStrmService::new(
+        registry.clone(),
+        media_library.clone(),
         LibraryLockCoordinator::new(),
         Arc::new(FakeFileStore),
         Arc::new(crate::application::ports::NoopLibraryUpdateNotifier),
@@ -163,10 +165,21 @@ async fn router_with_drives(drives: Vec<RegisteredDrive>) -> Router {
             local_path: "/local".into(),
             strm_download_url: "https://host/d".into(),
         },
+    );
+    let controller = LibrarySyncController::new(service.clone());
+    let router = new_router(ConsoleContext::new_with_library_sync(
+        repo,
+        files,
+        controller,
+        media_library,
+        registry,
     ));
-    new_router(ConsoleContext::new_with_library_sync(
-        repo, files, controller,
-    ))
+    (router, service)
+}
+
+async fn router_with_drives(drives: Vec<RegisteredDrive>) -> Router {
+    let db = fresh_db().await;
+    router_with_drives_and_db(db, drives).await.0
 }
 
 async fn router_with_sync(remote: FakeRemote) -> Router {
@@ -288,8 +301,12 @@ async fn get_library_sync_returns_idle() {
     assert!(body["started_at"].is_null());
     assert_eq!(body["created"], 0);
     assert_eq!(body["conflict_count"], 0);
+    assert_eq!(body["shadowed_count"], 0);
+    assert_eq!(body["orphan_count"], 0);
     assert_eq!(body["conflicts"], serde_json::json!([]));
-    assert_eq!(body["drives"], serde_json::json!([]));
+    assert_eq!(body["drives"].as_array().unwrap().len(), 1);
+    assert_eq!(body["drives"][0]["drive_id"], "pan123-main");
+    assert_eq!(body["drives"][0]["status"], "idle");
 }
 
 #[tokio::test]
@@ -312,6 +329,9 @@ async fn post_library_sync_starts_and_completes() {
     assert_eq!(body["drives"].as_array().unwrap().len(), 1);
     assert_eq!(body["drives"][0]["drive_id"], "pan123-main");
     assert_eq!(body["drives"][0]["status"], "succeeded");
+    assert_eq!(body["drives"][0]["scanned_files"], 1);
+    assert_eq!(body["drives"][0]["scanned_dirs"], 2);
+    assert_eq!(body["drives"][0]["strm_created"], 1);
     assert!(body["started_at"].is_string());
     assert!(body["finished_at"].is_string());
 }
@@ -340,7 +360,7 @@ async fn post_library_sync_supports_targeted_drive_and_reports_conflicts() {
     ])
     .await;
 
-    // 1. Targeted sync of pan123-main only
+    // 1. Targeted sync of pan123-main only keeps pan123-backup visible in idle state
     let resp = router
         .clone()
         .oneshot(json_request(
@@ -354,7 +374,11 @@ async fn post_library_sync_supports_targeted_drive_and_reports_conflicts() {
     let targeted = wait_until_not_running(&router).await;
     assert_eq!(targeted["status"], "succeeded");
     assert_eq!(targeted["target_drive_id"], "pan123-main");
-    assert_eq!(targeted["drives"].as_array().unwrap().len(), 1);
+    assert_eq!(targeted["drives"].as_array().unwrap().len(), 2);
+    assert_eq!(targeted["drives"][0]["drive_id"], "pan123-main");
+    assert_eq!(targeted["drives"][0]["status"], "succeeded");
+    assert_eq!(targeted["drives"][1]["drive_id"], "pan123-backup");
+    assert_eq!(targeted["drives"][1]["status"], "idle");
     assert_eq!(targeted["conflict_count"], 0);
 
     // 2. Full sync triggers conflict summary across drives
@@ -367,9 +391,60 @@ async fn post_library_sync_supports_targeted_drive_and_reports_conflicts() {
     let all = wait_until_not_running(&router).await;
     assert_eq!(all["status"], "succeeded");
     assert_eq!(all["conflict_count"], 1);
+    assert_eq!(all["shadowed_count"], 1);
     assert_eq!(all["conflicts"][0]["winner_drive_id"], "pan123-backup");
     assert_eq!(all["conflicts"][0]["tmdb_id"], 27205);
     assert_eq!(all["drives"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn get_library_sync_persists_across_restart_and_reflects_cli_sync() {
+    let db = fresh_db().await;
+    let drives = vec![
+        RegisteredDrive {
+            drive_id: "pan123-main".into(),
+            name: "主盘".into(),
+            provider: DriveProviderKind::Pan123,
+            priority: 100,
+            remote_path: "/remote".into(),
+            capabilities: DriveProviderKind::Pan123.capabilities(),
+            gateway: Arc::new(movie_remote_with("3", 100)),
+        },
+        RegisteredDrive {
+            drive_id: "pan123-backup".into(),
+            name: "备份盘".into(),
+            provider: DriveProviderKind::Pan123,
+            priority: 50,
+            remote_path: "/remote".into(),
+            capabilities: DriveProviderKind::Pan123.capabilities(),
+            gateway: Arc::new(movie_remote_with("4", 500)),
+        },
+    ];
+
+    // Simulate CLI `bigbrother sync` writing directly to shared SQLite DB while Web server wasn't running
+    let (_, cli_service) = router_with_drives_and_db(db.clone(), drives.clone()).await;
+    cli_service
+        .execute_target(crate::application::sync_strm::SyncTarget::AllEnabled)
+        .await
+        .unwrap();
+
+    // Fresh ConsoleContext + fresh LibrarySyncController (simulating server restart) reads persisted sync & live conflicts
+    let (restarted_router, _) = router_with_drives_and_db(db.clone(), drives).await;
+    let resp = restarted_router
+        .oneshot(request("GET", "/api/library/sync"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    assert_eq!(body["status"], "succeeded");
+    assert_eq!(body["created"], 1);
+    assert_eq!(body["conflict_count"], 1);
+    assert_eq!(body["shadowed_count"], 1);
+    assert_eq!(body["orphan_count"], 0);
+    assert_eq!(body["drives"].as_array().unwrap().len(), 2);
+    assert_eq!(body["drives"][0]["status"], "succeeded");
+    assert_eq!(body["drives"][1]["status"], "succeeded");
+    assert!(body["finished_at"].is_string());
 }
 
 #[tokio::test]

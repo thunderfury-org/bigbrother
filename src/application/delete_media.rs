@@ -15,6 +15,7 @@ use crate::{
         drive::DriveProviderKind,
         library::{
             LibraryFileRole,
+            media_path::parse_library_drive_file,
             path_mapping::{SyncPathMapper, normalize_remote_path},
         },
         media::MediaType,
@@ -73,6 +74,15 @@ pub enum DeleteMediaTarget {
     },
     RelativePath {
         relative_path: String,
+    },
+    Season {
+        media_item_id: i64,
+        season_number: u32,
+    },
+    Episode {
+        media_item_id: i64,
+        season_number: u32,
+        episode_number: u32,
     },
 }
 
@@ -240,6 +250,145 @@ impl DeleteMediaService {
         result
     }
 
+    pub async fn cleanup_orphaned_drive_file(
+        &self,
+        drive_file_id: i64,
+        db_only: bool,
+    ) -> AppResult<()> {
+        if drive_file_id <= 0 {
+            return Err(AppError::InvalidParameter(
+                "drive_file_id must be positive".to_owned(),
+            ));
+        }
+        let initial = self
+            .repo
+            .get_drive_file_by_id(drive_file_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("drive_file {drive_file_id} not found")))?;
+        let _drive_guard = self
+            .locks
+            .acquire_drive_exclusive(&initial.drive_id)
+            .await?;
+        let df = self
+            .repo
+            .get_drive_file_by_id(drive_file_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("drive_file {drive_file_id} not found")))?;
+        if !df.is_orphaned {
+            return Err(AppError::InvalidParameter(format!(
+                "drive_file {drive_file_id} is not marked orphaned"
+            )));
+        }
+        if self.repo.is_drive_file_bound(df.id).await? {
+            return Err(AppError::InvalidParameter(format!(
+                "drive_file {drive_file_id} is bound to a library_file"
+            )));
+        }
+        if !db_only && let Some(registered) = self.drives.get_drive(&df.drive_id) {
+            registered
+                .gateway
+                .trash_library_files(std::slice::from_ref(&df.remote_file_id))
+                .await?;
+            if let Some(parent_path) = df.remote_path.rsplit_once('/').map(|(p, _)| p)
+                && !parent_path.is_empty()
+            {
+                registered
+                    .gateway
+                    .invalidate_dir_cache("", parent_path)
+                    .await;
+            }
+        }
+        self.repo.delete_drive_file_by_id(df.id).await?;
+        Ok(())
+    }
+
+    pub async fn delete_shadowed_drive_file(&self, drive_file_id: i64) -> AppResult<()> {
+        if drive_file_id <= 0 {
+            return Err(AppError::InvalidParameter(
+                "drive_file_id must be positive".to_owned(),
+            ));
+        }
+        let initial = self
+            .repo
+            .get_drive_file_by_id(drive_file_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("drive_file {drive_file_id} not found")))?;
+        if initial.is_dir {
+            return Err(AppError::InvalidParameter(
+                "cannot delete a directory as shadowed file".to_owned(),
+            ));
+        }
+
+        let media_lock_key = self.drives.get_drive(&initial.drive_id).and_then(|d| {
+            parse_library_drive_file(&d.remote_path, &initial.remote_path, &initial.file_name)
+                .map(|parsed| (parsed.media_item.media_type, parsed.media_item.tmdb_id))
+        });
+
+        enum LockGuard {
+            Media(
+                #[allow(dead_code)] Vec<crate::application::library_locks::DriveSharedGuard>,
+                #[allow(dead_code)] crate::application::library_locks::MediaLockGuard,
+            ),
+            Exclusive(#[allow(dead_code)] crate::application::library_locks::DriveExclusiveGuard),
+        }
+        let _lock_guard = match media_lock_key {
+            Some((media_type, tmdb_id)) => {
+                let (d_guards, m_guard) = self
+                    .locks
+                    .acquire_drives_and_media(&[initial.drive_id.as_str()], media_type, tmdb_id)
+                    .await?;
+                LockGuard::Media(d_guards, m_guard)
+            }
+            None => LockGuard::Exclusive(
+                self.locks
+                    .acquire_drive_exclusive(&initial.drive_id)
+                    .await?,
+            ),
+        };
+
+        let df = self
+            .repo
+            .get_drive_file_by_id(drive_file_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("drive_file {drive_file_id} not found")))?;
+        if df.is_dir {
+            return Err(AppError::InvalidParameter(
+                "cannot delete a directory as shadowed file".to_owned(),
+            ));
+        }
+        if df.is_orphaned {
+            return Err(AppError::InvalidParameter(format!(
+                "drive_file {drive_file_id} is orphaned; use orphan cleanup instead"
+            )));
+        }
+        if self.repo.is_drive_file_bound(df.id).await? {
+            return Err(AppError::InvalidParameter(format!(
+                "cannot delete drive_file {drive_file_id}: currently bound to an active library_file"
+            )));
+        }
+
+        let registered = self.drives.get_drive(&df.drive_id).ok_or_else(|| {
+            AppError::NotFound(format!(
+                "library drive '{}' not found in registry",
+                df.drive_id
+            ))
+        })?;
+        registered
+            .gateway
+            .trash_library_files(std::slice::from_ref(&df.remote_file_id))
+            .await?;
+        if let Some(parent_path) = df.remote_path.rsplit_once('/').map(|(p, _)| p)
+            && !parent_path.is_empty()
+        {
+            registered
+                .gateway
+                .invalidate_dir_cache("", parent_path)
+                .await;
+        }
+        self.repo.delete_drive_file_by_id(df.id).await?;
+        Ok(())
+    }
+
     async fn delete_single_target(
         &self,
         target: &DeleteMediaTarget,
@@ -247,7 +396,7 @@ impl DeleteMediaService {
         let initial_tree = self.resolve_target_tree(target).await?;
         let media_type = initial_tree.item.media_type;
         let tmdb_id = initial_tree.item.tmdb_id;
-        let mut lock_drive_ids = collect_tree_drive_ids(&initial_tree);
+        let mut lock_drive_ids = collect_target_drive_ids(&initial_tree, target);
 
         loop {
             let drive_refs: Vec<&str> = lock_drive_ids.iter().map(String::as_str).collect();
@@ -263,22 +412,50 @@ impl DeleteMediaService {
                 )));
             };
 
-            let actual_drive_ids = collect_tree_drive_ids(&locked_tree);
+            let actual_drive_ids = collect_target_drive_ids(&locked_tree, target);
             if !actual_drive_ids.is_subset(&lock_drive_ids) {
                 lock_drive_ids.extend(actual_drive_ids);
                 continue;
             }
 
-            return self.execute_locked_delete(&locked_tree).await;
+            return match target {
+                DeleteMediaTarget::Season { season_number, .. } => {
+                    self.execute_locked_season_delete(&locked_tree, *season_number)
+                        .await
+                }
+                DeleteMediaTarget::Episode {
+                    season_number,
+                    episode_number,
+                    ..
+                } => {
+                    self.execute_locked_episode_delete(
+                        &locked_tree,
+                        *season_number,
+                        *episode_number,
+                    )
+                    .await
+                }
+                DeleteMediaTarget::MediaItemId { .. }
+                | DeleteMediaTarget::Tmdb { .. }
+                | DeleteMediaTarget::RelativePath { .. } => {
+                    self.execute_locked_delete(&locked_tree).await
+                }
+            };
         }
     }
 
     async fn resolve_target_tree(&self, target: &DeleteMediaTarget) -> AppResult<MediaItemTree> {
         match target {
-            DeleteMediaTarget::MediaItemId {
-                media_item_id,
-                expected_relative_path,
-            } => {
+            DeleteMediaTarget::MediaItemId { media_item_id, .. }
+            | DeleteMediaTarget::Season { media_item_id, .. }
+            | DeleteMediaTarget::Episode { media_item_id, .. } => {
+                let expected_relative_path = match target {
+                    DeleteMediaTarget::MediaItemId {
+                        expected_relative_path,
+                        ..
+                    } => expected_relative_path.as_ref(),
+                    _ => None,
+                };
                 if *media_item_id <= 0 {
                     return Err(AppError::InvalidParameter(
                         "media_item_id must be positive".to_owned(),
@@ -306,6 +483,40 @@ impl DeleteMediaService {
                             "relative_path '{expected}' does not match media item {media_item_id} ('{actual}')"
                         )));
                     }
+                }
+                match target {
+                    DeleteMediaTarget::Season { season_number, .. } => {
+                        if !tree
+                            .seasons
+                            .iter()
+                            .any(|s| s.season.season_number == *season_number)
+                        {
+                            return Err(AppError::NotFound(format!(
+                                "season {season_number} not found for media item {media_item_id}"
+                            )));
+                        }
+                    }
+                    DeleteMediaTarget::Episode {
+                        season_number,
+                        episode_number,
+                        ..
+                    } => {
+                        let has_ep = tree
+                            .seasons
+                            .iter()
+                            .find(|s| s.season.season_number == *season_number)
+                            .is_some_and(|s| {
+                                s.episodes
+                                    .iter()
+                                    .any(|e| e.episode.episode_number == *episode_number)
+                            });
+                        if !has_ep {
+                            return Err(AppError::NotFound(format!(
+                                "episode S{season_number:02}E{episode_number:02} not found for media item {media_item_id}"
+                            )));
+                        }
+                    }
+                    _ => {}
                 }
                 Ok(tree)
             }
@@ -412,6 +623,252 @@ impl DeleteMediaService {
             path: local_media_dir,
             kind: LibraryMediaUpdateKind::Deleted,
         })
+    }
+
+    async fn execute_locked_season_delete(
+        &self,
+        tree: &MediaItemTree,
+        season_number: u32,
+    ) -> AppResult<LibraryMediaUpdate> {
+        let season_tree = tree
+            .seasons
+            .iter()
+            .find(|s| s.season.season_number == season_number)
+            .ok_or_else(|| {
+                AppError::NotFound(format!(
+                    "season {season_number} not found for media item {}",
+                    tree.item.id
+                ))
+            })?;
+        let bound_records = collect_season_records(season_tree);
+        let registered_drives = self.resolve_registered_drives_for_records(&bound_records)?;
+
+        for (drive_id, registered, file_ids) in &registered_drives {
+            if !file_ids.is_empty() {
+                registered.gateway.trash_library_files(file_ids).await?;
+            }
+            let remote_season_dir =
+                join_remote_subpath(&registered.remote_path, &season_tree.season.rel_path);
+            self.trash_empty_remote_media_dir_if_cached(drive_id, registered, &remote_season_dir)
+                .await;
+        }
+
+        self.repo
+            .delete_media_season(tree.item.id, season_number)
+            .await?;
+        let item_pruned = self
+            .repo
+            .get_media_item_tree_by_id(tree.item.id)
+            .await?
+            .is_none();
+
+        for (drive_id, registered, _) in &registered_drives {
+            let remote_season_dir =
+                join_remote_subpath(&registered.remote_path, &season_tree.season.rel_path);
+            self.repo
+                .invalidate_drive_dir_subtree(drive_id, &remote_season_dir)
+                .await?;
+            registered
+                .gateway
+                .invalidate_dir_cache("", &remote_season_dir)
+                .await;
+            if item_pruned {
+                let remote_media_dir =
+                    join_remote_subpath(&registered.remote_path, &tree.item.library_dir_rel_path);
+                self.trash_empty_remote_media_dir_if_cached(
+                    drive_id,
+                    registered,
+                    &remote_media_dir,
+                )
+                .await;
+                self.repo
+                    .invalidate_drive_dir_subtree(drive_id, &remote_media_dir)
+                    .await?;
+                registered
+                    .gateway
+                    .invalidate_dir_cache("", &remote_media_dir)
+                    .await;
+            }
+        }
+
+        let path_mapper = SyncPathMapper::new("", &self.local_path);
+        for record in &bound_records {
+            let local_file = local_path_for_record(&path_mapper, record);
+            self.file_store
+                .remove_file_if_exists(local_file.as_str())
+                .await?;
+        }
+
+        let local_season_dir = path_mapper.logical_rel_to_local_path(&season_tree.season.rel_path);
+        self.file_store
+            .remove_dir_all_if_exists(local_season_dir.as_str())
+            .await?;
+
+        let notify_path = if item_pruned {
+            let local_media_dir =
+                path_mapper.logical_rel_to_local_path(&tree.item.library_dir_rel_path);
+            self.file_store
+                .remove_dir_all_if_exists(local_media_dir.as_str())
+                .await?;
+            local_media_dir
+        } else {
+            local_season_dir
+        };
+
+        Ok(LibraryMediaUpdate {
+            path: notify_path,
+            kind: LibraryMediaUpdateKind::Deleted,
+        })
+    }
+
+    async fn execute_locked_episode_delete(
+        &self,
+        tree: &MediaItemTree,
+        season_number: u32,
+        episode_number: u32,
+    ) -> AppResult<LibraryMediaUpdate> {
+        let season_tree = tree
+            .seasons
+            .iter()
+            .find(|s| s.season.season_number == season_number)
+            .ok_or_else(|| {
+                AppError::NotFound(format!(
+                    "season {season_number} not found for media item {}",
+                    tree.item.id
+                ))
+            })?;
+        let episode_tree = season_tree
+            .episodes
+            .iter()
+            .find(|e| e.episode.episode_number == episode_number)
+            .ok_or_else(|| {
+                AppError::NotFound(format!(
+                    "episode S{season_number:02}E{episode_number:02} not found for media item {}",
+                    tree.item.id
+                ))
+            })?;
+
+        let bound_records: Vec<&crate::application::ports::LibraryFileWithDriveRecord> =
+            episode_tree.files.iter().collect();
+        let registered_drives = self.resolve_registered_drives_for_records(&bound_records)?;
+
+        for (_, registered, file_ids) in &registered_drives {
+            if !file_ids.is_empty() {
+                registered.gateway.trash_library_files(file_ids).await?;
+            }
+        }
+
+        self.repo
+            .delete_media_episode(tree.item.id, season_number, episode_number)
+            .await?;
+        let tree_after = self.repo.get_media_item_tree_by_id(tree.item.id).await?;
+        let season_pruned = !tree_after.as_ref().is_some_and(|t| {
+            t.seasons
+                .iter()
+                .any(|s| s.season.season_number == season_number)
+        });
+        let item_pruned = tree_after.is_none();
+
+        if season_pruned {
+            for (drive_id, registered, _) in &registered_drives {
+                let remote_season_dir =
+                    join_remote_subpath(&registered.remote_path, &season_tree.season.rel_path);
+                self.trash_empty_remote_media_dir_if_cached(
+                    drive_id,
+                    registered,
+                    &remote_season_dir,
+                )
+                .await;
+                self.repo
+                    .invalidate_drive_dir_subtree(drive_id, &remote_season_dir)
+                    .await?;
+                registered
+                    .gateway
+                    .invalidate_dir_cache("", &remote_season_dir)
+                    .await;
+                if item_pruned {
+                    let remote_media_dir = join_remote_subpath(
+                        &registered.remote_path,
+                        &tree.item.library_dir_rel_path,
+                    );
+                    self.trash_empty_remote_media_dir_if_cached(
+                        drive_id,
+                        registered,
+                        &remote_media_dir,
+                    )
+                    .await;
+                    self.repo
+                        .invalidate_drive_dir_subtree(drive_id, &remote_media_dir)
+                        .await?;
+                    registered
+                        .gateway
+                        .invalidate_dir_cache("", &remote_media_dir)
+                        .await;
+                }
+            }
+        }
+
+        let path_mapper = SyncPathMapper::new("", &self.local_path);
+        let mut first_local_file: Option<String> = None;
+        for record in &bound_records {
+            let local_file = local_path_for_record(&path_mapper, record);
+            if first_local_file.is_none() {
+                first_local_file = Some(local_file.clone());
+            }
+            self.file_store
+                .remove_file_if_exists(local_file.as_str())
+                .await?;
+        }
+
+        let notify_path = if season_pruned {
+            let local_season_dir =
+                path_mapper.logical_rel_to_local_path(&season_tree.season.rel_path);
+            self.file_store
+                .remove_dir_all_if_exists(local_season_dir.as_str())
+                .await?;
+            if item_pruned {
+                let local_media_dir =
+                    path_mapper.logical_rel_to_local_path(&tree.item.library_dir_rel_path);
+                self.file_store
+                    .remove_dir_all_if_exists(local_media_dir.as_str())
+                    .await?;
+                local_media_dir
+            } else {
+                local_season_dir
+            }
+        } else {
+            first_local_file.unwrap_or_else(|| {
+                path_mapper.logical_rel_to_local_path(&season_tree.season.rel_path)
+            })
+        };
+
+        Ok(LibraryMediaUpdate {
+            path: notify_path,
+            kind: LibraryMediaUpdateKind::Deleted,
+        })
+    }
+
+    fn resolve_registered_drives_for_records(
+        &self,
+        bound_records: &[&crate::application::ports::LibraryFileWithDriveRecord],
+    ) -> AppResult<Vec<(String, RegisteredDrive, Vec<String>)>> {
+        let mut files_by_drive: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for record in bound_records {
+            let ids = files_by_drive
+                .entry(record.drive_file.drive_id.clone())
+                .or_default();
+            if !ids.contains(&record.drive_file.remote_file_id) {
+                ids.push(record.drive_file.remote_file_id.clone());
+            }
+        }
+        let mut registered_drives = Vec::with_capacity(files_by_drive.len());
+        for (drive_id, file_ids) in files_by_drive {
+            let registered = self.drives.get_drive(&drive_id).ok_or_else(|| {
+                AppError::NotFound(format!("library drive '{drive_id}' not found in registry"))
+            })?;
+            registered_drives.push((drive_id, registered, file_ids));
+        }
+        Ok(registered_drives)
     }
 
     async fn trash_empty_remote_media_dir_if_cached(
@@ -538,6 +995,16 @@ async fn is_remote_dir_empty_of_files(
     Ok(true)
 }
 
+fn collect_season_records(
+    season: &crate::application::ports::MediaSeasonTree,
+) -> Vec<&crate::application::ports::LibraryFileWithDriveRecord> {
+    let mut out = Vec::new();
+    for episode in &season.episodes {
+        out.extend(episode.files.iter());
+    }
+    out
+}
+
 fn collect_bound_records(
     tree: &MediaItemTree,
 ) -> Vec<&crate::application::ports::LibraryFileWithDriveRecord> {
@@ -549,6 +1016,56 @@ fn collect_bound_records(
         }
     }
     out
+}
+
+fn collect_target_drive_ids(tree: &MediaItemTree, target: &DeleteMediaTarget) -> BTreeSet<String> {
+    match target {
+        DeleteMediaTarget::Season { season_number, .. } => tree
+            .seasons
+            .iter()
+            .find(|s| s.season.season_number == *season_number)
+            .map(collect_season_records)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|rec| rec.drive_file.drive_id.clone())
+            .collect(),
+        DeleteMediaTarget::Episode {
+            season_number,
+            episode_number,
+            ..
+        } => tree
+            .seasons
+            .iter()
+            .find(|s| s.season.season_number == *season_number)
+            .and_then(|s| {
+                s.episodes
+                    .iter()
+                    .find(|e| e.episode.episode_number == *episode_number)
+            })
+            .map(|ep| {
+                ep.files
+                    .iter()
+                    .map(|rec| rec.drive_file.drive_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => collect_tree_drive_ids(tree),
+    }
+}
+
+fn local_path_for_record(
+    path_mapper: &SyncPathMapper,
+    record: &crate::application::ports::LibraryFileWithDriveRecord,
+) -> String {
+    match record.library_file.file_role {
+        LibraryFileRole::Video => path_mapper.logical_rel_to_local_strm_path(
+            &record.library_file.logical_rel_path,
+            &record.library_file.extension,
+        ),
+        LibraryFileRole::Subtitle => {
+            path_mapper.logical_rel_to_local_path(&record.library_file.logical_rel_path)
+        }
+    }
 }
 
 fn collect_tree_drive_ids(tree: &MediaItemTree) -> BTreeSet<String> {

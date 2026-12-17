@@ -8,17 +8,20 @@ use sea_orm::{
 use super::SeaOrmMediaLibraryRepository;
 use crate::{
     application::ports::{
-        DriveFileRecord, LibraryFileWithDriveRecord, MediaEpisodeTree, MediaItemSummary,
-        MediaItemTree, MediaSeasonTree,
+        DriveFileRecord, DriveSyncStateRecord, LibraryFileWithDriveRecord, MediaEpisodeTree,
+        MediaItemCatalogRow, MediaItemSummary, MediaItemTree, MediaSeasonTree,
     },
     domain::{library::path_mapping::normalize_remote_path, media::MediaType},
     error::{AppError, AppResult},
     infrastructure::entity::{
         media_library::{
-            drive_file_to_record, escape_like_pattern, library_file_to_record,
-            media_episode_to_record, media_item_to_record, media_season_to_record, to_i32,
+            drive_file_to_record, drive_sync_state_to_record, escape_like_pattern,
+            library_file_to_record, media_episode_to_record, media_item_to_record,
+            media_season_to_record, to_i32, to_u64,
         },
-        model::{drive_file, library_file, media_episode, media_item, media_season},
+        model::{
+            drive_file, drive_sync_state, library_file, media_episode, media_item, media_season,
+        },
     },
 };
 
@@ -276,6 +279,194 @@ impl SeaOrmMediaLibraryRepository {
             return Ok(None);
         };
         build_media_item_tree(&self.db, item_model).await.map(Some)
+    }
+
+    pub(super) async fn list_drive_sync_states_impl(&self) -> AppResult<Vec<DriveSyncStateRecord>> {
+        drive_sync_state::Entity::find()
+            .order_by_asc(drive_sync_state::Column::DriveId)
+            .all(&self.db)
+            .await?
+            .into_iter()
+            .map(drive_sync_state_to_record)
+            .collect()
+    }
+
+    pub(super) async fn list_media_item_catalog_rows_impl(
+        &self,
+    ) -> AppResult<Vec<MediaItemCatalogRow>> {
+        let items = media_item::Entity::find()
+            .order_by_asc(media_item::Column::Id)
+            .all(&self.db)
+            .await?;
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let item_ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+        let mut files = Vec::new();
+        let mut seasons = Vec::new();
+        let mut episodes = Vec::new();
+        for chunk in item_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            files.extend(
+                library_file::Entity::find()
+                    .filter(library_file::Column::MediaItemId.is_in(chunk.iter().copied()))
+                    .all(&self.db)
+                    .await?,
+            );
+            seasons.extend(
+                media_season::Entity::find()
+                    .filter(media_season::Column::MediaItemId.is_in(chunk.iter().copied()))
+                    .select_only()
+                    .column(media_season::Column::MediaItemId)
+                    .into_tuple::<i64>()
+                    .all(&self.db)
+                    .await?,
+            );
+            episodes.extend(
+                media_episode::Entity::find()
+                    .filter(media_episode::Column::MediaItemId.is_in(chunk.iter().copied()))
+                    .select_only()
+                    .column(media_episode::Column::MediaItemId)
+                    .into_tuple::<i64>()
+                    .all(&self.db)
+                    .await?,
+            );
+        }
+
+        let drive_file_ids: Vec<i64> = files
+            .iter()
+            .map(|f| f.active_drive_file_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut drive_ids_by_df: HashMap<i64, String> = HashMap::new();
+        for chunk in drive_file_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let rows = drive_file::Entity::find()
+                .filter(drive_file::Column::Id.is_in(chunk.iter().copied()))
+                .select_only()
+                .column(drive_file::Column::Id)
+                .column(drive_file::Column::DriveId)
+                .into_tuple::<(i64, String)>()
+                .all(&self.db)
+                .await?;
+            drive_ids_by_df.extend(rows);
+        }
+
+        #[derive(Default)]
+        struct ItemStats {
+            drives: BTreeSet<String>,
+            file_count: u64,
+            total_size: u64,
+            resolutions: BTreeSet<String>,
+            video_codecs: BTreeSet<String>,
+            hdr_formats: BTreeSet<String>,
+            season_count: u64,
+            episode_count: u64,
+        }
+
+        let mut stats: HashMap<i64, ItemStats> = HashMap::new();
+        for item_id in seasons {
+            stats.entry(item_id).or_default().season_count += 1;
+        }
+        for item_id in episodes {
+            stats.entry(item_id).or_default().episode_count += 1;
+        }
+        for file in files {
+            let entry = stats.entry(file.media_item_id).or_default();
+            entry.file_count += 1;
+            entry.total_size = entry
+                .total_size
+                .saturating_add(to_u64(file.size, "library_file.size")?);
+            if let Some(drive_id) = drive_ids_by_df.get(&file.active_drive_file_id) {
+                entry.drives.insert(drive_id.clone());
+            }
+            if let Some(res) = file.resolution.filter(|s| !s.trim().is_empty()) {
+                entry.resolutions.insert(res);
+            }
+            if let Some(codec) = file.video_codec.filter(|s| !s.trim().is_empty()) {
+                entry.video_codecs.insert(codec);
+            }
+            if let Some(hdr) = file.hdr.filter(|s| !s.trim().is_empty()) {
+                entry.hdr_formats.insert(hdr);
+            }
+        }
+
+        items
+            .into_iter()
+            .map(|item| {
+                let id = item.id;
+                let entry = stats.remove(&id).unwrap_or_default();
+                Ok(MediaItemCatalogRow {
+                    item: media_item_to_record(item)?,
+                    drive_ids: entry.drives.into_iter().collect(),
+                    library_file_count: entry.file_count,
+                    season_count: entry.season_count,
+                    episode_count: entry.episode_count,
+                    total_size: entry.total_size,
+                    resolutions: entry.resolutions.into_iter().collect(),
+                    video_codecs: entry.video_codecs.into_iter().collect(),
+                    hdr_formats: entry.hdr_formats.into_iter().collect(),
+                })
+            })
+            .collect()
+    }
+
+    pub(super) async fn list_unbound_active_drive_files_impl(
+        &self,
+    ) -> AppResult<Vec<DriveFileRecord>> {
+        let stmt = Statement::from_string(
+            DbBackend::Sqlite,
+            r#"
+            SELECT * FROM "drive_file"
+            WHERE "is_dir" = 0
+              AND "sync_state" = 'active'
+              AND "is_orphaned" = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM "library_file"
+                  WHERE "library_file"."active_drive_file_id" = "drive_file"."id"
+              )
+            ORDER BY "id" ASC
+            "#,
+        );
+        drive_file::Model::find_by_statement(stmt)
+            .all(&self.db)
+            .await?
+            .into_iter()
+            .map(drive_file_to_record)
+            .collect()
+    }
+
+    pub(super) async fn list_orphaned_drive_files_impl(&self) -> AppResult<Vec<DriveFileRecord>> {
+        drive_file::Entity::find()
+            .filter(drive_file::Column::IsOrphaned.eq(true))
+            .order_by_asc(drive_file::Column::Id)
+            .all(&self.db)
+            .await?
+            .into_iter()
+            .map(drive_file_to_record)
+            .collect()
+    }
+
+    pub(super) async fn get_drive_file_by_id_impl(
+        &self,
+        drive_file_id: i64,
+    ) -> AppResult<Option<DriveFileRecord>> {
+        drive_file::Entity::find_by_id(drive_file_id)
+            .one(&self.db)
+            .await?
+            .map(drive_file_to_record)
+            .transpose()
+    }
+
+    pub(super) async fn is_drive_file_bound_impl(&self, drive_file_id: i64) -> AppResult<bool> {
+        let found = library_file::Entity::find()
+            .filter(library_file::Column::ActiveDriveFileId.eq(drive_file_id))
+            .select_only()
+            .column(library_file::Column::Id)
+            .into_tuple::<i64>()
+            .one(&self.db)
+            .await?;
+        Ok(found.is_some())
     }
 }
 

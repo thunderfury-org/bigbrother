@@ -23,10 +23,10 @@ use super::{
     library_locks::LibraryLockCoordinator,
     ports::{
         CommitLibraryFileInput, DriveFileRecord, DriveFileSyncState, DriveFileUpsert,
-        DriveRegistryHandle, EpisodeSlotInput, FileStoreHandle, LibraryFileMetadataInput,
-        LibraryFileWithDriveRecord, LibraryGatewayHandle, LibraryMediaUpdate,
-        LibraryMediaUpdateKind, LibraryUpdateNotifierHandle, MediaItemUpsert, MediaLibraryRepo,
-        RegisteredDrive, notify_library_updates,
+        DriveRegistryHandle, DriveSyncStateUpsert, EpisodeSlotInput, FileStoreHandle,
+        LibraryFileMetadataInput, LibraryFileWithDriveRecord, LibraryGatewayHandle,
+        LibraryMediaUpdate, LibraryMediaUpdateKind, LibraryUpdateNotifierHandle, MediaItemUpsert,
+        MediaLibraryRepo, PersistedDriveSyncStatus, RegisteredDrive, notify_library_updates,
     },
 };
 
@@ -65,6 +65,7 @@ pub struct DriveSyncOutcome {
     pub priority: i32,
     pub status: DriveSyncStatus,
     pub scanned_files: u64,
+    pub scanned_dirs: u64,
     pub upserted_files: u64,
     pub pruned_files: u64,
     pub error: Option<String>,
@@ -165,7 +166,8 @@ impl SyncStrmService {
         let enabled_drives = self.drive_registry.list_enabled_drives();
         let target_drives = self.resolve_target_drives(&enabled_drives, &target)?;
 
-        let sync_generation = Utc::now().timestamp_micros().max(1);
+        let started_at = Utc::now();
+        let sync_generation = started_at.timestamp_micros().max(1);
         let mut report = SyncReport::default();
         let mut reconciled_drives = HashSet::new();
         let mut failed_drives = HashSet::new();
@@ -194,6 +196,7 @@ impl SyncStrmService {
                         priority: drive.priority,
                         status: DriveSyncStatus::Failed,
                         scanned_files: 0,
+                        scanned_dirs: 0,
                         upserted_files: 0,
                         pruned_files: 0,
                         error: Some(err.to_string()),
@@ -208,27 +211,120 @@ impl SyncStrmService {
         if reconciled_drives.is_empty()
             && let Some(err) = first_error
         {
+            self.persist_drive_sync_outcomes(&report, started_at, Utc::now(), None)
+                .await;
             return Err(err);
         }
 
-        let (conflicts, skipped_unmatched) = self
-            .reconcile_unified_media_library(&enabled_drives, &failed_drives)
-            .await?;
-        report.skipped_unmatched = skipped_unmatched;
-        report.conflict_count = u32::try_from(conflicts.len()).unwrap_or(u32::MAX);
-        report.conflicts = conflicts;
+        let post_scan_res: AppResult<()> = async {
+            let (conflicts, skipped_unmatched) = self
+                .reconcile_unified_media_library(&enabled_drives, &failed_drives)
+                .await?;
+            report.skipped_unmatched = skipped_unmatched;
+            report.conflict_count = u32::try_from(conflicts.len()).unwrap_or(u32::MAX);
+            report.conflicts = conflicts;
 
-        self.media_library.prune_empty_media_nodes().await?;
+            self.media_library.prune_empty_media_nodes().await?;
 
-        let drive_gateways: HashMap<String, LibraryGatewayHandle> = enabled_drives
+            let drive_gateways: HashMap<String, LibraryGatewayHandle> = enabled_drives
+                .iter()
+                .map(|d| (d.drive_id.clone(), d.gateway.clone()))
+                .collect();
+            let plan = self.build_local_sync_plan(&drive_gateways).await?;
+            self.execute_plan(plan, &drive_gateways, &mut report)
+                .await?;
+            Ok(())
+        }
+        .await;
+
+        let finished_at = Utc::now();
+        match post_scan_res {
+            Ok(()) => {
+                self.persist_drive_sync_outcomes(&report, started_at, finished_at, None)
+                    .await;
+                Ok(report)
+            }
+            Err(err) => {
+                let err_msg = err.to_string();
+                self.persist_drive_sync_outcomes(&report, started_at, finished_at, Some(&err_msg))
+                    .await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn persist_drive_sync_outcomes(
+        &self,
+        report: &SyncReport,
+        started_at: chrono::DateTime<Utc>,
+        finished_at: chrono::DateTime<Utc>,
+        global_error: Option<&str>,
+    ) {
+        if report.drives.is_empty() {
+            return;
+        }
+        let upserts: Vec<DriveSyncStateUpsert> = report
+            .drives
             .iter()
-            .map(|d| (d.drive_id.clone(), d.gateway.clone()))
+            .map(|outcome| {
+                let (
+                    status,
+                    error,
+                    strm_created,
+                    strm_modified,
+                    strm_deleted,
+                    strm_unchanged,
+                    skipped,
+                ) = match (outcome.status, global_error) {
+                    (DriveSyncStatus::Failed, _) => (
+                        PersistedDriveSyncStatus::Failed,
+                        outcome.error.clone(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ),
+                    (DriveSyncStatus::Succeeded, Some(err)) => (
+                        PersistedDriveSyncStatus::Failed,
+                        Some(err.to_owned()),
+                        report.created,
+                        report.modified,
+                        report.deleted,
+                        report.unchanged,
+                        report.skipped_unmatched,
+                    ),
+                    (DriveSyncStatus::Succeeded, None) => (
+                        PersistedDriveSyncStatus::Succeeded,
+                        None,
+                        report.created,
+                        report.modified,
+                        report.deleted,
+                        report.unchanged,
+                        report.skipped_unmatched,
+                    ),
+                };
+                DriveSyncStateUpsert {
+                    drive_id: outcome.drive_id.clone(),
+                    status,
+                    started_at,
+                    finished_at,
+                    error,
+                    scanned_files: outcome.scanned_files,
+                    scanned_dirs: outcome.scanned_dirs,
+                    upserted_files: outcome.upserted_files,
+                    pruned_files: outcome.pruned_files,
+                    strm_created,
+                    strm_modified,
+                    strm_deleted,
+                    strm_unchanged,
+                    skipped_unmatched: skipped,
+                }
+            })
             .collect();
-        let plan = self.build_local_sync_plan(&drive_gateways).await?;
-        self.execute_plan(plan, &drive_gateways, &mut report)
-            .await?;
-
-        Ok(report)
+        if let Err(err) = self.media_library.upsert_drive_sync_states(&upserts).await {
+            warn!(error = %err, "Failed to persist per-drive sync state");
+        }
     }
 
     fn resolve_target_drives(
@@ -280,7 +376,7 @@ impl SyncStrmService {
                 AppError::NotFound(format!("remote path not found: {}", drive.remote_path))
             })?;
 
-        let (entries, scanned_files) = self
+        let (entries, scanned_files, scanned_dirs) = self
             .collect_remote_drive_entries(drive, &normalized_root, root_id)
             .await?;
 
@@ -295,6 +391,7 @@ impl SyncStrmService {
             priority: drive.priority,
             status: DriveSyncStatus::Succeeded,
             scanned_files,
+            scanned_dirs,
             upserted_files: reconcile.upserted_count,
             pruned_files: u64::try_from(reconcile.pruned_drive_file_ids.len()).unwrap_or(u64::MAX),
             error: None,
@@ -306,10 +403,11 @@ impl SyncStrmService {
         drive: &RegisteredDrive,
         normalized_root: &str,
         root_dir_id: String,
-    ) -> AppResult<(Vec<DriveFileUpsert>, u64)> {
+    ) -> AppResult<(Vec<DriveFileUpsert>, u64, u64)> {
         let mut entries = Vec::new();
         let mut seen_remote_ids = HashSet::new();
         let mut scanned_files = 0u64;
+        let mut scanned_dirs = 0u64;
 
         let root_name = normalized_root
             .rsplit('/')
@@ -317,6 +415,7 @@ impl SyncStrmService {
             .unwrap_or("/")
             .to_owned();
         if seen_remote_ids.insert(root_dir_id.clone()) {
+            scanned_dirs += 1;
             entries.push(DriveFileUpsert {
                 drive_id: drive.drive_id.clone(),
                 remote_file_id: root_dir_id.clone(),
@@ -348,6 +447,7 @@ impl SyncStrmService {
                     continue;
                 }
                 if file.is_dir {
+                    scanned_dirs += 1;
                     stack.push((normalized_child_path.clone(), file.file_id.clone()));
                 } else {
                     scanned_files += 1;
@@ -371,7 +471,7 @@ impl SyncStrmService {
             }
         }
 
-        Ok((entries, scanned_files))
+        Ok((entries, scanned_files, scanned_dirs))
     }
 
     async fn reconcile_unified_media_library(
@@ -908,7 +1008,9 @@ fn parse_drive_file_hash(provider: DriveProviderKind, raw: &str) -> Option<FileH
     FileHash::from_type_and_value(hash_type, trimmed)
 }
 
-fn slot_key_from_existing_record(lf: &LibraryFileWithDriveRecord) -> Option<LibrarySlotKey> {
+pub(crate) fn slot_key_from_existing_record(
+    lf: &LibraryFileWithDriveRecord,
+) -> Option<LibrarySlotKey> {
     let season_episode = match lf.media_item.media_type {
         MediaType::Movie => None,
         MediaType::Tv => Some((lf.season_number?, lf.episode_number?)),

@@ -2,19 +2,28 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   ApiError,
   clearDriveAuthCache,
+  cleanupOrphanDriveFile,
   createDrive,
   deleteDrive,
+  deleteLibraryEpisode,
+  deleteLibraryItem,
+  deleteLibrarySeason,
   deleteMediaDirs,
+  deleteShadowedDriveFile,
   getConfig,
   getDriveAuthStatus,
   getImport,
+  getLibraryAnomalies,
+  getLibraryItemDetail,
   getLibrarySync,
   importCommunityThreads,
   importShareUrl,
   listDrives,
   listImports,
+  listLibraryItems,
   listMediaDirs,
   pollDriveQrAuth,
+  probeLibraryFile,
   reauthorizeDriveAuth,
   reorderDrives,
   searchCommunityThreads,
@@ -725,5 +734,110 @@ describe('integration connectivity API', () => {
         body,
       });
     }
+  });
+});
+
+describe('library workbench API', () => {
+  test('listLibraryItems serializes filters, sort, and pagination cleanly', async () => {
+    const fetchMock = stubFetchOnce({
+      items: [],
+      total: 0,
+      page: 2,
+      page_size: 48,
+      total_pages: 1,
+      categories: ['电影', '剧集'],
+      summary: {
+        total_items: 0,
+        movie_count: 0,
+        tv_count: 0,
+        shadowed_item_count: 0,
+        orphaned_item_count: 0,
+        shadowed_file_count: 0,
+        orphaned_file_count: 0,
+      },
+    });
+
+    await listLibraryItems({
+      q: '盗梦',
+      media_type: 'movie',
+      category: '电影',
+      drive_id: 'pan123-main',
+      anomaly: 'shadowed',
+      sort: 'size_desc',
+      page: 2,
+      page_size: 48,
+    });
+
+    const [url] = fetchMock.mock.calls[0];
+    expect(url).toBe(
+      '/api/library/items?q=%E7%9B%97%E6%A2%A6&media_type=movie&category=%E7%94%B5%E5%BD%B1&drive_id=pan123-main&anomaly=shadowed&sort=size_desc&page=2&page_size=48',
+    );
+  });
+
+  test('getLibraryItemDetail and granular delete endpoints call expected routes', async () => {
+    const detailMock = stubFetchOnce({ media_item_id: 42 });
+    await expect(getLibraryItemDetail(42)).resolves.toEqual({ media_item_id: 42 });
+    expect(detailMock.mock.calls[0][0]).toBe('/api/library/items/42');
+
+    const delItemMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', delItemMock);
+    await deleteLibraryItem(42);
+    expect(delItemMock.mock.calls[0]).toMatchObject(['/api/library/items/42', { method: 'DELETE' }]);
+
+    const delSeasonMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', delSeasonMock);
+    await deleteLibrarySeason(42, 1);
+    expect(delSeasonMock.mock.calls[0]).toMatchObject([
+      '/api/library/items/42/seasons/1',
+      { method: 'DELETE' },
+    ]);
+
+    const delEpisodeMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', delEpisodeMock);
+    await deleteLibraryEpisode(42, 1, 3);
+    expect(delEpisodeMock.mock.calls[0]).toMatchObject([
+      '/api/library/items/42/seasons/1/episodes/3',
+      { method: 'DELETE' },
+    ]);
+  });
+
+  test('anomalies cleanup and playback probe call expected routes and payloads', async () => {
+    const fetchMock = stubFetchOnce({ shadowed_files: [], orphaned_files: [] });
+    await expect(getLibraryAnomalies()).resolves.toEqual({
+      shadowed_files: [],
+      orphaned_files: [],
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/library/anomalies');
+
+    const orphanMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', orphanMock);
+    await cleanupOrphanDriveFile(99, true);
+    expect(orphanMock.mock.calls[0][0]).toBe('/api/library/anomalies/orphans/99/cleanup');
+    expect(JSON.parse(String(orphanMock.mock.calls[0][1]?.body))).toEqual({ db_only: true });
+
+    const shadowMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', shadowMock);
+    await deleteShadowedDriveFile(88);
+    expect(shadowMock.mock.calls[0]).toMatchObject([
+      '/api/library/anomalies/shadowed/88',
+      { method: 'DELETE' },
+    ]);
+
+    const probeResult = {
+      library_file_id: 7,
+      ok: true,
+      http_status: 302,
+      latency_ms: 18,
+      drive_id: 'pan115-main',
+      drive_name: '115 主盘',
+      redacted_url: 'https://cdn.example/video.mkv?token=***',
+      error: null,
+    };
+    const probeMock = stubFetchOnce(probeResult);
+    await expect(probeLibraryFile(7, 'Infuse/7.0')).resolves.toEqual(probeResult);
+    expect(probeMock.mock.calls[0][0]).toBe('/api/library/files/7/probe');
+    expect(JSON.parse(String(probeMock.mock.calls[0][1]?.body))).toEqual({
+      user_agent: 'Infuse/7.0',
+    });
   });
 });

@@ -2,6 +2,7 @@
 
 pub mod cache;
 pub mod drive_file;
+pub mod drive_sync_state;
 pub mod event;
 pub mod file_description;
 pub mod file_index;

@@ -3,8 +3,9 @@ use sea_orm::{ActiveValue::Set, DbErr};
 
 use crate::{
     application::ports::{
-        DriveFileRecord, DriveFileSyncState, DriveFileUpsert, LibraryFileRecord,
-        MediaEpisodeRecord, MediaItemRecord, MediaSeasonRecord,
+        DriveFileRecord, DriveFileSyncState, DriveFileUpsert, DriveSyncStateRecord,
+        DriveSyncStateUpsert, LibraryFileRecord, MediaEpisodeRecord, MediaItemRecord,
+        MediaSeasonRecord, PersistedDriveSyncStatus,
     },
     domain::{
         library::{LibraryFileRole, path_mapping::normalize_remote_path},
@@ -13,7 +14,7 @@ use crate::{
     },
     error::{AppError, AppResult},
     infrastructure::entity::model::{
-        drive_file, library_file, media_episode, media_item, media_season,
+        drive_file, drive_sync_state, library_file, media_episode, media_item, media_season,
     },
 };
 
@@ -199,6 +200,79 @@ pub fn drive_file_active_model(
         sync_generation: Set(sync_generation),
         is_orphaned: Set(false),
         orphaned_reason: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    })
+}
+
+pub fn drive_sync_state_to_record(
+    model: drive_sync_state::Model,
+) -> AppResult<DriveSyncStateRecord> {
+    let status = PersistedDriveSyncStatus::from_str(&model.status).ok_or_else(|| {
+        AppError::Database(
+            format!("invalid drive_sync_state.status: {}", model.status),
+            false,
+        )
+    })?;
+    Ok(DriveSyncStateRecord {
+        id: model.id,
+        drive_id: model.drive_id,
+        status,
+        started_at: model.started_at,
+        finished_at: model.finished_at,
+        error: model.error,
+        scanned_files: to_u64(model.scanned_files, "drive_sync_state.scanned_files")?,
+        scanned_dirs: to_u64(model.scanned_dirs, "drive_sync_state.scanned_dirs")?,
+        upserted_files: to_u64(model.upserted_files, "drive_sync_state.upserted_files")?,
+        pruned_files: to_u64(model.pruned_files, "drive_sync_state.pruned_files")?,
+        strm_created: to_u32(model.strm_created, "drive_sync_state.strm_created")?,
+        strm_modified: to_u32(model.strm_modified, "drive_sync_state.strm_modified")?,
+        strm_deleted: to_u32(model.strm_deleted, "drive_sync_state.strm_deleted")?,
+        strm_unchanged: to_u32(model.strm_unchanged, "drive_sync_state.strm_unchanged")?,
+        skipped_unmatched: to_u32(
+            model.skipped_unmatched,
+            "drive_sync_state.skipped_unmatched",
+        )?,
+        created_at: model.created_at,
+        updated_at: model.updated_at,
+    })
+}
+
+pub fn drive_sync_state_active_model(
+    input: &DriveSyncStateUpsert,
+    now: DateTime<Utc>,
+) -> AppResult<drive_sync_state::ActiveModel> {
+    Ok(drive_sync_state::ActiveModel {
+        drive_id: Set(input.drive_id.clone()),
+        status: Set(input.status.as_str().to_owned()),
+        started_at: Set(input.started_at),
+        finished_at: Set(input.finished_at),
+        error: Set(input.error.clone()),
+        scanned_files: Set(to_i64(
+            input.scanned_files,
+            "drive_sync_state.scanned_files",
+        )?),
+        scanned_dirs: Set(to_i64(input.scanned_dirs, "drive_sync_state.scanned_dirs")?),
+        upserted_files: Set(to_i64(
+            input.upserted_files,
+            "drive_sync_state.upserted_files",
+        )?),
+        pruned_files: Set(to_i64(input.pruned_files, "drive_sync_state.pruned_files")?),
+        strm_created: Set(to_i32(input.strm_created, "drive_sync_state.strm_created")?),
+        strm_modified: Set(to_i32(
+            input.strm_modified,
+            "drive_sync_state.strm_modified",
+        )?),
+        strm_deleted: Set(to_i32(input.strm_deleted, "drive_sync_state.strm_deleted")?),
+        strm_unchanged: Set(to_i32(
+            input.strm_unchanged,
+            "drive_sync_state.strm_unchanged",
+        )?),
+        skipped_unmatched: Set(to_i32(
+            input.skipped_unmatched,
+            "drive_sync_state.skipped_unmatched",
+        )?),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()

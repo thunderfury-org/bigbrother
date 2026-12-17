@@ -6,8 +6,9 @@ use sea_orm::DatabaseConnection;
 use crate::{
     application::ports::{
         CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
-        DriveFileUpsert, LibraryFileWithDriveRecord, MediaItemSummary, MediaItemTree,
-        MediaLibraryRepository, ReconcileInventoryResult,
+        DriveFileUpsert, DriveSyncStateRecord, DriveSyncStateUpsert, LibraryFileWithDriveRecord,
+        MediaItemCatalogRow, MediaItemSummary, MediaItemTree, MediaLibraryRepository,
+        ReconcileInventoryResult,
     },
     domain::media::MediaType,
     error::AppResult,
@@ -156,6 +157,56 @@ impl MediaLibraryRepository for SeaOrmMediaLibraryRepository {
 
     async fn delete_media_item(&self, media_item_id: i64) -> AppResult<Vec<DriveFileRecord>> {
         self.delete_media_item_impl(media_item_id).await
+    }
+
+    async fn upsert_drive_sync_states(
+        &self,
+        records: &[DriveSyncStateUpsert],
+    ) -> AppResult<Vec<DriveSyncStateRecord>> {
+        self.upsert_drive_sync_states_impl(records).await
+    }
+
+    async fn list_drive_sync_states(&self) -> AppResult<Vec<DriveSyncStateRecord>> {
+        self.list_drive_sync_states_impl().await
+    }
+
+    async fn list_media_item_catalog_rows(&self) -> AppResult<Vec<MediaItemCatalogRow>> {
+        self.list_media_item_catalog_rows_impl().await
+    }
+
+    async fn list_unbound_active_drive_files(&self) -> AppResult<Vec<DriveFileRecord>> {
+        self.list_unbound_active_drive_files_impl().await
+    }
+
+    async fn list_orphaned_drive_files(&self) -> AppResult<Vec<DriveFileRecord>> {
+        self.list_orphaned_drive_files_impl().await
+    }
+
+    async fn get_drive_file_by_id(&self, drive_file_id: i64) -> AppResult<Option<DriveFileRecord>> {
+        self.get_drive_file_by_id_impl(drive_file_id).await
+    }
+
+    async fn is_drive_file_bound(&self, drive_file_id: i64) -> AppResult<bool> {
+        self.is_drive_file_bound_impl(drive_file_id).await
+    }
+
+    async fn delete_media_season(
+        &self,
+        media_item_id: i64,
+        season_number: u32,
+    ) -> AppResult<Vec<DriveFileRecord>> {
+        self.delete_media_season_impl(media_item_id, season_number)
+            .await
+    }
+
+    async fn delete_media_episode(
+        &self,
+        media_item_id: i64,
+        season_number: u32,
+        episode_number: u32,
+    ) -> AppResult<Vec<DriveFileRecord>> {
+        self.delete_media_episode_impl(media_item_id, season_number, episode_number)
+            .await
     }
 }
 

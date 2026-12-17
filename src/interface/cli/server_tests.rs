@@ -6346,8 +6346,18 @@ library:
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
 
-    assert_eq!(b_report["drives"].as_array().unwrap().len(), 1);
-    assert_eq!(b_report["drives"][0]["drive_id"], "pan123-b");
+    let drives = b_report["drives"].as_array().unwrap();
+    assert_eq!(drives.len(), 2);
+    assert!(
+        drives
+            .iter()
+            .any(|d| d["drive_id"] == "pan123-a" && d["status"] == "succeeded")
+    );
+    let drive_b = drives
+        .iter()
+        .find(|d| d["drive_id"] == "pan123-b")
+        .expect("pan123-b should be included in persistent drive sync status");
+    assert_eq!(drive_b["status"], "succeeded");
     assert!(!interstellar_strm.exists());
     assert!(inception_dir.join("Inception.2010.zh.srt").exists());
 

@@ -19,10 +19,11 @@ use crate::{
         file_index_import::{FileIndexImportService, ImportFileResult},
         import::MediaImporterHandle,
         integration_check::IntegrationCheckService,
+        media_library::MediaLibraryWorkbenchService,
         ports::{
-            CommunityCatalogHandle, FileLocationRecord, FileSearchRecord, ImportRecordFilter,
-            ImportRecordPage, ImportRecordPaging, ImportRecordRepository, ImportRecordView,
-            ShareResolverHandle,
+            CommunityCatalogHandle, DriveRegistryHandle, FileLocationRecord, FileSearchRecord,
+            ImportRecordFilter, ImportRecordPage, ImportRecordPaging, ImportRecordRepository,
+            ImportRecordView, MediaLibraryRepo, ShareResolverHandle,
         },
         recorded_import::RecordedImportService,
     },
@@ -37,7 +38,7 @@ use crate::{
     interface::http::console_assets::{AssetFile, resolve_asset},
     interface::import::format_episodes,
     interface::library_sync::LibrarySyncController,
-    interface::runtime::{IdentifyService, SubscriptionService},
+    interface::runtime::{IdentifyService, MediaDownloadUrlService, SubscriptionService},
 };
 
 const DEFAULT_LIMIT: u64 = 50;
@@ -70,6 +71,9 @@ pub(crate) struct ConsoleContext {
         Option<Arc<dyn Fn() -> CommunityCatalogHandle + Send + Sync>>,
     pub(super) share_resolver: Option<ShareResolverHandle>,
     pub(super) library_sync: Option<Arc<LibrarySyncController>>,
+    pub(super) media_library_repo: Option<MediaLibraryRepo>,
+    pub(super) drive_registry_factory: Option<Arc<dyn Fn() -> DriveRegistryHandle + Send + Sync>>,
+    pub(super) download_url_service: Option<Arc<MediaDownloadUrlService>>,
     pub(super) config_coordinator: Option<Arc<ConfigCoordinator>>,
     pub(super) drive_auth: Option<DriveAuthorizationService>,
     pub(super) integration_check: Option<IntegrationCheckService>,
@@ -89,6 +93,9 @@ impl ConsoleContext {
         community_catalog_factory: Arc<dyn Fn() -> CommunityCatalogHandle + Send + Sync>,
         share_resolver: ShareResolverHandle,
         library_sync: LibrarySyncController,
+        media_library_repo: MediaLibraryRepo,
+        drive_registry_factory: Arc<dyn Fn() -> DriveRegistryHandle + Send + Sync>,
+        download_url_service: Arc<MediaDownloadUrlService>,
         config_coordinator: ConfigCoordinator,
         drive_auth: DriveAuthorizationService,
         integration_check: IntegrationCheckService,
@@ -106,6 +113,9 @@ impl ConsoleContext {
             community_catalog_factory: Some(community_catalog_factory),
             share_resolver: Some(share_resolver),
             library_sync: Some(Arc::new(library_sync)),
+            media_library_repo: Some(media_library_repo),
+            drive_registry_factory: Some(drive_registry_factory),
+            download_url_service: Some(download_url_service),
             config_coordinator: Some(Arc::new(config_coordinator)),
             drive_auth: Some(drive_auth),
             integration_check: Some(integration_check),
@@ -132,6 +142,39 @@ impl ConsoleContext {
             .map(|factory| factory())
     }
 
+    pub(super) fn snapshot_drive_registry(&self) -> Option<DriveRegistryHandle> {
+        self.drive_registry_factory
+            .as_ref()
+            .map(|factory| factory())
+    }
+
+    pub(super) fn snapshot_media_library_workbench(
+        &self,
+    ) -> Option<(MediaLibraryWorkbenchService, String)> {
+        let repo = self.media_library_repo.as_ref()?.clone();
+        let drives = self.snapshot_drive_registry()?;
+        let (local_path, strm_download_url) = self
+            .config_coordinator
+            .as_ref()
+            .map(|coordinator| {
+                let cfg = coordinator.current_config();
+                (
+                    cfg.library.local_path,
+                    cfg.media_server.get_strm_download_url(),
+                )
+            })
+            .unwrap_or_else(|| ("./library".to_owned(), "http://127.0.0.1:3100/d".to_owned()));
+        Some((
+            MediaLibraryWorkbenchService::new(
+                repo,
+                drives,
+                self.download_url_service.clone(),
+                local_path,
+            ),
+            strm_download_url,
+        ))
+    }
+
     #[cfg(test)]
     pub(super) fn new_without_import(
         repo: SeaOrmImportRecordRepository,
@@ -148,6 +191,9 @@ impl ConsoleContext {
             community_catalog_factory: None,
             share_resolver: None,
             library_sync: None,
+            media_library_repo: None,
+            drive_registry_factory: None,
+            download_url_service: None,
             config_coordinator: None,
             drive_auth: None,
             integration_check: None,
@@ -172,6 +218,9 @@ impl ConsoleContext {
             community_catalog_factory: None,
             share_resolver: None,
             library_sync: None,
+            media_library_repo: None,
+            drive_registry_factory: None,
+            download_url_service: None,
             config_coordinator: None,
             drive_auth: None,
             integration_check: None,
@@ -195,6 +244,9 @@ impl ConsoleContext {
             community_catalog_factory: None,
             share_resolver: None,
             library_sync: None,
+            media_library_repo: None,
+            drive_registry_factory: None,
+            download_url_service: None,
             config_coordinator: None,
             drive_auth: None,
             integration_check: None,
@@ -217,9 +269,30 @@ impl ConsoleContext {
         repo: SeaOrmImportRecordRepository,
         file_index_service: FileIndexService,
         library_sync: LibrarySyncController,
+        media_library_repo: MediaLibraryRepo,
+        drive_registry: DriveRegistryHandle,
     ) -> Self {
         let mut ctx = Self::new_without_import(repo, file_index_service);
         ctx.library_sync = Some(Arc::new(library_sync));
+        ctx.media_library_repo = Some(media_library_repo);
+        ctx.drive_registry_factory = Some(Arc::new(move || drive_registry.clone()));
+        ctx
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_with_library_workbench(
+        repo: SeaOrmImportRecordRepository,
+        file_index_service: FileIndexService,
+        media_library_repo: MediaLibraryRepo,
+        drive_registry: DriveRegistryHandle,
+        delete_media_service: DeleteMediaService,
+        download_url_service: Option<Arc<MediaDownloadUrlService>>,
+    ) -> Self {
+        let mut ctx = Self::new_without_import(repo, file_index_service);
+        ctx.media_library_repo = Some(media_library_repo);
+        ctx.drive_registry_factory = Some(Arc::new(move || drive_registry.clone()));
+        ctx.delete_media_service_factory = Some(Arc::new(move || delete_media_service.clone()));
+        ctx.download_url_service = download_url_service;
         ctx
     }
 
@@ -312,6 +385,39 @@ pub(crate) fn new_router(ctx: ConsoleContext) -> Router {
         .route(
             "/api/library/sync",
             post(super::library::start_library_sync),
+        )
+        .route(
+            "/api/library/items",
+            get(super::library_workbench::list_library_items),
+        )
+        .route(
+            "/api/library/items/{id}",
+            get(super::library_workbench::get_library_item_detail)
+                .delete(super::library_workbench::delete_library_item),
+        )
+        .route(
+            "/api/library/items/{id}/seasons/{season_number}",
+            delete(super::library_workbench::delete_library_season),
+        )
+        .route(
+            "/api/library/items/{id}/seasons/{season_number}/episodes/{episode_number}",
+            delete(super::library_workbench::delete_library_episode),
+        )
+        .route(
+            "/api/library/anomalies",
+            get(super::library_workbench::get_library_anomalies),
+        )
+        .route(
+            "/api/library/anomalies/orphans/{drive_file_id}/cleanup",
+            post(super::library_workbench::cleanup_orphan_drive_file),
+        )
+        .route(
+            "/api/library/anomalies/shadowed/{drive_file_id}",
+            delete(super::library_workbench::delete_shadowed_drive_file),
+        )
+        .route(
+            "/api/library/files/{library_file_id}/probe",
+            post(super::library_workbench::probe_library_file),
         )
         .route("/api/config", get(super::config::get_config))
         .route(

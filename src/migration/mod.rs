@@ -14,6 +14,7 @@ mod m20260818_000000_add_subscription_display_fields;
 mod m20260824_000000_index_file_location_description_by_description;
 mod m20260824_120000_create_file_location_fts;
 mod m20261215_000000_create_table_media_library;
+mod m20261217_000000_create_table_drive_sync_state;
 
 pub struct Migrator;
 
@@ -35,6 +36,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260824_000000_index_file_location_description_by_description::Migration),
             Box::new(m20260824_120000_create_file_location_fts::Migration),
             Box::new(m20261215_000000_create_table_media_library::Migration),
+            Box::new(m20261217_000000_create_table_drive_sync_state::Migration),
         ]
     }
 }

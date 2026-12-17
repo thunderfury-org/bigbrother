@@ -1,8 +1,10 @@
 import type {
+  LibrarySyncStatusName,
   MediaDirDeleteItem,
   MediaDirItem,
   MediaDriveBadge,
   MediaSyncConflict,
+  ShadowedDriveFileView,
 } from './api';
 import { driveProviderLabel } from './settingsState';
 
@@ -11,19 +13,55 @@ export function formatDriveBadge(badge: MediaDriveBadge): string {
   return badge.provider ? `${name} · ${driveProviderLabel(badge.provider)}` : name;
 }
 
+export function formatMediaTypeLabel(mediaType: 'movie' | 'tv'): string {
+  return mediaType === 'movie' ? '电影' : '剧集';
+}
+
+export function formatSyncStatusLabel(status: LibrarySyncStatusName): string {
+  switch (status) {
+    case 'running':
+      return '同步中';
+    case 'succeeded':
+      return '已完成';
+    case 'failed':
+      return '失败';
+    case 'idle':
+      return '待同步';
+  }
+}
+
+export function formatEpisodeCode(
+  seasonNumber: number | null,
+  episodeNumber: number | null,
+  secondEpisodeNumber?: number | null,
+): string {
+  if (seasonNumber == null || episodeNumber == null) return '';
+  const s = String(seasonNumber).padStart(2, '0');
+  const e1 = String(episodeNumber).padStart(2, '0');
+  if (secondEpisodeNumber != null && secondEpisodeNumber > episodeNumber) {
+    const e2 = String(secondEpisodeNumber).padStart(2, '0');
+    return `S${s}E${e1}-E${e2}`;
+  }
+  return `S${s}E${e1}`;
+}
+
 export function formatConflictTarget(conflict: MediaSyncConflict): string {
-  const kind = conflict.media_type === 'movie' ? '电影' : '剧集';
+  const kind = formatMediaTypeLabel(conflict.media_type);
   const role = conflict.file_role === 'video' ? '视频' : '字幕';
   if (
     conflict.media_type === 'tv' &&
     conflict.season_number != null &&
     conflict.episode_number != null
   ) {
-    const s = String(conflict.season_number).padStart(2, '0');
-    const e = String(conflict.episode_number).padStart(2, '0');
-    return `${kind} · TMDB #${conflict.tmdb_id} · S${s}E${e} · ${role}`;
+    return `${kind} · TMDB #${conflict.tmdb_id} · ${formatEpisodeCode(conflict.season_number, conflict.episode_number)} · ${role}`;
   }
   return `${kind} · TMDB #${conflict.tmdb_id} · ${role}`;
+}
+
+export function formatShadowedLocation(view: ShadowedDriveFileView): string {
+  const role = view.file_role === 'video' ? '视频' : '字幕';
+  const ep = formatEpisodeCode(view.season_number, view.episode_number);
+  return ep ? `${view.media_title} · ${ep} · ${role}` : `${view.media_title} · ${role}`;
 }
 
 export function buildMediaDeletePayloadItem(
