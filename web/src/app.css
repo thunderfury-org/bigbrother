@@ -1413,6 +1413,27 @@ a.cell-title:hover {
   color: var(--color-bb-ink-strong);
 }
 
+/* Applied to lucide icon components, so these live here instead of scoped component CSS. */
+.import-group-icon-movie,
+.import-group-icon-tv,
+.import-group-icon-skip {
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+
+.import-group-icon-movie {
+  color: var(--color-bb-ok-text);
+}
+
+.import-group-icon-tv {
+  color: var(--color-bb-info-text);
+}
+
+.import-group-icon-skip {
+  color: var(--color-bb-muted);
+}
+
 .import-line {
   display: grid;
   grid-template-columns: 3.5rem minmax(0, 1fr) 6rem 4.5rem;
@@ -1451,7 +1472,7 @@ a.cell-title:hover {
 .import-line-note {
   grid-column: 2 / -1;
   font-size: 12px;
-  color: var(--color-bb-muted);
+  color: var(--color-bb-run-text);
 }
 
 .import-line-file {

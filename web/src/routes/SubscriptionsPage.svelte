@@ -278,7 +278,7 @@
     <EmptyState
       icon={Tv}
       title="还没有订阅目标"
-      description="添加 TMDB 电影或剧集后，系统会自动从已配置的网盘与频道追踪并导入资源。"
+      description="添加 TMDB 电影或剧集后，频道新到的资源会按订阅自动过滤并导入；网盘中已有的资源可通过「立即重扫」手动查找。"
       actionLabel="添加第一个订阅"
       onAction={openAdd}
     />
@@ -386,7 +386,7 @@
     open={deleteTarget != null}
     title="确认删除订阅"
     description={deleteTarget
-      ? `确定要删除订阅「${titleWithYear(displayTitle(deleteTarget), deleteTarget.year)}」吗？删除后系统将停止自动追踪该目标，不会删除已入库的本地文件。`
+      ? `确定要删除订阅「${titleWithYear(displayTitle(deleteTarget), deleteTarget.year)}」吗？删除后频道新到的资源将不再按该目标过滤导入，不会删除已入库的本地文件。`
       : ''}
     confirmLabel={deletingId != null ? '删除中…' : '确认删除'}
     loading={deletingId != null}

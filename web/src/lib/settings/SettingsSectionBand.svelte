@@ -197,7 +197,7 @@
   }
 
   .toggle-state.is-on {
-    color: #34d399;
+    color: var(--color-bb-ok-text);
   }
 
   .surface-error {
