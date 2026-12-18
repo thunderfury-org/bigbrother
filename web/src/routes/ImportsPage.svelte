@@ -5,6 +5,7 @@
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import Copy from '@lucide/svelte/icons/copy';
   import Check from '@lucide/svelte/icons/check';
+  import Inbox from '@lucide/svelte/icons/inbox';
   import {
     ApiError,
     getImport,
@@ -15,6 +16,9 @@
   } from '../lib/api';
   import ImportSummaryItems from '../lib/ImportSummaryItems.svelte';
   import Skeleton from '../lib/Skeleton.svelte';
+  import EmptyState from '../lib/ui/EmptyState.svelte';
+  import ErrorState from '../lib/ui/ErrorState.svelte';
+  import TextTooltip from '../lib/ui/TextTooltip.svelte';
   import { toasts } from '../lib/toast.svelte';
   import {
     formatCost,
@@ -38,15 +42,31 @@
   let items: ImportListItem[] = $state([]);
   let nextCursor: number | null = $state(null);
   let loading = $state(false);
+  let loadError = $state('');
   let detail: ImportDetail | null = $state(null);
   let detailLoading = $state(false);
   let copiedLink = $state(false);
+
+  const hasActiveFilter = $derived(
+    Boolean(
+      appliedFilter.status ||
+        appliedFilter.source_kind ||
+        appliedFilter.since ||
+        appliedFilter.until,
+    ),
+  );
+
+  const currentCursor = $derived(
+    cursorStack.length > 0 ? cursorStack[cursorStack.length - 1] : undefined,
+  );
 
   const stats = $derived.by(() => {
     const total = items.length;
     const succeeded = items.filter((i) => i.status === 'succeeded').length;
     const running = items.filter((i) => i.status === 'running').length;
-    const failed = items.filter((i) => i.status === 'failed' || i.status === 'partially_failed').length;
+    const failed = items.filter(
+      (i) => i.status === 'failed' || i.status === 'partially_failed',
+    ).length;
     const sizeBytes = items.reduce((acc, i) => acc + (i.total_size || 0), 0);
     const successRate = total > 0 ? ((succeeded / total) * 100).toFixed(1) : '—';
     return {
@@ -77,12 +97,14 @@
 
   async function load(filter: ListImportsFilter, cursor: number | undefined) {
     loading = true;
+    loadError = '';
     try {
       const page = await listImports({ ...filter, cursor });
       items = page.items;
       nextCursor = page.next_cursor;
     } catch (err) {
       const msg = err instanceof ApiError ? `加载失败 ${err.status}: ${err.body}` : String(err);
+      loadError = msg;
       toasts.error(msg);
       items = [];
       nextCursor = null;
@@ -138,7 +160,9 @@
   function copyText(text: string) {
     void navigator.clipboard.writeText(text).then(() => {
       copiedLink = true;
-      setTimeout(() => { copiedLink = false; }, 2000);
+      setTimeout(() => {
+        copiedLink = false;
+      }, 2000);
       toasts.success('已复制到剪贴板');
     });
   }
@@ -158,13 +182,20 @@
 
   function sourceLabel(kind: string): string {
     switch (kind) {
-      case 'pan123': return '123云盘';
-      case 'pan115': return '115网盘';
-      case 'quark': return '夸克网盘';
-      case 'telegram': return 'Telegram';
-      case 'file_index': return '文件索引';
-      case 'other': return '其他';
-      default: return kind;
+      case 'pan123':
+        return '123云盘';
+      case 'pan115':
+        return '115网盘';
+      case 'quark':
+        return '夸克网盘';
+      case 'telegram':
+        return 'Telegram';
+      case 'file_index':
+        return '文件索引';
+      case 'other':
+        return '其他';
+      default:
+        return kind;
     }
   }
 
@@ -191,8 +222,17 @@
     </h1>
   </header>
 
-  <!-- Metrics Cards -->
-  {#if items.length > 0 && !loading}
+  <!-- Metrics Cards (skeleton reserved while loading to avoid CLS) -->
+  {#if loading}
+    <div class="stats-row" aria-hidden="true">
+      {#each Array(4) as _, i (i)}
+        <div class="stat-card">
+          <Skeleton width="72px" height="14px" />
+          <Skeleton width="110px" height="28px" />
+        </div>
+      {/each}
+    </div>
+  {:else if items.length > 0}
     <div class="stats-row">
       <div class="stat-card">
         <span class="stat-label">当前页记录</span>
@@ -200,14 +240,18 @@
       </div>
       <div class="stat-card">
         <span class="stat-label">成功率</span>
-        <div class="stat-val" style="color: #34d399;">
+        <div class="stat-val is-ok">
           {stats.successRate === '—' ? '—' : stats.successRate + '%'}
           <span class="stat-sub">{stats.succeeded} 成功</span>
         </div>
       </div>
       <div class="stat-card">
         <span class="stat-label">处理中 / 异常</span>
-        <div class="stat-val" style="color: {stats.running > 0 ? '#fbbf24' : stats.failed > 0 ? '#fb7185' : '#ffffff'};">
+        <div
+          class="stat-val"
+          class:is-warn={stats.running > 0}
+          class:is-danger={stats.running === 0 && stats.failed > 0}
+        >
           {stats.running} / {stats.failed}
           <span class="stat-sub">{stats.running > 0 ? '进行中' : '全部结束'}</span>
         </div>
@@ -219,7 +263,13 @@
     </div>
   {/if}
 
-  <form class="toolbar" onsubmit={(e) => { e.preventDefault(); apply(); }}>
+  <form
+    class="toolbar"
+    onsubmit={(e) => {
+      e.preventDefault();
+      apply();
+    }}
+  >
     <label class="field">
       <span class="field-label">状态</span>
       <select bind:value={form.status} class="select">
@@ -251,30 +301,45 @@
       <span class="field-label">截止时间</span>
       <input type="datetime-local" bind:value={form.until} class="input" />
     </label>
-    <button type="submit" class="btn btn-primary">
+    <button type="submit" class="btn btn-primary" disabled={loading}>
       <Filter size={14} />
       <span>筛选</span>
     </button>
-    <button type="button" onclick={reset} class="btn btn-ghost">
+    <button type="button" onclick={reset} class="btn btn-ghost" disabled={loading}>
       <RotateCcw size={14} />
       <span>重置</span>
     </button>
   </form>
 
   {#if loading}
-    <div class="data-table-wrap" style="padding: 16px;">
+    <div class="data-table-wrap" style="padding: 18px 20px;">
       {#each Array(6) as _, i (i)}
         <div style="display: flex; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--color-bb-line);">
-          <Skeleton width="80px" height="24px" />
-          <Skeleton width="260px" height="24px" />
-          <Skeleton width="100px" height="24px" />
-          <Skeleton width="80px" height="24px" />
-          <Skeleton width="90px" height="24px" />
+          <Skeleton width="76px" height="22px" />
+          <Skeleton width="280px" height="22px" />
+          <Skeleton width="90px" height="22px" />
+          <Skeleton width="80px" height="22px" />
+          <Skeleton width="90px" height="22px" />
         </div>
       {/each}
     </div>
+  {:else if loadError}
+    <ErrorState
+      title="导入历史加载失败"
+      message={loadError}
+      retrying={loading}
+      onRetry={() => load(appliedFilter, currentCursor)}
+    />
   {:else if items.length === 0}
-    <div class="empty">没有匹配的导入记录</div>
+    <EmptyState
+      icon={Inbox}
+      title={hasActiveFilter ? '没有符合筛选条件的导入记录' : '暂无导入历史'}
+      description={hasActiveFilter
+        ? '尝试放宽状态、来源渠道或时间区间条件。'
+        : '通过顶部「导入链接」、订阅重扫或搜索中心触发的导入任务会记录在这里。'}
+      actionLabel={hasActiveFilter ? '重置筛选' : ''}
+      onAction={hasActiveFilter ? reset : undefined}
+    />
   {:else}
     <div class="data-table-wrap">
       <table class="data-table">
@@ -282,15 +347,17 @@
           <tr>
             <th>状态</th>
             <th>标题与详情</th>
-            <th>分集</th>
             <th>来源</th>
-            <th>大小</th>
-            <th>耗时</th>
+            <th class="col-num">分集</th>
+            <th class="col-num">大小</th>
+            <th class="col-num">耗时</th>
             <th>时间</th>
           </tr>
         </thead>
         <tbody>
           {#each items as item (item.id)}
+            {@const listTitle = formatListTitle(item)}
+            {@const errLine = item.error ? formatErrorLine(item.error) : ''}
             <tr
               class="is-clickable"
               tabindex="0"
@@ -304,18 +371,24 @@
                 </span>
               </td>
               <td>
-                <div class="cell-stack">
-                  <span class="cell-title" title={formatListTitle(item)}>{formatListTitle(item)}</span>
-                  {#if item.error}
-                    <span class="cell-sub text-rose-400" title={formatErrorLine(item.error)}>{formatErrorLine(item.error)}</span>
+                <div class="cell-stack cell-limit">
+                  <TextTooltip text={listTitle} class="cell-title">
+                    <span class="truncate-1">{listTitle}</span>
+                  </TextTooltip>
+                  {#if errLine}
+                    <TextTooltip text={errLine} class="cell-sub import-err-text">
+                      <span class="truncate-1">{errLine}</span>
+                    </TextTooltip>
                   {/if}
                 </div>
               </td>
-              <td class="mono">{formatSeasonCell(item) || '—'}</td>
               <td>{sourceLabel(item.source_kind)}</td>
-              <td class="mono">{formatSize(item.total_size)}</td>
-              <td class="mono">{formatCost(item.cost_ms)}</td>
-              <td class="text-slate-400">{formatTimestamp(item.created_at)}</td>
+              <td class="mono col-num">{formatSeasonCell(item) || '—'}</td>
+              <td class="mono col-num">{formatSize(item.total_size)}</td>
+              <td class="mono col-num">{formatCost(item.cost_ms)}</td>
+              <td class="mono cell-sub" style="white-space: nowrap;">
+                {formatTimestamp(item.created_at)}
+              </td>
             </tr>
           {/each}
         </tbody>
@@ -323,10 +396,20 @@
     </div>
 
     <div class="pager">
-      <button type="button" onclick={prev} disabled={cursorStack.length === 0 || loading} class="btn btn-ghost">
+      <button
+        type="button"
+        onclick={prev}
+        disabled={cursorStack.length === 0 || loading}
+        class="btn btn-ghost btn-sm"
+      >
         上一页
       </button>
-      <button type="button" onclick={next} disabled={nextCursor == null || loading} class="btn btn-ghost">
+      <button
+        type="button"
+        onclick={next}
+        disabled={nextCursor == null || loading}
+        class="btn btn-ghost btn-sm"
+      >
         下一页
       </button>
     </div>
@@ -348,9 +431,12 @@
 
       <div class="drawer-body">
         {#if detailLoading}
-          <div class="loading">
-            <div class="loading-bar"></div>
-            <p>正在读取导入详情…</p>
+          <div class="detail-grid">
+            <Skeleton width="40%" height="18px" />
+            <Skeleton width="30%" height="26px" />
+            <Skeleton width="100%" height="44px" />
+            <Skeleton width="60%" height="18px" />
+            <Skeleton width="100%" height="120px" />
           </div>
         {:else if detail}
           <div class="detail-grid">
@@ -366,16 +452,16 @@
               </span>
             </div>
             <div>
-              <div style="display: flex; align-items: center; justify-content: space-between;">
-                <span class="detail-label">来源链接 / 标识</span>
+              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
+                <span class="detail-label" style="margin-bottom: 0;">来源链接 / 标识</span>
                 <button
                   type="button"
                   class="btn btn-ghost btn-sm"
-                  style="padding: 2px 8px; font-size: 11px;"
+                  style="min-height: 26px; padding: 2px 8px; font-size: 11px;"
                   onclick={() => copyText(detail?.source ?? '')}
                 >
                   {#if copiedLink}
-                    <Check size={12} class="text-emerald-400" />
+                    <Check size={12} />
                     <span>已复制</span>
                   {:else}
                     <Copy size={12} />
@@ -393,12 +479,12 @@
             </div>
             <div>
               <span class="detail-label">创建时间</span>
-              <span class="detail-value text-slate-300">{formatTimestamp(detail.created_at)}</span>
+              <span class="detail-value mono">{formatTimestamp(detail.created_at)}</span>
             </div>
             {#if detail.finished_at}
               <div>
                 <span class="detail-label">完成时间</span>
-                <span class="detail-value text-slate-300">{formatTimestamp(detail.finished_at)}</span>
+                <span class="detail-value mono">{formatTimestamp(detail.finished_at)}</span>
               </div>
             {/if}
             {#if detail.error}
@@ -407,7 +493,7 @@
                 <div class="detail-error">
                   <span class="detail-error-kind">{detail.error.kind}</span>
                   {#if detail.error.message}
-                    <p style="color: #cbd5e1; font-size: 13px; margin-top: 4px;">{detail.error.message}</p>
+                    <p class="detail-error-msg">{detail.error.message}</p>
                   {/if}
                 </div>
               </div>
@@ -424,3 +510,17 @@
     </aside>
   {/if}
 </section>
+
+<style>
+  :global(.import-err-text) {
+    color: var(--color-bb-danger-text);
+  }
+
+  .detail-error-msg {
+    margin: 4px 0 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--color-bb-ink-secondary);
+    overflow-wrap: anywhere;
+  }
+</style>

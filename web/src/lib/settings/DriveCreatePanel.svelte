@@ -141,14 +141,14 @@
     gap: 12px;
     padding: 16px 20px;
     border-bottom: 1px solid var(--color-bb-line);
-    background: rgba(16, 185, 129, 0.05);
+    background: var(--color-bb-mark-soft);
   }
 
   .create-drive-title {
     margin: 0;
     font-size: 14px;
     font-weight: 650;
-    color: #ffffff;
+    color: var(--color-bb-ink-strong);
   }
 
   .create-drive-sub {

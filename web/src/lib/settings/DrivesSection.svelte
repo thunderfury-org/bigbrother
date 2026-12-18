@@ -211,7 +211,7 @@
     margin: 0;
     font-size: 15px;
     font-weight: 600;
-    color: #ffffff;
+    color: var(--color-bb-ink-strong);
   }
 
   .drives-empty-sub {

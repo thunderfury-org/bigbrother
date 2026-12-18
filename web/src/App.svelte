@@ -1,10 +1,13 @@
 <script lang="ts">
   import { Router, Route, Link } from 'svelte-routing';
+  import { Tooltip } from 'bits-ui';
   import Inbox from '@lucide/svelte/icons/inbox';
   import Search from '@lucide/svelte/icons/search';
   import FolderTree from '@lucide/svelte/icons/folder-tree';
   import ListPlus from '@lucide/svelte/icons/list-plus';
   import Settings from '@lucide/svelte/icons/settings';
+  import Sun from '@lucide/svelte/icons/sun';
+  import Moon from '@lucide/svelte/icons/moon';
   import ImportsPage from './routes/ImportsPage.svelte';
   import FilesPage from './routes/FilesPage.svelte';
   import MediaDirsPage from './routes/MediaDirsPage.svelte';
@@ -12,94 +15,111 @@
   import SettingsPage from './routes/SettingsPage.svelte';
   import ToastContainer from './lib/ToastContainer.svelte';
   import ShareImportDialog from './lib/ShareImportDialog.svelte';
+  import { theme } from './lib/theme.svelte';
 
   export let url = '';
 </script>
 
-<div class="shell">
-  <ToastContainer />
-  <Router {url}>
-    <header class="header">
-      <div class="header-inner">
-        <nav class="nav">
-          <Link to="/subscriptions" class="brand">
-            <div class="logo-badge">B</div>
-            <span class="logo-text">BigBrother</span>
-          </Link>
-          <div class="nav-links">
-            <Link
-              to="/subscriptions"
-              getProps={({ location }) => ({
-                class: location.pathname === '/' || location.pathname.startsWith('/subscriptions')
-                  ? 'nav-link is-active'
-                  : 'nav-link',
-              })}
-            >
-              <ListPlus size={16} />
-              <span>订阅管理</span>
+<Tooltip.Provider>
+  <div class="shell">
+    <ToastContainer />
+    <Router {url}>
+      <header class="header">
+        <div class="header-inner">
+          <nav class="nav">
+            <Link to="/subscriptions" class="brand">
+              <div class="logo-badge">B</div>
+              <span class="logo-text">BigBrother</span>
             </Link>
-            <Link
-              to="/imports"
-              getProps={({ location }) => ({
-                class: location.pathname.startsWith('/imports')
-                  ? 'nav-link is-active'
-                  : 'nav-link',
-              })}
-            >
-              <Inbox size={16} />
-              <span>导入历史</span>
-            </Link>
-            <Link
-              to="/files"
-              getProps={({ location }) => ({
-                class: location.pathname.startsWith('/files')
-                  ? 'nav-link is-active'
-                  : 'nav-link',
-              })}
-            >
-              <Search size={16} />
-              <span>搜索中心</span>
-            </Link>
-            <Link
-              to="/media"
-              getProps={({ location }) => ({
-                class: location.pathname.startsWith('/media')
-                  ? 'nav-link is-active'
-                  : 'nav-link',
-              })}
-            >
-              <FolderTree size={16} />
-              <span>媒体库</span>
-            </Link>
-            <Link
-              to="/settings"
-              getProps={({ location }) => ({
-                class: location.pathname.startsWith('/settings')
-                  ? 'nav-link is-active'
-                  : 'nav-link',
-              })}
-            >
-              <Settings size={16} />
-              <span>系统设置</span>
-            </Link>
-          </div>
-          <div class="header-right">
-            <ShareImportDialog />
-          </div>
-        </nav>
-      </div>
-    </header>
+            <div class="nav-links">
+              <Link
+                to="/subscriptions"
+                getProps={({ location }) => ({
+                  class:
+                    location.pathname === '/' || location.pathname.startsWith('/subscriptions')
+                      ? 'nav-link is-active'
+                      : 'nav-link',
+                })}
+              >
+                <ListPlus size={15} />
+                <span>订阅管理</span>
+              </Link>
+              <Link
+                to="/imports"
+                getProps={({ location }) => ({
+                  class: location.pathname.startsWith('/imports')
+                    ? 'nav-link is-active'
+                    : 'nav-link',
+                })}
+              >
+                <Inbox size={15} />
+                <span>导入历史</span>
+              </Link>
+              <Link
+                to="/files"
+                getProps={({ location }) => ({
+                  class: location.pathname.startsWith('/files')
+                    ? 'nav-link is-active'
+                    : 'nav-link',
+                })}
+              >
+                <Search size={15} />
+                <span>搜索中心</span>
+              </Link>
+              <Link
+                to="/media"
+                getProps={({ location }) => ({
+                  class: location.pathname.startsWith('/media')
+                    ? 'nav-link is-active'
+                    : 'nav-link',
+                })}
+              >
+                <FolderTree size={15} />
+                <span>媒体库</span>
+              </Link>
+              <Link
+                to="/settings"
+                getProps={({ location }) => ({
+                  class: location.pathname.startsWith('/settings')
+                    ? 'nav-link is-active'
+                    : 'nav-link',
+                })}
+              >
+                <Settings size={15} />
+                <span>系统设置</span>
+              </Link>
+            </div>
+            <div class="header-right">
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm theme-toggle"
+                onclick={() => theme.toggle()}
+                aria-label={theme.isDark ? '切换到浅色模式' : '切换到暗色模式'}
+                title={theme.isDark ? '切换到浅色模式' : '切换到暗色模式'}
+              >
+                {#if theme.isDark}
+                  <Sun size={15} />
+                {:else}
+                  <Moon size={15} />
+                {/if}
+              </button>
+              <ShareImportDialog />
+            </div>
+          </nav>
+        </div>
+      </header>
 
-    <main class="main">
-      <Route path="/subscriptions"><SubscriptionsPage /></Route>
-      <Route path="/imports/*"><ImportsPage /></Route>
-      <Route path="/files"><FilesPage /></Route>
-      <Route path="/media"><MediaDirsPage /></Route>
-      <Route path="/settings"><SettingsPage /></Route>
-      <Route path="/"><SubscriptionsPage /></Route>
-    </main>
-  </Router>
-</div>
+      <main class="main">
+        <Route path="/subscriptions"><SubscriptionsPage /></Route>
+        <Route path="/imports/*"><ImportsPage /></Route>
+        <Route path="/files"><FilesPage /></Route>
+        <Route path="/media"><MediaDirsPage /></Route>
+        <Route path="/settings"><SettingsPage /></Route>
+        <Route path="/"><SubscriptionsPage /></Route>
+      </main>
+    </Router>
+  </div>
+</Tooltip.Provider>
 
 <style>
   .shell {
@@ -115,14 +135,13 @@
     position: sticky;
     top: 0;
     z-index: 40;
-    background: rgba(17, 23, 34, 0.85);
-    backdrop-filter: blur(16px);
+    background: var(--color-bb-header-bg);
+    backdrop-filter: blur(12px);
     border-bottom: 1px solid var(--color-bb-line);
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
   }
 
   .header-inner {
-    max-width: 2400px;
+    max-width: 1280px;
     margin: 0 auto;
     padding: 0 24px;
   }
@@ -132,7 +151,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 20px;
-    min-height: 60px;
+    min-height: 58px;
   }
 
   :global(.brand) {
@@ -146,30 +165,29 @@
   .logo-badge {
     width: 28px;
     height: 28px;
-    border-radius: 8px;
-    background: linear-gradient(135deg, #10b981 0%, #047857 100%);
+    border-radius: 7px;
+    background: var(--color-bb-mark);
     display: flex;
     align-items: center;
     justify-content: center;
     color: #ffffff;
     font-size: 14px;
-    font-weight: 900;
-    box-shadow: 0 0 16px rgba(16, 185, 129, 0.4);
+    font-weight: 800;
   }
 
   .logo-text {
-    font-size: 16px;
-    font-weight: 750;
-    color: #ffffff;
-    letter-spacing: -0.3px;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--color-bb-ink-strong);
+    letter-spacing: -0.02em;
   }
 
   .nav-links {
     display: flex;
     align-items: center;
-    gap: 4px;
-    background: rgba(0, 0, 0, 0.28);
-    padding: 4px;
+    gap: 3px;
+    background: var(--color-bb-surface-subtle);
+    padding: 3px;
     border-radius: 8px;
     border: 1px solid var(--color-bb-line);
   }
@@ -178,46 +196,58 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 14px;
+    padding: 6px 13px;
     border-radius: 6px;
+    border: 1px solid transparent;
     font-size: 13px;
     font-weight: 600;
     color: var(--color-bb-muted);
     text-decoration: none;
-    transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: all 0.15s ease;
   }
 
   :global(.nav-link):hover {
-    color: #ffffff;
-    background: rgba(255, 255, 255, 0.05);
+    color: var(--color-bb-ink-strong);
   }
 
   :global(.nav-link.is-active) {
-    color: #ffffff;
-    background: var(--color-bb-panel);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: var(--color-bb-ink-strong);
+    background: var(--color-bb-surface);
+    border-color: var(--color-bb-line);
   }
 
   .header-right {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
+  }
+
+  .theme-toggle {
+    width: 32px;
+    padding: 0;
   }
 
   .main {
-    max-width: 2400px;
+    max-width: 1280px;
     width: 100%;
     margin: 0 auto;
-    padding: 24px 24px 64px;
+    padding: 28px 24px 64px;
     flex: 1;
   }
 
   @media (max-width: 768px) {
+    .header-inner {
+      padding: 0 16px;
+    }
+
+    .main {
+      padding: 20px 16px 48px;
+    }
+
     .nav {
       flex-direction: column;
       align-items: stretch;
-      gap: 12px;
+      gap: 10px;
       padding: 12px 0;
       min-height: auto;
     }

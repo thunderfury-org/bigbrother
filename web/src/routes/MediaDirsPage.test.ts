@@ -637,11 +637,11 @@ describe('MediaDirsPage redesigned workbench UI', () => {
     await fireEvent.click(screen.getByRole('checkbox', { name: '选择媒体目录' }));
     await fireEvent.click(screen.getByRole('button', { name: /删除选中/ }));
 
-    const confirmRegion = await screen.findByRole('region', { name: '确认删除媒体' });
-    expect(confirmRegion.textContent).toContain('主 123 网盘');
-    expect(confirmRegion.textContent).toContain('夸克影音库');
+    const confirmDialog = await screen.findByRole('alertdialog');
+    expect(confirmDialog.textContent).toContain('主 123 网盘');
+    expect(confirmDialog.textContent).toContain('夸克影音库');
 
-    await fireEvent.click(within(confirmRegion).getByRole('button', { name: '确认删除' }));
+    await fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认删除' }));
     await waitFor(() => {
       expect(deletePayloads).toEqual([
         {

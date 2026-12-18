@@ -628,7 +628,7 @@
   .summary-size {
     font-size: 14px;
     font-weight: 700;
-    color: #ffffff;
+    color: var(--color-bb-ink-strong);
   }
 
   .summary-drives .drive-badges {
@@ -650,7 +650,7 @@
 
   .danger-copy {
     font-size: 12px;
-    color: #fda4af;
+    color: var(--color-bb-danger-text);
   }
 
   .inspector-section {
@@ -663,7 +663,7 @@
     margin: 0;
     font-size: 13px;
     font-weight: 700;
-    color: #ffffff;
+    color: var(--color-bb-ink-strong);
     display: flex;
     align-items: center;
     gap: 6px;
@@ -681,7 +681,7 @@
   .season-card {
     border: 1px solid var(--color-bb-line);
     border-radius: 8px;
-    background: rgba(255, 255, 255, 0.02);
+    background: var(--color-bb-surface);
     overflow: hidden;
   }
 
@@ -692,7 +692,7 @@
     flex-wrap: wrap;
     gap: 8px;
     padding: 10px 14px;
-    background: rgba(0, 0, 0, 0.22);
+    background: var(--color-bb-surface-subtle);
   }
 
   .season-toggle {
@@ -702,7 +702,7 @@
     border: 0;
     padding: 0;
     background: none;
-    color: #ffffff;
+    color: var(--color-bb-ink-strong);
     font-size: 13px;
     cursor: pointer;
   }
@@ -737,18 +737,18 @@
   .episode-code {
     font-size: 13px;
     font-weight: 700;
-    color: var(--color-bb-mark);
+    color: var(--color-bb-mark-text);
   }
 
   .orphan-section {
     padding: 12px;
     border-radius: 8px;
-    border: 1px solid rgba(244, 63, 94, 0.28);
-    background: rgba(244, 63, 94, 0.05);
+    border: 1px solid var(--color-bb-danger-border);
+    background: var(--color-bb-danger-soft);
   }
 
   .orphan-title {
-    color: #fb7185;
+    color: var(--color-bb-danger-text);
   }
 
   .orphan-card {
@@ -757,8 +757,8 @@
     gap: 6px;
     padding: 10px 12px;
     border-radius: 6px;
-    background: rgba(10, 14, 20, 0.65);
-    border: 1px solid rgba(244, 63, 94, 0.2);
+    background: var(--color-bb-surface);
+    border: 1px solid var(--color-bb-danger-border);
   }
 
   .orphan-top {
@@ -767,18 +767,18 @@
     justify-content: space-between;
     gap: 8px;
     font-size: 12px;
-    color: #ffffff;
+    color: var(--color-bb-ink-strong);
   }
 
   .orphan-path {
     font-size: 12px;
-    color: #cbd5e1;
+    color: var(--color-bb-ink-secondary);
     overflow-wrap: anywhere;
   }
 
   .orphan-reason {
     font-size: 12px;
-    color: #fda4af;
+    color: var(--color-bb-danger-text);
   }
 
   @media (max-width: 768px) {

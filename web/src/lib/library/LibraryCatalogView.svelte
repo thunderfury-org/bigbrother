@@ -1,5 +1,4 @@
 <script lang="ts">
-  import AlertTriangle from '@lucide/svelte/icons/triangle-alert';
   import CheckSquare from '@lucide/svelte/icons/check-square';
   import Clapperboard from '@lucide/svelte/icons/clapperboard';
   import Search from '@lucide/svelte/icons/search';
@@ -19,15 +18,21 @@
   import { formatDriveBadge, formatMediaTypeLabel } from '../mediaDisplay';
   import { sortDrivesForDisplay } from '../settingsState';
   import Skeleton from '../Skeleton.svelte';
+  import ConfirmDialog from '../ui/ConfirmDialog.svelte';
+  import EmptyState from '../ui/EmptyState.svelte';
+  import ErrorState from '../ui/ErrorState.svelte';
+  import TextTooltip from '../ui/TextTooltip.svelte';
   import { toasts } from '../toast.svelte';
 
   interface Props {
     catalog: CatalogPage | null;
     loading: boolean;
+    error?: string;
     configuredDrives: DriveConfigView[];
     query: CatalogQueryParams;
     onQueryChange: (patch: Partial<CatalogQueryParams>) => void;
     onResetQuery: () => void;
+    onRetry?: () => void;
     onInspectItem: (mediaItemId: number) => void;
     onOpenAnomalies: (tab: 'shadowed' | 'orphans') => void;
     onDeleted: () => Promise<void> | void;
@@ -36,10 +41,12 @@
   let {
     catalog,
     loading,
+    error = '',
     configuredDrives,
     query,
     onQueryChange,
     onResetQuery,
+    onRetry,
     onInspectItem,
     onOpenAnomalies,
     onDeleted,
@@ -59,6 +66,15 @@
   const summary = $derived(catalog?.summary ?? null);
   const enabledDrives = $derived(sortDrivesForDisplay(configuredDrives).filter((d) => d.enabled));
   const selectedEntries = $derived(Array.from(selected.values()));
+  const hasActiveFilter = $derived(
+    Boolean(
+      query.q ||
+        query.media_type ||
+        query.category ||
+        query.drive_id ||
+        (query.anomaly && query.anomaly !== 'all'),
+    ),
+  );
 
   function clearSelection() {
     selected = new Map();
@@ -118,7 +134,17 @@
   }
 </script>
 
-{#if summary}
+{#if loading && !summary}
+  <div class="catalog-kpi-strip" aria-hidden="true">
+    {#each Array(3) as _, i (i)}
+      <div class="kpi-pill">
+        <Skeleton width="68px" height="14px" />
+        <Skeleton width="44px" height="22px" />
+        <Skeleton width="104px" height="14px" class="kpi-sub" />
+      </div>
+    {/each}
+  </div>
+{:else if summary}
   <div class="catalog-kpi-strip" aria-label="媒体库概览统计">
     <div class="kpi-pill">
       <span class="kpi-label">媒体条目</span>
@@ -284,65 +310,38 @@
   </div>
 {/if}
 
-{#if confirming && selectedEntries.length > 0}
-  <div
-    class="panel"
-    role="region"
-    aria-label="确认删除编目媒体"
-    style="border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.05);"
-  >
-    <div class="panel-header">
-      <h3 class="panel-title" style="color: #fb7185; display: flex; align-items: center; gap: 6px;">
-        <AlertTriangle size={16} />
-        <span>确认批量删除媒体条目</span>
-      </h3>
-    </div>
-    <p class="confirm-copy">
-      将从所列关联网盘中删除对应远程媒体目录或文件，并同步清理本地媒体数据库与 STRM/字幕文件：
-    </p>
-    <ul class="delete-confirm-list">
-      {#each selectedEntries as entry (entry.media_item_id)}
-        <li class="delete-confirm-item">
-          <div class="delete-confirm-main">
-            <strong>{entry.title}{entry.year ? ` (${entry.year})` : ''}</strong>
-            <span class="mono cell-sub">{entry.library_dir_rel_path}</span>
+<ConfirmDialog
+  open={confirming && selectedEntries.length > 0}
+  title="确认批量删除媒体条目"
+  description="将从所列关联网盘中删除对应远程媒体目录或文件，并同步清理本地媒体数据库与 STRM/字幕文件："
+  confirmLabel={deleting ? '正在删除中…' : '确认删除'}
+  loading={deleting}
+  onConfirm={confirmBatchDelete}
+  onCancel={() => {
+    confirming = false;
+  }}
+>
+  <ul class="delete-confirm-list">
+    {#each selectedEntries as entry (entry.media_item_id)}
+      <li class="delete-confirm-item">
+        <div class="delete-confirm-main">
+          <strong>{entry.title}{entry.year ? ` (${entry.year})` : ''}</strong>
+          <span class="mono cell-sub">{entry.library_dir_rel_path}</span>
+        </div>
+        {#if entry.drives.length > 0}
+          <div class="drive-badges">
+            {#each entry.drives as badge (badge.drive_id)}
+              <span class="tag">{formatDriveBadge(badge)}</span>
+            {/each}
           </div>
-          {#if entry.drives.length > 0}
-            <div class="drive-badges">
-              {#each entry.drives as badge (badge.drive_id)}
-                <span class="tag">{formatDriveBadge(badge)}</span>
-              {/each}
-            </div>
-          {/if}
-        </li>
-      {/each}
-    </ul>
-    <div class="confirm-actions">
-      <button
-        type="button"
-        class="btn btn-danger btn-sm"
-        onclick={() => void confirmBatchDelete()}
-        disabled={deleting}
-      >
-        <Trash2 size={13} />
-        <span>{deleting ? '正在删除中…' : '确认删除'}</span>
-      </button>
-      <button
-        type="button"
-        class="btn btn-ghost btn-sm"
-        onclick={() => {
-          confirming = false;
-        }}
-        disabled={deleting}
-      >
-        取消
-      </button>
-    </div>
-  </div>
-{/if}
+        {/if}
+      </li>
+    {/each}
+  </ul>
+</ConfirmDialog>
 
 {#if loading}
-  <div class="data-table-wrap" style="padding: 16px;">
+  <div class="data-table-wrap" style="padding: 18px 20px;">
     {#each Array(6) as _, i (i)}
       <div
         style="display: flex; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--color-bb-line);"
@@ -354,8 +353,18 @@
       </div>
     {/each}
   </div>
+{:else if error}
+  <ErrorState title="媒体库加载失败" message={error} retrying={loading} {onRetry} />
 {:else if items.length === 0}
-  <div class="empty">没有符合当前筛选条件的媒体条目</div>
+  <EmptyState
+    icon={Clapperboard}
+    title={hasActiveFilter ? '没有符合当前筛选条件的媒体条目' : '媒体库暂无编目内容'}
+    description={hasActiveFilter
+      ? '尝试清除搜索词、分类、网盘或异常状态筛选。'
+      : '点击右上角「同步本地库」即可扫描已启用网盘并生成本地媒体编目。'}
+    actionLabel={hasActiveFilter ? '重置筛选' : ''}
+    onAction={hasActiveFilter ? resetAll : undefined}
+  />
 {:else}
   <div class="data-table-wrap">
     <table class="data-table catalog-table">
@@ -364,7 +373,7 @@
           <th class="col-check"></th>
           <th>媒体名称</th>
           <th>规格与分类</th>
-          <th>规模</th>
+          <th class="col-num">规模</th>
           <th>所属网盘</th>
           <th>异常状态</th>
           <th class="col-action">操作</th>
@@ -372,6 +381,7 @@
       </thead>
       <tbody>
         {#each items as item (item.media_item_id)}
+          {@const fullTitle = `${item.title}${item.year ? ` (${item.year})` : ''}`}
           <tr
             class:is-selected={selected.has(item.media_item_id)}
             data-testid={`catalog-row-${item.media_item_id}`}
@@ -385,20 +395,22 @@
               />
             </td>
             <td>
-              <div class="cell-stack">
+              <div class="cell-stack cell-limit">
                 <button
                   type="button"
                   class="name-button"
                   onclick={() => onInspectItem(item.media_item_id)}
                 >
-                  <Clapperboard size={15} class="text-amber-400 shrink-0" />
-                  <span class="cell-title">
-                    {item.title}{item.year ? ` (${item.year})` : ''}
-                  </span>
+                  <Clapperboard size={15} class="catalog-icon shrink-0" />
+                  <TextTooltip text={fullTitle} class="cell-title">
+                    <span class="truncate-1">{fullTitle}</span>
+                  </TextTooltip>
                 </button>
                 <div class="catalog-sub-row">
                   {#if item.original_title && item.original_title !== item.title}
-                    <span class="cell-sub">{item.original_title}</span>
+                    <TextTooltip text={item.original_title} class="cell-sub">
+                      <span class="truncate-1" style="max-width: 220px;">{item.original_title}</span>
+                    </TextTooltip>
                   {/if}
                   <span class="mono cell-sub">TMDB #{item.tmdb_id}</span>
                 </div>
@@ -427,7 +439,7 @@
                 {/each}
               </div>
             </td>
-            <td>
+            <td class="col-num">
               <div class="cell-stack">
                 <span class="mono">
                   {#if item.media_type === 'tv'}
@@ -516,9 +528,9 @@
 <style>
   .catalog-kpi-strip {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-    gap: 10px;
-    margin-bottom: 14px;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 14px;
+    margin-bottom: 20px;
   }
 
   .kpi-pill {
@@ -526,54 +538,60 @@
     align-items: baseline;
     flex-wrap: wrap;
     gap: 6px 10px;
-    padding: 10px 14px;
-    border-radius: 8px;
+    padding: 16px 20px;
+    border-radius: 10px;
     border: 1px solid var(--color-bb-line);
     background: var(--color-bb-surface);
     text-align: left;
     color: inherit;
+    min-height: 60px;
   }
 
   .kpi-button {
     cursor: pointer;
-    transition: border-color 0.16s ease, background 0.16s ease;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
   }
 
   .kpi-button:hover {
-    border-color: rgba(255, 255, 255, 0.18);
-    background: var(--color-bb-panel);
+    border-color: var(--color-bb-line-strong);
+    background: var(--color-bb-row-hover);
   }
 
   .kpi-button.is-warn {
-    border-color: rgba(245, 158, 11, 0.3);
+    border-color: var(--color-bb-run-border);
   }
 
   .kpi-button.is-danger {
-    border-color: rgba(244, 63, 94, 0.3);
+    border-color: var(--color-bb-danger-border);
   }
 
   .kpi-label {
-    font-size: 11px;
-    font-weight: 650;
+    font-size: 12px;
+    font-weight: 600;
     color: var(--color-bb-muted);
   }
 
   .kpi-val {
-    font-size: 18px;
-    font-weight: 750;
-    color: #ffffff;
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--color-bb-ink-strong);
   }
 
   .kpi-sub {
     margin-left: auto;
-    font-size: 11px;
+    font-size: 11.5px;
     color: var(--color-bb-muted);
   }
 
   .catalog-sub-row {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 6px 10px;
+  }
+
+  :global(.catalog-icon) {
+    color: var(--color-bb-run);
   }
 
   .badge-group,
@@ -584,10 +602,6 @@
     gap: 4px;
   }
 
-  .pager {
-    align-items: center;
-  }
-
   .pager-meta {
     font-size: 12px;
     color: var(--color-bb-muted);
@@ -595,12 +609,14 @@
   }
 
   .delete-confirm-list {
-    margin: 10px 0 0;
+    margin: 0;
     padding: 0;
     list-style: none;
     display: flex;
     flex-direction: column;
     gap: 8px;
+    max-height: 240px;
+    overflow-y: auto;
   }
 
   .delete-confirm-item {
@@ -609,10 +625,10 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px;
-    padding: 8px 10px;
-    border-radius: 6px;
-    border: 1px solid rgba(244, 63, 94, 0.24);
-    background: rgba(10, 14, 20, 0.55);
+    padding: 10px 12px;
+    border-radius: 7px;
+    border: 1px solid var(--color-bb-danger-border);
+    background: var(--color-bb-danger-soft);
   }
 
   .delete-confirm-main {
@@ -624,20 +640,6 @@
 
   .delete-confirm-main strong {
     font-size: 13px;
-    color: #ffffff;
-  }
-
-  .confirm-copy {
-    margin: 0;
-    font-size: 13px;
-    line-height: 1.55;
-    color: var(--color-bb-muted);
-  }
-
-  .confirm-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 12px;
+    color: var(--color-bb-ink-strong);
   }
 </style>

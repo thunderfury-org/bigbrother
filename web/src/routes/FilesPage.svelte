@@ -8,6 +8,9 @@
   import User from '@lucide/svelte/icons/user';
   import Clock from '@lucide/svelte/icons/clock';
   import MessageSquare from '@lucide/svelte/icons/message-square';
+  import Copy from '@lucide/svelte/icons/copy';
+  import Check from '@lucide/svelte/icons/check';
+  import FileSearch from '@lucide/svelte/icons/file-search';
   import {
     ApiError,
     searchFiles,
@@ -21,6 +24,9 @@
   } from '../lib/api';
   import ImportSummaryItems from '../lib/ImportSummaryItems.svelte';
   import Skeleton from '../lib/Skeleton.svelte';
+  import EmptyState from '../lib/ui/EmptyState.svelte';
+  import ErrorState from '../lib/ui/ErrorState.svelte';
+  import TextTooltip from '../lib/ui/TextTooltip.svelte';
   import { toasts } from '../lib/toast.svelte';
   import { formatSize, statusLabel } from '../lib/importDisplay';
 
@@ -30,10 +36,13 @@
   let threads: CommunityThread[] = $state([]);
   let fileLoading = $state(false);
   let communityLoading = $state(false);
+  let fileError = $state('');
+  let communityError = $state('');
   let hasSearched = $state(false);
   let activeTab: 'files' | 'community' = $state('files');
   let searchSeq = 0;
 
+  let copiedHashId = $state<number | null>(null);
   let selectedIds: Set<number> = $state(new Set());
   let importing = $state(false);
   let importOpen = $state(false);
@@ -48,6 +57,8 @@
     hasSearched = true;
     fileLoading = true;
     communityLoading = true;
+    fileError = '';
+    communityError = '';
     selectedIds = new Set();
     items = [];
     threads = [];
@@ -61,6 +72,7 @@
         if (seq !== searchSeq) return;
         items = [];
         const msg = err instanceof ApiError ? `文件搜索失败: ${err.body}` : String(err);
+        fileError = msg;
         toasts.error(msg);
       })
       .finally(() => {
@@ -77,6 +89,7 @@
         if (seq !== searchSeq) return;
         threads = [];
         const msg = err instanceof ApiError ? `社区搜索失败: ${err.body}` : String(err);
+        communityError = msg;
         toasts.error(msg);
       })
       .finally(() => {
@@ -90,6 +103,8 @@
     limit = 50;
     items = [];
     threads = [];
+    fileError = '';
+    communityError = '';
     hasSearched = false;
     fileLoading = false;
     communityLoading = false;
@@ -114,6 +129,16 @@
 
   function deselectAll() {
     selectedIds = new Set();
+  }
+
+  function copyHash(item: FileSearchItem) {
+    void navigator.clipboard.writeText(item.hash_value).then(() => {
+      copiedHashId = item.id;
+      setTimeout(() => {
+        if (copiedHashId === item.id) copiedHashId = null;
+      }, 1800);
+      toasts.success('已复制完整哈希值');
+    });
   }
 
   function fileLabel(item: FileSearchItem): string {
@@ -189,19 +214,26 @@
 
   const currentCount = $derived(activeTab === 'files' ? items.length : threads.length);
   const currentLoading = $derived(activeTab === 'files' ? fileLoading : communityLoading);
+  const currentError = $derived(activeTab === 'files' ? fileError : communityError);
 </script>
 
 <section>
   <header class="page-header">
     <h1 class="page-title">
       搜索中心
-      {#if hasSearched && !currentLoading}
+      {#if hasSearched && !currentLoading && !currentError}
         <span class="page-count">{currentCount} 条结果</span>
       {/if}
     </h1>
   </header>
 
-  <form class="toolbar" onsubmit={(e) => { e.preventDefault(); run(); }}>
+  <form
+    class="toolbar"
+    onsubmit={(e) => {
+      e.preventDefault();
+      run();
+    }}
+  >
     <div class="search-wrap">
       <Search class="search-icon" size={16} />
       <input
@@ -238,9 +270,14 @@
         class="tab"
         class:is-active={activeTab === 'files'}
         aria-selected={activeTab === 'files'}
-        onclick={() => { activeTab = 'files'; }}
+        onclick={() => {
+          activeTab = 'files';
+        }}
       >
-        文件索引 {#if hasSearched && !fileLoading}<span class="tab-count">{items.length}</span>{/if}
+        文件索引
+        {#if hasSearched && !fileLoading && !fileError}
+          <span class="tab-count">{items.length}</span>
+        {/if}
       </button>
       <button
         type="button"
@@ -248,9 +285,14 @@
         class="tab"
         class:is-active={activeTab === 'community'}
         aria-selected={activeTab === 'community'}
-        onclick={() => { activeTab = 'community'; }}
+        onclick={() => {
+          activeTab = 'community';
+        }}
       >
-        123分享社区 {#if hasSearched && !communityLoading}<span class="tab-count">{threads.length}</span>{/if}
+        123分享社区
+        {#if hasSearched && !communityLoading && !communityError}
+          <span class="tab-count">{threads.length}</span>
+        {/if}
       </button>
     </div>
   {/if}
@@ -262,7 +304,12 @@
           <CheckSquare size={13} />
           <span>全选</span>
         </button>
-        <button type="button" onclick={deselectAll} class="btn btn-ghost btn-sm" disabled={importing}>
+        <button
+          type="button"
+          onclick={deselectAll}
+          class="btn btn-ghost btn-sm"
+          disabled={importing}
+        >
           <Square size={13} />
           <span>取消</span>
         </button>
@@ -281,22 +328,45 @@
   {/if}
 
   {#if currentLoading}
-    <div class="data-table-wrap" style="padding: 16px;">
+    <div class="data-table-wrap" style="padding: 18px 20px;">
       {#each Array(5) as _, i (i)}
         <div style="display: flex; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--color-bb-line);">
-          <Skeleton width="40px" height="20px" />
-          <Skeleton width="180px" height="20px" />
-          <Skeleton width="300px" height="20px" />
-          <Skeleton width="70px" height="20px" />
+          <Skeleton width="36px" height="20px" />
+          <Skeleton width="160px" height="20px" />
+          <Skeleton width="320px" height="20px" />
+          <Skeleton width="76px" height="20px" />
         </div>
       {/each}
     </div>
   {:else if !hasSearched}
-    <div class="empty">输入关键字回车或点击搜索开始检索文件与社区资源</div>
+    <EmptyState
+      icon={FileSearch}
+      title="检索文件索引与分享社区"
+      description="输入片名、文件名、路径或描述关键字，回车即可同时搜索本地文件索引和 123 分享社区。"
+    />
+  {:else if currentError}
+    <ErrorState
+      title={activeTab === 'files' ? '文件索引搜索失败' : '社区搜索失败'}
+      message={currentError}
+      retrying={currentLoading}
+      onRetry={run}
+    />
   {:else if activeTab === 'files' && items.length === 0}
-    <div class="empty">文件索引中未找到与「{keyword}」匹配的内容</div>
+    <EmptyState
+      icon={Search}
+      title={`文件索引中未找到「${keyword}」`}
+      description="可以切换至「123分享社区」标签页，或缩短关键字重新搜索。"
+      actionLabel="重置搜索"
+      onAction={reset}
+    />
   {:else if activeTab === 'community' && threads.length === 0}
-    <div class="empty">123分享社区中未找到与「{keyword}」匹配的帖子</div>
+    <EmptyState
+      icon={Search}
+      title={`123分享社区中未找到「${keyword}」`}
+      description="尝试更换更短的片名或中文/英文别名重新检索。"
+      actionLabel="重置搜索"
+      onAction={reset}
+    />
   {:else if activeTab === 'files'}
     <div class="data-table-wrap">
       <table class="data-table">
@@ -304,9 +374,9 @@
           <tr>
             <th class="col-check"></th>
             <th>哈希 / 标识</th>
-            <th>文件大小</th>
+            <th class="col-num">文件大小</th>
             <th>文件名与位置描述</th>
-            <th class="col-action"></th>
+            <th class="col-action">操作</th>
           </tr>
         </thead>
         <tbody>
@@ -322,33 +392,52 @@
                 />
               </td>
               <td>
-                <div class="cell-stack">
-                  <span class="mono">
-                    <span class="hash-type">{item.hash_type}</span>
-                    {item.hash_value.slice(0, 16)}…
-                  </span>
-                  <span class="mono cell-sub" title="{item.hash_type}:{item.hash_value}">
-                    {item.hash_value}
-                  </span>
+                <div class="hash-cell">
+                  <TextTooltip text={`${item.hash_type}:${item.hash_value}`}>
+                    <span class="mono" style="white-space: nowrap;">
+                      <span class="hash-type">{item.hash_type}</span>{item.hash_value.slice(0, 12)}…
+                    </span>
+                  </TextTooltip>
+                  <button
+                    type="button"
+                    class="hash-copy-btn"
+                    onclick={() => copyHash(item)}
+                    aria-label="复制完整哈希"
+                    title="复制完整哈希"
+                  >
+                    {#if copiedHashId === item.id}
+                      <Check size={12} />
+                    {:else}
+                      <Copy size={12} />
+                    {/if}
+                  </button>
                 </div>
               </td>
-              <td class="mono">{formatSize(item.size)}</td>
+              <td class="mono col-num">{formatSize(item.size)}</td>
               <td>
-                {#each item.locations as loc}
-                  <div class="cell-stack" style="margin-bottom: 8px;">
-                    <span class="cell-title">{loc.file_name}</span>
-                    {#if loc.file_path}
-                      <span class="mono cell-sub text-slate-400">{loc.file_path}</span>
-                    {/if}
-                    {#if loc.descriptions.length}
-                      <div>
-                        {#each loc.descriptions as desc}
-                          <span class="tag" title={desc}>{desc}</span>
-                        {/each}
-                      </div>
-                    {/if}
-                  </div>
-                {/each}
+                <div class="location-list cell-limit-lg">
+                  {#each item.locations as loc}
+                    <div class="cell-stack">
+                      <TextTooltip text={loc.file_name} class="cell-title">
+                        <span class="truncate-1">{loc.file_name}</span>
+                      </TextTooltip>
+                      {#if loc.file_path}
+                        <TextTooltip text={loc.file_path} class="mono cell-sub">
+                          <span class="truncate-1">{loc.file_path}</span>
+                        </TextTooltip>
+                      {/if}
+                      {#if loc.descriptions.length}
+                        <div>
+                          {#each loc.descriptions as desc}
+                            <TextTooltip text={desc}>
+                              <span class="tag">{desc}</span>
+                            </TextTooltip>
+                          {/each}
+                        </div>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
               </td>
               <td class="col-action">
                 <button
@@ -374,18 +463,25 @@
             <th>帖子标题与标签</th>
             <th>发布者</th>
             <th>时间</th>
-            <th>评论</th>
-            <th class="col-action"></th>
+            <th class="col-num">评论</th>
+            <th class="col-action">操作</th>
           </tr>
         </thead>
         <tbody>
           {#each threads as thread (thread.tid)}
             <tr>
               <td>
-                <div class="cell-stack">
-                  <a class="cell-title" href={thread.url} target="_blank" rel="noreferrer">
-                    {thread.title} <ExternalLink size={12} class="inline text-slate-400" />
-                  </a>
+                <div class="cell-stack cell-limit-lg">
+                  <TextTooltip text={thread.title}>
+                    <a
+                      class="cell-title truncate-1"
+                      href={thread.url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {thread.title} <ExternalLink size={12} class="inline" />
+                    </a>
+                  </TextTooltip>
                   {#if thread.tags.length}
                     <div>
                       {#each thread.tags as tag}
@@ -396,20 +492,20 @@
                 </div>
               </td>
               <td>
-                <div style="display: flex; align-items: center; gap: 4px; color: var(--color-bb-muted); font-size: 12px;">
+                <div class="meta-inline">
                   <User size={13} />
                   <span>{thread.author}</span>
                 </div>
               </td>
               <td>
-                <div style="display: flex; align-items: center; gap: 4px; color: var(--color-bb-muted); font-size: 12px;">
+                <div class="meta-inline mono">
                   <Clock size={13} />
                   <span>{thread.posted_at}</span>
                 </div>
               </td>
-              <td>
-                <div style="display: flex; align-items: center; gap: 4px; font-size: 12px;" class="mono">
-                  <MessageSquare size={13} class="text-slate-400" />
+              <td class="col-num">
+                <div class="meta-inline meta-inline-right mono">
+                  <MessageSquare size={13} />
                   <span>{thread.comments}</span>
                 </div>
               </td>
@@ -448,7 +544,9 @@
         aria-labelledby="import-dialog-title"
       >
         <header class="modal-header">
-          <h2 id="import-dialog-title" class="modal-title">{importing ? '正在导入中' : '导入结果'}</h2>
+          <h2 id="import-dialog-title" class="modal-title">
+            {importing ? '正在导入中' : '导入结果'}
+          </h2>
           <button
             type="button"
             class="drawer-close"
@@ -461,9 +559,11 @@
         </header>
         <div class="modal-body">
           {#if importing}
-            <div class="loading">
-              <div class="loading-bar"></div>
-              <p>正在导入 {importLabel}，请稍候…</p>
+            <div class="detail-grid">
+              <p class="confirm-copy" style="margin: 0;">正在导入 {importLabel}，请稍候…</p>
+              <Skeleton width="45%" height="22px" />
+              <Skeleton width="100%" height="56px" />
+              <Skeleton width="85%" height="20px" />
             </div>
           {:else if importFileResults && importFileResults.length > 0}
             {#each importFileResults as result (result.id)}
@@ -481,10 +581,12 @@
                   <ImportSummaryItems summary={result.summary} />
                 {/if}
                 {#if result.summary}
-                  <div class="mono cell-sub text-slate-400" style="margin-top: 6px;">{fileLabelById(result.id)}</div>
+                  <div class="mono cell-sub" style="margin-top: 6px;">{fileLabelById(result.id)}</div>
                 {/if}
                 {#if result.error}
-                  <div class="banner-error" style="margin-top: 8px;">{result.error}</div>
+                  <div class="banner banner-error" style="margin-top: 8px; margin-bottom: 0;">
+                    {result.error}
+                  </div>
                 {/if}
               </div>
             {/each}
@@ -504,18 +606,68 @@
                   <ImportSummaryItems summary={result.summary} />
                 {/if}
                 {#if result.share_url}
-                  <div class="mono cell-sub text-slate-400" style="margin-top: 6px;">{result.share_url}</div>
+                  <div class="mono cell-sub" style="margin-top: 6px;">{result.share_url}</div>
                 {/if}
                 {#if result.error}
-                  <div class="banner-error" style="margin-top: 8px;">{result.error}</div>
+                  <div class="banner banner-error" style="margin-top: 8px; margin-bottom: 0;">
+                    {result.error}
+                  </div>
                 {/if}
               </div>
             {/each}
           {:else}
-            <div class="empty">没有返回导入结果</div>
+            <EmptyState compact title="没有返回导入结果" />
           {/if}
         </div>
       </div>
     </div>
   {/if}
 </section>
+
+<style>
+  .hash-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .hash-copy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 5px;
+    border: 1px solid var(--color-bb-line);
+    background: var(--color-bb-surface);
+    color: var(--color-bb-muted);
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .hash-copy-btn:hover {
+    color: var(--color-bb-ink-strong);
+    border-color: var(--color-bb-line-strong);
+    background: var(--color-bb-surface-subtle);
+  }
+
+  .location-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .meta-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--color-bb-muted);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .meta-inline-right {
+    justify-content: flex-end;
+    color: var(--color-bb-ink);
+  }
+</style>

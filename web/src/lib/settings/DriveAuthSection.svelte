@@ -273,7 +273,7 @@
     padding: 9px 11px;
     border: 1px solid var(--color-bb-line);
     border-radius: 7px;
-    background: rgba(10, 14, 20, 0.72);
+    background: var(--color-bb-surface-subtle);
     min-width: 0;
   }
 
@@ -288,7 +288,7 @@
     margin: 0;
     font-size: 12.5px;
     font-weight: 600;
-    color: #f8fafc;
+    color: var(--color-bb-ink-strong);
     overflow-wrap: anywhere;
   }
 
@@ -296,20 +296,20 @@
     padding: 10px 12px;
     border-radius: 7px;
     border: 1px solid var(--color-bb-line);
-    background: rgba(10, 14, 20, 0.72);
+    background: var(--color-bb-surface-subtle);
     display: flex;
     flex-direction: column;
     gap: 4px;
   }
 
   .auth-check-box.is-ok {
-    border-color: rgba(16, 185, 129, 0.3);
-    background: rgba(16, 185, 129, 0.06);
+    border-color: var(--color-bb-ok-border);
+    background: var(--color-bb-ok-soft);
   }
 
   .auth-check-box.is-fail {
-    border-color: rgba(244, 63, 94, 0.36);
-    background: rgba(244, 63, 94, 0.07);
+    border-color: var(--color-bb-danger-border);
+    background: var(--color-bb-danger-soft);
   }
 
   .auth-check-header {
@@ -319,7 +319,7 @@
     gap: 8px;
     flex-wrap: wrap;
     font-size: 12.5px;
-    color: #f8fafc;
+    color: var(--color-bb-ink-strong);
   }
 
   .auth-check-header span {
@@ -336,7 +336,7 @@
   .auth-check-err {
     margin: 0;
     font-size: 12px;
-    color: #fda4af;
+    color: var(--color-bb-danger-text);
     overflow-wrap: anywhere;
   }
 
@@ -344,16 +344,16 @@
     padding: 10px 12px;
     border-radius: 7px;
     border: 1px solid var(--color-bb-line);
-    background: rgba(255, 255, 255, 0.025);
+    background: var(--color-bb-surface-subtle);
     font-size: 12px;
     line-height: 1.5;
     color: var(--color-bb-muted);
   }
 
   .auth-guidance.is-warn {
-    border-color: rgba(245, 158, 11, 0.28);
-    background: rgba(245, 158, 11, 0.07);
-    color: #fde68a;
+    border-color: var(--color-bb-run-border);
+    background: var(--color-bb-run-soft);
+    color: var(--color-bb-run-text);
   }
 
   .auth-actions-row {

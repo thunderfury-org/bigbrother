@@ -9,7 +9,7 @@
   let {
     width = '100%',
     height = '1rem',
-    rounded = '4px',
+    rounded = '6px',
     class: className = '',
   }: Props = $props();
 </script>
@@ -27,9 +27,9 @@
     display: inline-block;
     background: linear-gradient(
       90deg,
-      rgba(255, 255, 255, 0.04) 25%,
-      rgba(255, 255, 255, 0.09) 50%,
-      rgba(255, 255, 255, 0.04) 75%
+      var(--color-bb-skeleton-base) 25%,
+      var(--color-bb-skeleton-shine) 50%,
+      var(--color-bb-skeleton-base) 75%
     );
     background-size: 200% 100%;
     animation: skeleton-shimmer 1.6s infinite ease-in-out;

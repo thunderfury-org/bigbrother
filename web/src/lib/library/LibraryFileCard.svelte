@@ -276,7 +276,7 @@
     padding: 14px;
     border-radius: 8px;
     border: 1px solid var(--color-bb-line);
-    background: rgba(10, 14, 20, 0.55);
+    background: var(--color-bb-surface-subtle);
   }
 
   .file-card-head {
@@ -300,20 +300,20 @@
     font-weight: 700;
     padding: 2px 7px;
     border-radius: 4px;
-    background: rgba(16, 185, 129, 0.14);
-    color: #34d399;
-    border: 1px solid rgba(16, 185, 129, 0.28);
+    background: var(--color-bb-ok-soft);
+    color: var(--color-bb-ok-text);
+    border: 1px solid var(--color-bb-ok-border);
   }
 
   .file-role-badge.is-subtitle {
-    background: rgba(56, 189, 248, 0.14);
-    color: #7dd3fc;
-    border-color: rgba(56, 189, 248, 0.28);
+    background: var(--color-bb-info-soft);
+    color: var(--color-bb-info-text);
+    border-color: var(--color-bb-info-border);
   }
 
   .file-name {
     font-size: 13px;
-    color: #ffffff;
+    color: var(--color-bb-ink-strong);
     overflow-wrap: anywhere;
   }
 
@@ -364,7 +364,7 @@
 
   .path-line {
     font-size: 12px;
-    color: #cbd5e1;
+    color: var(--color-bb-ink-secondary);
     overflow-wrap: anywhere;
   }
 
@@ -379,7 +379,7 @@
   .playback-url-text {
     flex: 1;
     min-width: 180px;
-    color: var(--color-bb-mark);
+    color: var(--color-bb-mark-text);
   }
 
   .probe-bar {
@@ -420,15 +420,15 @@
   }
 
   .probe-result.is-ok {
-    background: rgba(16, 185, 129, 0.08);
-    border-color: rgba(16, 185, 129, 0.28);
-    color: #a7f3d0;
+    background: var(--color-bb-ok-soft);
+    border-color: var(--color-bb-ok-border);
+    color: var(--color-bb-ok-text);
   }
 
   .probe-result.is-error {
-    background: rgba(244, 63, 94, 0.09);
-    border-color: rgba(244, 63, 94, 0.28);
-    color: #fda4af;
+    background: var(--color-bb-danger-soft);
+    border-color: var(--color-bb-danger-border);
+    color: var(--color-bb-danger-text);
   }
 
   .probe-result-head {
@@ -446,8 +446,8 @@
   .shadowed-box {
     padding: 10px 12px;
     border-radius: 7px;
-    border: 1px solid rgba(245, 158, 11, 0.28);
-    background: rgba(245, 158, 11, 0.06);
+    border: 1px solid var(--color-bb-run-border);
+    background: var(--color-bb-run-soft);
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -459,14 +459,14 @@
     gap: 6px;
     font-size: 12px;
     font-weight: 700;
-    color: #fbbf24;
+    color: var(--color-bb-run-text);
   }
 
   .shadowed-note {
     margin: 0;
     font-size: 12px;
     line-height: 1.5;
-    color: #fde68a;
+    color: var(--color-bb-ink-secondary);
   }
 
   .shadowed-list {
@@ -486,8 +486,8 @@
     gap: 8px;
     padding: 8px 10px;
     border-radius: 6px;
-    background: rgba(10, 14, 20, 0.65);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: var(--color-bb-surface);
+    border: 1px solid var(--color-bb-line);
   }
 
   .shadowed-item-main {
@@ -503,7 +503,7 @@
     align-items: center;
     gap: 8px;
     font-size: 12px;
-    color: #ffffff;
+    color: var(--color-bb-ink-strong);
   }
 
   .shadowed-item-actions {

@@ -150,25 +150,25 @@
     border-radius: 5px;
     border: 1px solid var(--color-bb-line);
     color: var(--color-bb-muted);
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--color-bb-surface-subtle);
   }
 
   .secret-badge.is-configured {
-    color: #34d399;
-    background: rgba(16, 185, 129, 0.1);
-    border-color: rgba(16, 185, 129, 0.24);
+    color: var(--color-bb-ok-text);
+    background: var(--color-bb-ok-soft);
+    border-color: var(--color-bb-ok-border);
   }
 
   .secret-badge.is-pending {
-    color: #fbbf24;
-    background: rgba(245, 158, 11, 0.11);
-    border-color: rgba(245, 158, 11, 0.28);
+    color: var(--color-bb-run-text);
+    background: var(--color-bb-run-soft);
+    border-color: var(--color-bb-run-border);
   }
 
   .secret-badge.is-clear {
-    color: #fb7185;
-    background: rgba(244, 63, 94, 0.11);
-    border-color: rgba(244, 63, 94, 0.28);
+    color: var(--color-bb-danger-text);
+    background: var(--color-bb-danger-soft);
+    border-color: var(--color-bb-danger-border);
   }
 
   .secret-preview {
@@ -211,8 +211,8 @@
   }
 
   .secret-eye-btn:hover:not(:disabled) {
-    color: #ffffff;
-    background: rgba(255, 255, 255, 0.08);
+    color: var(--color-bb-ink-strong);
+    background: var(--color-bb-surface-subtle);
   }
 
   .secret-eye-btn:disabled {

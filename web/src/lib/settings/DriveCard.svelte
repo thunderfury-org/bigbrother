@@ -13,6 +13,7 @@
     type DriveAuthSlot,
     type DriveDraft,
   } from '../settingsState';
+  import ConfirmDialog from '../ui/ConfirmDialog.svelte';
   import './settings.css';
 
   interface Props {
@@ -238,39 +239,16 @@
         </button>
       {/if}
 
-      {#if confirmingDelete}
-        <button
-          type="button"
-          class="btn btn-danger btn-sm"
-          disabled={controlsDisabled}
-          onclick={() => {
-            confirmingDelete = false;
-            onDelete();
-          }}
-        >
-          <Trash2 size={13} />
-          <span>{deleting ? '删除中...' : '确认删除'}</span>
-        </button>
-        <button
-          type="button"
-          class="btn btn-ghost btn-sm"
-          disabled={controlsDisabled}
-          onclick={() => (confirmingDelete = false)}
-        >
-          取消
-        </button>
-      {:else}
-        <button
-          type="button"
-          class="btn btn-danger-ghost btn-sm icon-btn"
-          disabled={controlsDisabled}
-          title={`删除 ${driveLabel}`}
-          aria-label={`删除 ${driveLabel}`}
-          onclick={() => (confirmingDelete = true)}
-        >
-          <Trash2 size={13} />
-        </button>
-      {/if}
+      <button
+        type="button"
+        class="btn btn-danger-ghost btn-sm icon-btn"
+        disabled={controlsDisabled}
+        title={`删除 ${driveLabel}`}
+        aria-label={`删除 ${driveLabel}`}
+        onclick={() => (confirmingDelete = true)}
+      >
+        <Trash2 size={13} />
+      </button>
     </div>
 
     <button
@@ -286,20 +264,35 @@
   </footer>
 </article>
 
+<ConfirmDialog
+  open={confirmingDelete}
+  title="确认删除网盘"
+  description={`确定要从配置中移除「${driveLabel}」(${draft.drive_id}) 吗？此操作不会删除网盘内的远程文件，但会立即停止对该网盘的同步与导入。`}
+  confirmLabel={deleting ? '删除中...' : '确认删除'}
+  loading={deleting}
+  onConfirm={() => {
+    confirmingDelete = false;
+    onDelete();
+  }}
+  onCancel={() => {
+    confirmingDelete = false;
+  }}
+/>
+
 <style>
   .drive-card {
     display: flex;
     flex-direction: column;
     min-width: 0;
-    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    transition: border-color 0.15s ease;
   }
 
   .drive-card:hover {
-    border-color: rgba(255, 255, 255, 0.16);
+    border-color: var(--color-bb-line-strong);
   }
 
   .drive-card.is-disabled {
-    opacity: 0.78;
+    opacity: 0.72;
   }
 
   .drive-card-head {
@@ -307,9 +300,9 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
-    padding: 15px 18px 13px;
+    padding: 18px 20px 14px;
     border-bottom: 1px solid var(--color-bb-line);
-    background: rgba(255, 255, 255, 0.018);
+    background: var(--color-bb-surface-subtle);
   }
 
   .drive-card-title-block {
@@ -331,9 +324,9 @@
     align-items: center;
     padding: 2px 7px;
     border-radius: 5px;
-    background: rgba(16, 185, 129, 0.12);
-    border: 1px solid rgba(16, 185, 129, 0.28);
-    color: #34d399;
+    background: var(--color-bb-mark-soft);
+    border: 1px solid var(--color-bb-mark-border);
+    color: var(--color-bb-mark-text);
     font-size: 11.5px;
     font-weight: 700;
     flex-shrink: 0;
@@ -349,7 +342,7 @@
     margin: 0;
     font-size: 15px;
     font-weight: 650;
-    color: #ffffff;
+    color: var(--color-bb-ink-strong);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -366,7 +359,7 @@
     font-size: 11px;
     padding: 1px 6px;
     border-radius: 4px;
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--color-bb-surface);
     border: 1px solid var(--color-bb-line);
     color: var(--color-bb-muted);
   }
@@ -377,7 +370,7 @@
 
   .drive-card-body {
     flex: 1;
-    padding: 14px 18px;
+    padding: 16px 20px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -386,7 +379,7 @@
   .info-list {
     display: flex;
     flex-direction: column;
-    gap: 9px;
+    gap: 10px;
   }
 
   .info-row {
@@ -401,12 +394,12 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    color: var(--color-bb-subtle);
+    color: var(--color-bb-muted);
     white-space: nowrap;
   }
 
   .info-value {
-    color: #e2e8f0;
+    color: var(--color-bb-ink);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -414,13 +407,13 @@
 
   .card-error-line {
     margin: 2px 0 0;
-    padding: 7px 10px;
+    padding: 8px 10px;
     border-radius: 6px;
-    border: 1px solid rgba(244, 63, 94, 0.34);
-    background: rgba(244, 63, 94, 0.08);
-    color: #fda4af;
+    border: 1px solid var(--color-bb-danger-border);
+    background: var(--color-bb-danger-soft);
+    color: var(--color-bb-danger-text);
     font-size: 12px;
-    line-height: 1.4;
+    line-height: 1.45;
     overflow: hidden;
     display: -webkit-box;
     line-clamp: 2;
@@ -433,9 +426,9 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 11px 18px;
+    padding: 12px 20px;
     border-top: 1px solid var(--color-bb-line);
-    background: rgba(0, 0, 0, 0.16);
+    background: var(--color-bb-surface-subtle);
   }
 
   .card-footer-left {

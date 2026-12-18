@@ -21,7 +21,7 @@
     {#if group.type === 'movie'}
       <div class="import-group">
         <div class="import-group-title">
-          <Film size={14} class="inline text-emerald-400 mr-1" />
+          <Film size={14} class="import-group-icon-movie" />
           <span>{group.title}</span>
         </div>
         <div class="import-line">
@@ -34,7 +34,7 @@
     {:else if group.type === 'tv'}
       <div class="import-group">
         <div class="import-group-title">
-          <Tv size={14} class="inline text-sky-400 mr-1" />
+          <Tv size={14} class="import-group-icon-tv" />
           <span>{group.title}</span>
         </div>
         {#each group.items as item (item.season)}
@@ -44,7 +44,7 @@
             <span class="import-line-size">{formatSize(item.total_size)}</span>
             <span class="import-line-cost">{formatCost(item.cost_ms)}</span>
             {#if item.missing_episodes.length > 0}
-              <span class="import-line-note text-amber-400">整季还缺 {formatEpisodes(item.missing_episodes)}</span>
+              <span class="import-line-note">整季还缺 {formatEpisodes(item.missing_episodes)}</span>
             {/if}
           </div>
         {/each}
@@ -52,7 +52,7 @@
     {:else}
       <div class="import-group">
         <div class="import-group-title">
-          <FileX size={14} class="inline text-slate-400 mr-1" />
+          <FileX size={14} class="import-group-icon-skip" />
           <span>跳过文件</span>
         </div>
         {#each group.files as file}
@@ -65,7 +65,7 @@
 
 <style>
   .import-group {
-    background: rgba(255, 255, 255, 0.02);
+    background: var(--color-bb-surface-subtle);
     border: 1px solid var(--color-bb-line);
     border-radius: 8px;
     padding: 12px 14px;

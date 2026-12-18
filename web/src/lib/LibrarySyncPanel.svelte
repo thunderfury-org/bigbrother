@@ -81,7 +81,10 @@
   const shadowedCount = $derived(syncStatus?.shadowed_count ?? conflictCount);
   const orphanCount = $derived(syncStatus?.orphan_count ?? 0);
   const hasAnomalies = $derived(
-    conflictCount > 0 || shadowedCount > 0 || orphanCount > 0 || (syncStatus?.conflicts?.length ?? 0) > 0,
+    conflictCount > 0 ||
+      shadowedCount > 0 ||
+      orphanCount > 0 ||
+      (syncStatus?.conflicts?.length ?? 0) > 0,
   );
   const showExpandedBanner = $derived(
     overallStatus === 'running' || overallStatus === 'failed' || hasDriveFailure,
@@ -318,8 +321,8 @@
 
 <style>
   .sync-confirm-panel {
-    border-color: rgba(16, 185, 129, 0.35);
-    background: rgba(16, 185, 129, 0.06);
+    border-color: var(--color-bb-mark-border);
+    background: var(--color-bb-mark-soft);
   }
 
   .sync-title-row {
@@ -352,8 +355,8 @@
   .sync-panel {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px 14px;
+    gap: 12px;
+    padding: 16px 20px;
   }
 
   .sync-strip-head {
@@ -390,24 +393,24 @@
   }
 
   .summary-kicker {
-    font-weight: 650;
-    color: #cbd5e1;
+    font-weight: 600;
+    color: var(--color-bb-ink-secondary);
   }
 
   .drive-strip-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: 8px;
+    gap: 10px;
   }
 
   .drive-outcome-card {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    padding: 8px 10px;
-    border-radius: 7px;
+    gap: 6px;
+    padding: 12px 14px;
+    border-radius: 8px;
     border: 1px solid var(--color-bb-line);
-    background: rgba(10, 14, 20, 0.55);
+    background: var(--color-bb-surface-subtle);
   }
 
   .drive-outcome-top {
@@ -427,7 +430,7 @@
 
   .drive-outcome-name {
     font-size: 13px;
-    color: #f8fafc;
+    color: var(--color-bb-ink-strong);
   }
 
   .drive-outcome-metrics {
@@ -446,7 +449,7 @@
   .drive-outcome-error {
     margin: 0;
     font-size: 12px;
-    color: #fda4af;
+    color: var(--color-bb-danger-text);
     overflow-wrap: anywhere;
   }
 
@@ -472,6 +475,6 @@
   .conflict-strip-note {
     margin: 2px 0 0;
     font-size: 12px;
-    color: #fde68a;
+    color: var(--color-bb-run-text);
   }
 </style>

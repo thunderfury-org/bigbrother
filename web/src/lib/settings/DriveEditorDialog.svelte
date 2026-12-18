@@ -492,9 +492,9 @@
     align-items: center;
     padding: 2px 7px;
     border-radius: 5px;
-    background: rgba(16, 185, 129, 0.12);
-    border: 1px solid rgba(16, 185, 129, 0.28);
-    color: #34d399;
+    background: var(--color-bb-mark-soft);
+    border: 1px solid var(--color-bb-mark-border);
+    color: var(--color-bb-mark-text);
     font-size: 11.5px;
     font-weight: 700;
   }
@@ -506,9 +506,9 @@
     gap: 12px;
     flex-wrap: wrap;
     padding: 10px 22px;
-    background: rgba(245, 158, 11, 0.1);
-    border-bottom: 1px solid rgba(245, 158, 11, 0.35);
-    color: #fde68a;
+    background: var(--color-bb-run-soft);
+    border-bottom: 1px solid var(--color-bb-run-border);
+    color: var(--color-bb-run-text);
     font-size: 12.5px;
   }
 
@@ -547,7 +547,7 @@
   .cred-disclosure {
     border: 1px solid var(--color-bb-line);
     border-radius: 8px;
-    background: rgba(10, 14, 20, 0.56);
+    background: var(--color-bb-surface-subtle);
     overflow: hidden;
   }
 
@@ -577,7 +577,7 @@
   .cred-title {
     font-size: 12.5px;
     font-weight: 600;
-    color: #e2e8f0;
+    color: var(--color-bb-ink-strong);
   }
 
   .cred-summary-chips {
@@ -591,7 +591,8 @@
     font-size: 11px;
     padding: 2px 7px;
     border-radius: 4px;
-    background: rgba(255, 255, 255, 0.045);
+    background: var(--color-bb-surface);
+    border: 1px solid var(--color-bb-line);
     color: var(--color-bb-muted);
   }
 
@@ -601,7 +602,7 @@
     gap: 14px;
     padding: 12px 14px 14px;
     border-top: 1px solid var(--color-bb-line);
-    background: rgba(0, 0, 0, 0.14);
+    background: var(--color-bb-surface);
   }
 
   @media (max-width: 860px) {

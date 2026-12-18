@@ -30,7 +30,8 @@
     if (!navEl || navEl.scrollWidth <= navEl.clientWidth) return;
     const activeTab = navEl.querySelector<HTMLElement>(`[data-group="${targetGroup}"]`);
     if (!activeTab) return;
-    const left = activeTab.offsetLeft - Math.max(0, (navEl.clientWidth - activeTab.offsetWidth) / 2);
+    const left =
+      activeTab.offsetLeft - Math.max(0, (navEl.clientWidth - activeTab.offsetWidth) / 2);
     navEl.scrollLeft = Math.max(0, left);
   });
 
@@ -147,14 +148,14 @@
   }
 
   .rail-item:hover:not(.is-active) {
-    background: rgba(255, 255, 255, 0.035);
-    color: #f8fafc;
+    background: var(--color-bb-surface-subtle);
+    color: var(--color-bb-ink-strong);
   }
 
   .rail-item.is-active {
     background: var(--color-bb-surface);
     border-color: var(--color-bb-line);
-    color: #ffffff;
+    color: var(--color-bb-ink-strong);
   }
 
   .rail-item.is-active::before {
@@ -212,12 +213,12 @@
   }
 
   .rail-dot.is-danger {
-    background: #fb7185;
+    background: var(--color-bb-danger);
   }
 
   .rail-dot.is-dirty,
   .rail-dot.is-warn {
-    background: #fbbf24;
+    background: var(--color-bb-run);
   }
 
   .sidebar-footer {
@@ -248,16 +249,17 @@
     padding: 2px 7px;
     border: 1px solid var(--color-bb-line);
     border-radius: 5px;
-    background: rgba(255, 255, 255, 0.03);
+    background: var(--color-bb-surface);
     color: var(--color-bb-muted);
     font-size: 11px;
     cursor: pointer;
-    transition: color 0.15s ease, border-color 0.15s ease;
+    transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
   }
 
   .copy-btn:hover {
-    color: #ffffff;
-    border-color: rgba(255, 255, 255, 0.18);
+    color: var(--color-bb-ink-strong);
+    border-color: var(--color-bb-line-strong);
+    background: var(--color-bb-surface-subtle);
   }
 
   .footer-path {
@@ -281,7 +283,7 @@
       overflow-x: auto;
       gap: 6px;
       padding: 4px;
-      background: rgba(0, 0, 0, 0.25);
+      background: var(--color-bb-surface-subtle);
       border: 1px solid var(--color-bb-line);
       border-radius: 9px;
       scrollbar-width: none;
@@ -305,7 +307,7 @@
     }
 
     .rail-item.is-active {
-      background: var(--color-bb-panel);
+      background: var(--color-bb-surface);
     }
 
     .rail-item.is-active::before {

@@ -358,7 +358,7 @@
     padding: 10px 12px;
     border: 1px solid var(--color-bb-line);
     border-radius: 7px;
-    background: rgba(10, 14, 20, 0.72);
+    background: var(--color-bb-surface-subtle);
     min-width: 0;
   }
 
@@ -373,7 +373,7 @@
     margin: 0;
     font-size: 13px;
     font-weight: 600;
-    color: #f8fafc;
+    color: var(--color-bb-ink-strong);
     overflow-wrap: anywhere;
   }
 
@@ -382,7 +382,7 @@
     padding: 11px 13px;
     border-radius: 7px;
     border: 1px solid var(--color-bb-line);
-    background: rgba(255, 255, 255, 0.025);
+    background: var(--color-bb-surface-subtle);
     font-size: 12px;
     line-height: 1.6;
     color: var(--color-bb-muted);
@@ -390,7 +390,7 @@
   }
 
   .console-note code {
-    color: #f8fafc;
+    color: var(--color-bb-ink-strong);
   }
 
   @media (max-width: 768px) {

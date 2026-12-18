@@ -284,6 +284,6 @@
     margin: 0;
     font-size: 12px;
     line-height: 1.5;
-    color: #cbd5e1;
+    color: var(--color-bb-ink-secondary);
   }
 </style>
