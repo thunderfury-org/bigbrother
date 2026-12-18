@@ -42,6 +42,7 @@
   });
   let catalog = $state<CatalogPage | null>(null);
   let catalogLoading = $state(false);
+  let catalogError = $state('');
   let catalogFetchSeq = 0;
 
   let treeCount = $state(0);
@@ -77,6 +78,7 @@
   async function loadCatalog(query: CatalogQueryParams = catalogQuery) {
     const seq = ++catalogFetchSeq;
     catalogLoading = true;
+    catalogError = '';
     try {
       const page = await listLibraryItems(query);
       if (seq !== catalogFetchSeq) return;
@@ -84,6 +86,7 @@
     } catch (err) {
       if (seq !== catalogFetchSeq) return;
       const msg = err instanceof ApiError ? `加载媒体库失败: ${err.body}` : String(err);
+      catalogError = msg;
       toasts.error(msg);
       catalog = null;
     } finally {
@@ -236,12 +239,8 @@
         </button>
       </div>
 
-      <button
-        type="button"
-        class="btn btn-ghost"
-        onclick={() => openAnomaliesModal('shadowed')}
-      >
-        <AlertTriangle size={15} class={anomalyBadgeCount > 0 ? 'text-amber-400' : ''} />
+      <button type="button" class="btn btn-ghost" onclick={() => openAnomaliesModal('shadowed')}>
+        <AlertTriangle size={15} class={anomalyBadgeCount > 0 ? 'anomaly-icon' : ''} />
         <span>异常治理</span>
         {#if anomalyBadgeCount > 0}
           <span class="anomaly-pill mono">{anomalyBadgeCount}</span>
@@ -257,7 +256,7 @@
           confirmingSync = true;
         }}
       >
-        <RefreshCw size={15} />
+        <RefreshCw size={15} class={syncing ? 'animate-spin' : ''} />
         <span>{syncing ? '同步中…' : '同步本地库'}</span>
       </button>
     </div>
@@ -283,10 +282,12 @@
     <LibraryCatalogView
       {catalog}
       loading={catalogLoading}
+      error={catalogError}
       {configuredDrives}
       query={catalogQuery}
       onQueryChange={handleQueryChange}
       onResetQuery={handleResetQuery}
+      onRetry={() => void loadCatalog(catalogQuery)}
       onInspectItem={openInspector}
       onOpenAnomalies={openAnomaliesModal}
       onDeleted={refreshActiveData}
@@ -336,6 +337,10 @@
     margin-bottom: 0;
   }
 
+  :global(.anomaly-icon) {
+    color: var(--color-bb-run);
+  }
+
   .anomaly-pill {
     display: inline-flex;
     align-items: center;
@@ -346,7 +351,8 @@
     border-radius: 999px;
     font-size: 11px;
     font-weight: 700;
-    background: rgba(245, 158, 11, 0.22);
-    color: #fbbf24;
+    background: var(--color-bb-run-soft);
+    border: 1px solid var(--color-bb-run-border);
+    color: var(--color-bb-run-text);
   }
 </style>

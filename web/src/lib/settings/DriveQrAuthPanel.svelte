@@ -229,8 +229,8 @@
   .qr-panel {
     padding: 14px 16px;
     border-radius: 8px;
-    border: 1px solid rgba(16, 185, 129, 0.28);
-    background: rgba(10, 14, 20, 0.85);
+    border: 1px solid var(--color-bb-mark-border);
+    background: var(--color-bb-surface-subtle);
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -249,7 +249,7 @@
     align-items: center;
     gap: 8px;
     font-size: 13px;
-    color: #f8fafc;
+    color: var(--color-bb-ink-strong);
   }
 
   .qr-mode-toggle {
@@ -272,6 +272,7 @@
     height: 152px;
     padding: 8px;
     border-radius: 8px;
+    border: 1px solid var(--color-bb-line);
     background: #ffffff;
     display: flex;
     align-items: center;
@@ -301,11 +302,11 @@
   }
 
   .qr-notice.is-warn {
-    color: #fde68a;
+    color: var(--color-bb-run-text);
   }
 
   .qr-notice.is-ok {
-    color: #34d399;
+    color: var(--color-bb-ok-text);
     font-weight: 550;
   }
 

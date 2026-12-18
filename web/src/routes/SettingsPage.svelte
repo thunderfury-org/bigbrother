@@ -5,6 +5,7 @@
   import Copy from '@lucide/svelte/icons/copy';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Skeleton from '../lib/Skeleton.svelte';
+  import ErrorState from '../lib/ui/ErrorState.svelte';
   import DrivesGroup from '../lib/settings/DrivesGroup.svelte';
   import LibraryGroup from '../lib/settings/LibraryGroup.svelte';
   import MessagingGroup from '../lib/settings/MessagingGroup.svelte';
@@ -86,12 +87,20 @@
     </div>
   </header>
 
-  {#if ctrl.loadError}
-    <div class="banner banner-error" role="alert">
+  {#if ctrl.loadError && ctrl.config}
+    <div class="banner banner-error settings-error-banner" role="alert">
       <AlertTriangle size={18} />
       <div class="banner-content">
         <strong>无法读取配置：{ctrl.loadError}</strong>
       </div>
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm"
+        disabled={ctrl.loading}
+        onclick={() => void ctrl.loadConfig()}
+      >
+        重试
+      </button>
     </div>
   {/if}
 
@@ -120,6 +129,13 @@
         </div>
       </div>
     </div>
+  {:else if ctrl.loadError && !ctrl.config}
+    <ErrorState
+      title="无法读取配置"
+      message={ctrl.loadError}
+      retrying={ctrl.loading}
+      onRetry={() => void ctrl.loadConfig()}
+    />
   {:else if ctrl.config}
     <SettingsReadinessBar
       items={ctrl.readinessItems}
@@ -277,7 +293,7 @@
     width: 100%;
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 20px;
   }
 
   .settings-header {
@@ -297,7 +313,7 @@
     font-weight: 700;
     line-height: 1.25;
     letter-spacing: -0.02em;
-    color: #ffffff;
+    color: var(--color-bb-ink-strong);
   }
 
   .settings-subtitle {
@@ -335,19 +351,25 @@
     gap: 8px;
     padding: 6px 10px;
     border-radius: 8px;
-    border: 1px solid rgba(245, 158, 11, 0.32);
-    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid var(--color-bb-run-border);
+    background: var(--color-bb-run-soft);
   }
 
   .refresh-confirm-text {
     font-size: 12.5px;
-    color: #fde68a;
+    color: var(--color-bb-run-text);
+  }
+
+  .settings-error-banner {
+    align-items: center;
+    justify-content: space-between;
   }
 
   .banner-content {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    flex: 1;
   }
 
   .settings-shell {
@@ -363,7 +385,7 @@
 
   .workspace-head {
     padding-bottom: 14px;
-    margin-bottom: 14px;
+    margin-bottom: 18px;
     border-bottom: 1px solid var(--color-bb-line);
   }
 
@@ -372,11 +394,11 @@
     font-size: 17px;
     font-weight: 650;
     line-height: 1.35;
-    color: #ffffff;
+    color: var(--color-bb-ink-strong);
   }
 
   .workspace-desc {
-    margin: 3px 0 0;
+    margin: 4px 0 0;
     font-size: 12.5px;
     line-height: 1.5;
     color: var(--color-bb-muted);
@@ -385,13 +407,13 @@
   .workspace-bands {
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 20px;
   }
 
   .loading-shell {
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 20px;
   }
 
   .loading-sidebar {
@@ -449,7 +471,7 @@
 
     .mobile-config-path {
       font-size: 12px;
-      color: #cbd5e1;
+      color: var(--color-bb-ink-secondary);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;

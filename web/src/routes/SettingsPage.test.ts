@@ -388,11 +388,12 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
       expect(reorderPayloads).toEqual([{ drive_ids: ['pan115-main', 'pan123-main', 'quark-main'] }]);
     });
 
-    // Delete quark-main from card requires inline confirmation
+    // Delete quark-main from card opens confirmation dialog
     const quarkCard = screen.getByTestId('drive-card-quark-main');
     await fireEvent.click(within(quarkCard).getByRole('button', { name: '删除 夸克网盘' }));
     expect(deletedIds).toEqual([]);
-    await fireEvent.click(within(quarkCard).getByRole('button', { name: '确认删除' }));
+    const deleteDialog = await screen.findByRole('alertdialog');
+    await fireEvent.click(within(deleteDialog).getByRole('button', { name: '确认删除' }));
     await waitFor(() => {
       expect(deletedIds).toEqual(['quark-main']);
       expect(screen.queryByTestId('drive-card-quark-main')).toBeNull();

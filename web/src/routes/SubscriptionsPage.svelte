@@ -4,6 +4,9 @@
   import Search from '@lucide/svelte/icons/search';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import Tv from '@lucide/svelte/icons/tv';
+  import Film from '@lucide/svelte/icons/film';
   import {
     ApiError,
     listSubscriptions,
@@ -19,10 +22,16 @@
   import { statusLabel } from '../lib/importDisplay';
   import ImportSummaryItems from '../lib/ImportSummaryItems.svelte';
   import Skeleton from '../lib/Skeleton.svelte';
+  import ConfirmDialog from '../lib/ui/ConfirmDialog.svelte';
+  import ActionMenu from '../lib/ui/ActionMenu.svelte';
+  import TextTooltip from '../lib/ui/TextTooltip.svelte';
+  import EmptyState from '../lib/ui/EmptyState.svelte';
+  import ErrorState from '../lib/ui/ErrorState.svelte';
 
   type MediaFilter = 'all' | 'movie' | 'tv';
   let items: SubscriptionItem[] = $state([]);
   let loading = $state(false);
+  let loadError = $state('');
   let addOpen = $state(false);
   let searchQuery = $state('');
   let searching = $state(false);
@@ -37,20 +46,22 @@
   let rescanResult: SubscriptionRescanResult | null = $state(null);
   let rescanError = $state('');
 
-  let confirmDeleteId = $state<number | null>(null);
+  let deleteTarget = $state<SubscriptionItem | null>(null);
   let deletingId = $state<number | null>(null);
 
   const visibleCandidates = $derived(
-    mediaFilter === 'all' ? candidates : candidates.filter((c) => c.media_type === mediaFilter)
+    mediaFilter === 'all' ? candidates : candidates.filter((c) => c.media_type === mediaFilter),
   );
 
   async function load() {
     loading = true;
+    loadError = '';
     try {
       const resp = await listSubscriptions();
       items = resp.items;
     } catch (err) {
       const msg = err instanceof ApiError ? `加载订阅失败: ${err.body}` : String(err);
+      loadError = msg;
       toasts.error(msg);
     } finally {
       loading = false;
@@ -118,12 +129,14 @@
     return items.some((s) => s.tmdb_id === c.tmdb_id && s.media_type === c.media_type);
   }
 
-  async function doDelete(id: number, title: string) {
-    if (deletingId != null) return;
-    deletingId = id;
+  async function confirmDelete() {
+    const target = deleteTarget;
+    if (!target || deletingId != null) return;
+    deletingId = target.id;
+    const title = displayTitle(target);
     try {
-      await deleteSubscription(id);
-      confirmDeleteId = null;
+      await deleteSubscription(target.id);
+      deleteTarget = null;
       toasts.success(`已删除订阅「${title}」`);
       await load();
     } catch (err) {
@@ -186,7 +199,10 @@
     return Number.isNaN(d.getTime()) ? value : d.toLocaleDateString();
   }
 
-  function posterUrl(path: string | null | undefined, size: 'w92' | 'w185' | 'w300' = 'w300'): string | null {
+  function posterUrl(
+    path: string | null | undefined,
+    size: 'w92' | 'w185' | 'w300' = 'w300',
+  ): string | null {
     if (!path) return null;
     return `https://image.tmdb.org/t/p/${size}${path}`;
   }
@@ -205,7 +221,6 @@
       if (event.key === 'Escape') {
         if (addOpen) closeAdd();
         if (rescanResult || rescanError) closeRescan();
-        if (confirmDeleteId != null) confirmDeleteId = null;
       }
     };
     window.addEventListener('keydown', onKey);
@@ -227,7 +242,7 @@
     </div>
     <div class="page-actions">
       <button type="button" class="btn btn-primary" onclick={openAdd}>
-        <Plus size={16} />
+        <Plus size={15} />
         <span>添加订阅</span>
       </button>
     </div>
@@ -242,7 +257,7 @@
           </div>
           <div class="poster-meta">
             <Skeleton height="14px" width="45%" />
-            <Skeleton height="16px" width="70%" />
+            <Skeleton height="18px" width="75%" />
             <Skeleton height="12px" width="95%" />
             <Skeleton height="12px" width="80%" />
             <div class="poster-actions">
@@ -252,17 +267,26 @@
         </div>
       {/each}
     </div>
+  {:else if loadError}
+    <ErrorState
+      title="订阅列表加载失败"
+      message={loadError}
+      retrying={loading}
+      onRetry={load}
+    />
   {:else if items.length === 0}
-    <div class="empty">
-      <p style="margin-bottom: 12px;">还没有订阅，添加 TMDB 目标后系统将自动从网盘与频道导入</p>
-      <button type="button" class="btn btn-primary" onclick={openAdd}>
-        <Plus size={16} />
-        添加第一个订阅
-      </button>
-    </div>
+    <EmptyState
+      icon={Tv}
+      title="还没有订阅目标"
+      description="添加 TMDB 电影或剧集后，系统会自动从已配置的网盘与频道追踪并导入资源。"
+      actionLabel="添加第一个订阅"
+      onAction={openAdd}
+    />
   {:else}
     <div class="poster-grid">
       {#each items as item (item.id)}
+        {@const fullTitle = titleWithYear(displayTitle(item), item.year)}
+        {@const origTitle = originalTitle(item)}
         <article class="poster-card">
           <div class="poster-wrap">
             {#if posterUrl(item.poster_path, 'w300')}
@@ -301,68 +325,76 @@
                 <span class="media-time">{formatDate(item.create_time)}</span>
               {/if}
             </div>
-            <div class="poster-title" title={titleWithYear(displayTitle(item), item.year)}>
-              {titleWithYear(displayTitle(item), item.year)}
-            </div>
-            {#if originalTitle(item)}
-              <div class="poster-sub-title" title={originalTitle(item) ?? ''}>
-                {originalTitle(item)}
-              </div>
-            {/if}
-            {#if item.overview}
-              <p class="media-overview" title={item.overview}>{item.overview}</p>
+
+            <TextTooltip text={fullTitle} class="poster-title">
+              <span class="truncate-1">{fullTitle}</span>
+            </TextTooltip>
+
+            {#if origTitle}
+              <TextTooltip text={origTitle} class="poster-sub-title">
+                <span class="truncate-1">{origTitle}</span>
+              </TextTooltip>
             {/if}
 
-            {#if confirmDeleteId === item.id}
-              <div class="poster-actions">
-                <button
-                  type="button"
-                  class="btn btn-danger btn-sm"
-                  style="flex: 1;"
-                  disabled={deletingId === item.id}
-                  onclick={() => doDelete(item.id, displayTitle(item))}
-                >
-                  {deletingId === item.id ? '删除中…' : '确认'}
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-ghost btn-sm"
-                  style="flex: 1;"
-                  disabled={deletingId === item.id}
-                  onclick={() => { confirmDeleteId = null; }}
-                >
-                  取消
-                </button>
-              </div>
-            {:else}
-              <div class="poster-actions">
-                <button
-                  type="button"
-                  class="btn btn-ghost btn-sm"
-                  style="flex: 1;"
-                  disabled={rescanningId === item.id || deletingId != null}
-                  onclick={() => doRescan(item)}
-                >
-                  <RefreshCw size={12} class={rescanningId === item.id ? 'animate-spin' : ''} />
-                  <span>{rescanningId === item.id ? '重扫中' : '重扫'}</span>
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-danger-ghost btn-sm"
-                  style="flex: 1;"
-                  disabled={deletingId != null}
-                  onclick={() => { confirmDeleteId = item.id; }}
-                >
-                  <Trash2 size={12} />
-                  <span>删除</span>
-                </button>
-              </div>
+            {#if item.overview}
+              <TextTooltip text={item.overview} class="media-overview">
+                <span>{item.overview}</span>
+              </TextTooltip>
             {/if}
+
+            <div class="poster-actions">
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm"
+                style="flex: 1;"
+                disabled={rescanningId === item.id || deletingId != null}
+                onclick={() => doRescan(item)}
+              >
+                <RefreshCw size={13} class={rescanningId === item.id ? 'animate-spin' : ''} />
+                <span>{rescanningId === item.id ? '重扫中…' : '立即重扫'}</span>
+              </button>
+              <ActionMenu
+                label={`${displayTitle(item)} 更多操作`}
+                disabled={deletingId != null}
+                items={[
+                  {
+                    id: 'tmdb',
+                    label: '查看 TMDB 页面',
+                    icon: ExternalLink,
+                    href: tmdbUrl(item.media_type, item.tmdb_id),
+                    external: true,
+                  },
+                  {
+                    id: 'delete',
+                    label: '删除订阅',
+                    icon: Trash2,
+                    tone: 'danger',
+                    onSelect: () => {
+                      deleteTarget = item;
+                    },
+                  },
+                ]}
+              />
+            </div>
           </div>
         </article>
       {/each}
     </div>
   {/if}
+
+  <ConfirmDialog
+    open={deleteTarget != null}
+    title="确认删除订阅"
+    description={deleteTarget
+      ? `确定要删除订阅「${titleWithYear(displayTitle(deleteTarget), deleteTarget.year)}」吗？删除后系统将停止自动追踪该目标，不会删除已入库的本地文件。`
+      : ''}
+    confirmLabel={deletingId != null ? '删除中…' : '确认删除'}
+    loading={deletingId != null}
+    onConfirm={confirmDelete}
+    onCancel={() => {
+      deleteTarget = null;
+    }}
+  />
 
   <!-- Add Drawer -->
   {#if addOpen}
@@ -377,7 +409,13 @@
       </header>
 
       <div class="drawer-body">
-        <form class="drawer-search" onsubmit={(e) => { e.preventDefault(); doSearch(); }}>
+        <form
+          class="drawer-search"
+          onsubmit={(e) => {
+            e.preventDefault();
+            doSearch();
+          }}
+        >
           <div class="search-wrap">
             <Search class="search-icon" size={16} />
             <input
@@ -397,7 +435,9 @@
             type="button"
             class="seg-btn"
             class:is-active={mediaFilter === 'all'}
-            onclick={() => { mediaFilter = 'all'; }}
+            onclick={() => {
+              mediaFilter = 'all';
+            }}
           >
             全部
           </button>
@@ -405,7 +445,9 @@
             type="button"
             class="seg-btn"
             class:is-active={mediaFilter === 'movie'}
-            onclick={() => { mediaFilter = 'movie'; }}
+            onclick={() => {
+              mediaFilter = 'movie';
+            }}
           >
             电影
           </button>
@@ -413,24 +455,39 @@
             type="button"
             class="seg-btn"
             class:is-active={mediaFilter === 'tv'}
-            onclick={() => { mediaFilter = 'tv'; }}
+            onclick={() => {
+              mediaFilter = 'tv';
+            }}
           >
             剧集
           </button>
         </div>
 
         {#if searchError}
-          <div class="banner banner-error">{searchError}</div>
-        {/if}
-
-        {#if addError}
+          <ErrorState
+            compact
+            title="搜索失败"
+            message={searchError}
+            retrying={searching}
+            onRetry={doSearch}
+          />
+        {:else if addError}
           <div class="banner banner-error">{addError}</div>
         {/if}
 
         {#if searching}
-          <div class="loading">
-            <div class="loading-bar"></div>
-            <p>正在搜索 TMDB 候选目标…</p>
+          <div class="detail-grid">
+            {#each Array(4) as _, i (i)}
+              <div style="display: flex; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--color-bb-line);">
+                <Skeleton width="58px" height="87px" rounded="5px" />
+                <div style="flex: 1; display: flex; flex-direction: column; gap: 8px;">
+                  <Skeleton width="35%" height="14px" />
+                  <Skeleton width="65%" height="16px" />
+                  <Skeleton width="95%" height="12px" />
+                  <Skeleton width="80%" height="12px" />
+                </div>
+              </div>
+            {/each}
           </div>
         {:else if visibleCandidates.length > 0}
           <div class="media-list media-list-plain">
@@ -453,8 +510,7 @@
                 <div class="media-body">
                   <div class="media-kicker">
                     <span
-                      class="poster-badge"
-                      style="position: static;"
+                      class="poster-badge is-static"
                       class:badge-tv={c.media_type === 'tv'}
                       class:badge-movie={c.media_type === 'movie'}
                     >
@@ -498,10 +554,20 @@
               </article>
             {/each}
           </div>
-        {:else if hasSearched}
-          <div class="empty">没有匹配的 TMDB 结果</div>
-        {:else}
-          <div class="empty">输入片名开始搜索 TMDB 资源</div>
+        {:else if !searchError && hasSearched}
+          <EmptyState
+            compact
+            icon={Film}
+            title="没有匹配的 TMDB 结果"
+            description="尝试更换中文片名、英文原名或检查类型筛选条件。"
+          />
+        {:else if !searchError}
+          <EmptyState
+            compact
+            icon={Search}
+            title="搜索 TMDB 影视目标"
+            description="输入电影或剧集名称，从候选中选择并加入自动订阅。"
+          />
         {/if}
       </div>
     </aside>
@@ -521,7 +587,7 @@
 
       <div class="drawer-body">
         {#if rescanError}
-          <div class="banner banner-error">{rescanError}</div>
+          <ErrorState compact title="重扫失败" message={rescanError} />
         {:else if rescanResult}
           {#if rescanResult.summary}
             <div class="import-summary" data-status={rescanResult.status}>
@@ -531,15 +597,26 @@
                   {statusLabel(rescanResult.status)}
                 </span>
                 {#if rescanResult.title}
-                  <span class="cell-title">{rescanResult.title}{rescanResult.year ? ` (${rescanResult.year})` : ''}</span>
+                  <span class="cell-title"
+                    >{rescanResult.title}{rescanResult.year ? ` (${rescanResult.year})` : ''}</span
+                  >
                 {/if}
               </div>
               <ImportSummaryItems summary={rescanResult.summary} />
             </div>
           {:else if rescanResult.status === 'failed'}
-            <div class="banner banner-error">{rescanResult.error || '重扫失败'}</div>
+            <ErrorState
+              compact
+              title="重扫执行失败"
+              message={rescanResult.error || '重扫失败'}
+            />
           {:else}
-            <div class="empty">没有找到匹配的新文件</div>
+            <EmptyState
+              compact
+              icon={RefreshCw}
+              title="未发现匹配的新文件"
+              description="当前网盘与索引源中暂无可导入的新增资源。"
+            />
           {/if}
         {/if}
       </div>

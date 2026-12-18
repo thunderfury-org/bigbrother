@@ -1,5 +1,4 @@
 <script lang="ts">
-  import AlertTriangle from '@lucide/svelte/icons/triangle-alert';
   import CheckSquare from '@lucide/svelte/icons/check-square';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Clapperboard from '@lucide/svelte/icons/clapperboard';
@@ -16,6 +15,10 @@
   } from '../api';
   import { buildMediaDeletePayloadItem, formatDriveBadge } from '../mediaDisplay';
   import Skeleton from '../Skeleton.svelte';
+  import ConfirmDialog from '../ui/ConfirmDialog.svelte';
+  import EmptyState from '../ui/EmptyState.svelte';
+  import ErrorState from '../ui/ErrorState.svelte';
+  import TextTooltip from '../ui/TextTooltip.svelte';
   import { toasts } from '../toast.svelte';
 
   interface Props {
@@ -33,6 +36,7 @@
   let crumbs: Crumb[] = $state([{ dir_id: null, name: '库根' }]);
   let items: MediaDirItem[] = $state([]);
   let loading = $state(false);
+  let loadError = $state('');
 
   let selected = $state(new Map<string, MediaDirItem>());
   let confirming = $state(false);
@@ -59,12 +63,14 @@
 
   async function loadBrowse(parentId: string | null) {
     loading = true;
+    loadError = '';
     notifyCount(items, true);
     try {
       const page = await listMediaDirs(parentId);
       items = page.items;
     } catch (err) {
       const msg = err instanceof ApiError ? `加载目录失败: ${err.body}` : String(err);
+      loadError = msg;
       toasts.error(msg);
       items = [];
     } finally {
@@ -75,12 +81,14 @@
 
   async function loadSearch(query: string) {
     loading = true;
+    loadError = '';
     notifyCount(items, true);
     try {
       const page = await searchMediaDirs(query);
       items = page.items;
     } catch (err) {
       const msg = err instanceof ApiError ? `搜索媒体目录失败: ${err.body}` : String(err);
+      loadError = msg;
       toasts.error(msg);
       items = [];
     } finally {
@@ -170,14 +178,6 @@
     }
   }
 
-  $effect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && confirming) confirming = false;
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
-
   void loadBrowse(null);
 </script>
 
@@ -250,60 +250,38 @@
   </div>
 {/if}
 
-{#if confirming && selectedEntries.length > 0}
-  <div
-    class="panel"
-    role="region"
-    aria-label="确认删除媒体"
-    style="border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.05);"
-  >
-    <div class="panel-header">
-      <h3 class="panel-title" style="color: #fb7185; display: flex; align-items: center; gap: 6px;">
-        <AlertTriangle size={16} />
-        <span>确认批量删除媒体条目</span>
-      </h3>
-    </div>
-    <p class="confirm-copy">
-      将从所列关联网盘中删除对应远程媒体目录或文件，并同步清理本地媒体数据库与 STRM/字幕文件：
-    </p>
-    <ul class="delete-confirm-list">
-      {#each selectedEntries as entry (entry.dir_id)}
-        <li class="delete-confirm-item">
-          <div class="delete-confirm-main">
-            <strong>{entry.display_name}</strong>
-            <span class="mono cell-sub">{itemPath(entry)}</span>
+<ConfirmDialog
+  open={confirming && selectedEntries.length > 0}
+  title="确认批量删除媒体条目"
+  description="将从所列关联网盘中删除对应远程媒体目录或文件，并同步清理本地媒体数据库与 STRM/字幕文件："
+  confirmLabel={deleting ? '正在删除中…' : '确认删除'}
+  loading={deleting}
+  onConfirm={confirmDelete}
+  onCancel={() => {
+    confirming = false;
+  }}
+>
+  <ul class="delete-confirm-list">
+    {#each selectedEntries as entry (entry.dir_id)}
+      <li class="delete-confirm-item">
+        <div class="delete-confirm-main">
+          <strong>{entry.display_name}</strong>
+          <span class="mono cell-sub">{itemPath(entry)}</span>
+        </div>
+        {#if entry.drives && entry.drives.length > 0}
+          <div class="drive-badges">
+            {#each entry.drives as badge (badge.drive_id)}
+              <span class="tag">{formatDriveBadge(badge)}</span>
+            {/each}
           </div>
-          {#if entry.drives && entry.drives.length > 0}
-            <div class="drive-badges">
-              {#each entry.drives as badge (badge.drive_id)}
-                <span class="tag">{formatDriveBadge(badge)}</span>
-              {/each}
-            </div>
-          {/if}
-        </li>
-      {/each}
-    </ul>
-    <div class="confirm-actions">
-      <button type="button" class="btn btn-danger btn-sm" onclick={confirmDelete} disabled={deleting}>
-        <Trash2 size={13} />
-        <span>{deleting ? '正在删除中…' : '确认删除'}</span>
-      </button>
-      <button
-        type="button"
-        class="btn btn-ghost btn-sm"
-        onclick={() => {
-          confirming = false;
-        }}
-        disabled={deleting}
-      >
-        取消
-      </button>
-    </div>
-  </div>
-{/if}
+        {/if}
+      </li>
+    {/each}
+  </ul>
+</ConfirmDialog>
 
 {#if loading}
-  <div class="data-table-wrap" style="padding: 16px;">
+  <div class="data-table-wrap" style="padding: 18px 20px;">
     {#each Array(5) as _, i (i)}
       <div
         style="display: flex; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--color-bb-line);"
@@ -314,8 +292,18 @@
       </div>
     {/each}
   </div>
+{:else if loadError}
+  <ErrorState title="目录加载失败" message={loadError} retrying={loading} onRetry={refresh} />
 {:else if items.length === 0}
-  <div class="empty">{mode === 'search' ? '没有匹配的媒体目录' : '这个目录目前为空'}</div>
+  <EmptyState
+    icon={Folder}
+    title={mode === 'search' ? '没有匹配的媒体目录' : '这个目录目前为空'}
+    description={mode === 'search'
+      ? '尝试更换更短的目录关键字或返回库根浏览。'
+      : '当前路径下暂无子目录或媒体条目。'}
+    actionLabel={mode === 'search' || crumbs.length > 1 ? '返回库根' : ''}
+    onAction={mode === 'search' || crumbs.length > 1 ? reset : undefined}
+  />
 {:else}
   <div class="data-table-wrap">
     <table class="data-table">
@@ -330,6 +318,7 @@
       </thead>
       <tbody>
         {#each items as item (item.dir_id)}
+          {@const relPath = itemPath(item)}
           {#if item.deletable}
             <tr class:is-selected={selected.has(item.dir_id)}>
               <td class="col-check">
@@ -341,7 +330,7 @@
                 />
               </td>
               <td>
-                <div class="cell-stack">
+                <div class="cell-stack cell-limit">
                   <button
                     type="button"
                     class="name-button"
@@ -350,11 +339,13 @@
                         ? onInspectItem(item.media_item_id)
                         : toggleSelect(item)}
                   >
-                    <Clapperboard size={15} class="text-amber-400" />
-                    <span class="cell-title">{item.display_name}</span>
+                    <Clapperboard size={15} class="tree-media-icon shrink-0" />
+                    <TextTooltip text={item.display_name} class="cell-title">
+                      <span class="truncate-1">{item.display_name}</span>
+                    </TextTooltip>
                   </button>
                   {#if item.library_file_count !== undefined}
-                    <span class="cell-sub">{item.library_file_count} 个本地文件</span>
+                    <span class="cell-sub mono">{item.library_file_count} 个本地文件</span>
                   {/if}
                 </div>
               </td>
@@ -369,7 +360,13 @@
                   <span class="cell-sub">—</span>
                 {/if}
               </td>
-              <td class="mono cell-sub text-slate-400">{itemPath(item)}</td>
+              <td>
+                <div class="cell-limit">
+                  <TextTooltip text={relPath} class="mono cell-sub">
+                    <span class="truncate-1">{relPath}</span>
+                  </TextTooltip>
+                </div>
+              </td>
               <td class="col-action">
                 {#if item.media_item_id != null}
                   <button
@@ -394,9 +391,9 @@
               <td class="col-check"></td>
               <td>
                 <div class="name-cell">
-                  <Folder size={15} class="text-sky-400" />
+                  <Folder size={15} class="tree-folder-icon" />
                   <span class="cell-title">{item.display_name}</span>
-                  <ChevronRight size={14} class="text-slate-500" />
+                  <ChevronRight size={14} class="tree-chevron-icon" />
                 </div>
               </td>
               <td>
@@ -410,7 +407,7 @@
                   <span class="cell-sub">—</span>
                 {/if}
               </td>
-              <td class="mono cell-sub text-slate-500">—</td>
+              <td class="mono cell-sub">—</td>
               <td class="col-action"><span class="cell-sub">—</span></td>
             </tr>
           {/if}
@@ -427,13 +424,27 @@
     gap: 4px;
   }
 
+  :global(.tree-media-icon) {
+    color: var(--color-bb-run);
+  }
+
+  :global(.tree-folder-icon) {
+    color: var(--color-bb-info);
+  }
+
+  :global(.tree-chevron-icon) {
+    color: var(--color-bb-subtle);
+  }
+
   .delete-confirm-list {
-    margin: 10px 0 0;
+    margin: 0;
     padding: 0;
     list-style: none;
     display: flex;
     flex-direction: column;
     gap: 8px;
+    max-height: 240px;
+    overflow-y: auto;
   }
 
   .delete-confirm-item {
@@ -442,10 +453,10 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px;
-    padding: 8px 10px;
-    border-radius: 6px;
-    border: 1px solid rgba(244, 63, 94, 0.24);
-    background: rgba(10, 14, 20, 0.55);
+    padding: 10px 12px;
+    border-radius: 7px;
+    border: 1px solid var(--color-bb-danger-border);
+    background: var(--color-bb-danger-soft);
   }
 
   .delete-confirm-main {
@@ -457,38 +468,6 @@
 
   .delete-confirm-main strong {
     font-size: 13px;
-    color: #ffffff;
-  }
-
-  .name-button {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: inherit;
-    cursor: pointer;
-    text-align: left;
-  }
-
-  .name-cell {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-  }
-
-  .confirm-copy {
-    margin: 0;
-    font-size: 13px;
-    line-height: 1.55;
-    color: var(--color-bb-muted);
-  }
-
-  .confirm-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 12px;
+    color: var(--color-bb-ink-strong);
   }
 </style>

@@ -170,7 +170,7 @@
   .readiness-fraction {
     font-size: 12px;
     font-weight: 650;
-    color: #f8fafc;
+    color: var(--color-bb-ink-strong);
   }
 
   .readiness-nodes {
@@ -196,7 +196,7 @@
   }
 
   .readiness-arrow {
-    color: rgba(148, 163, 184, 0.45);
+    color: var(--color-bb-subtle);
     display: inline-flex;
     align-items: center;
   }
@@ -223,8 +223,8 @@
   }
 
   .readiness-node:hover {
-    background: var(--color-bb-panel);
-    border-color: rgba(255, 255, 255, 0.08);
+    background: var(--color-bb-surface-subtle);
+    border-color: var(--color-bb-line);
   }
 
   .led {
@@ -235,30 +235,29 @@
   }
 
   .led-ok {
-    background: #34d399;
-    box-shadow: 0 0 6px rgba(16, 185, 129, 0.45);
+    background: var(--color-bb-ok);
   }
 
   .led-warn {
-    background: #fbbf24;
+    background: var(--color-bb-run);
   }
 
   .led-danger {
-    background: #fb7185;
+    background: var(--color-bb-danger);
   }
 
   .led-muted {
-    background: #64748b;
+    background: var(--color-bb-subtle);
   }
 
   .led-optional {
     background: transparent;
-    border: 1.5px solid #64748b;
+    border: 1.5px solid var(--color-bb-subtle);
   }
 
   .node-label {
     font-weight: 600;
-    color: #f8fafc;
+    color: var(--color-bb-ink-strong);
   }
 
   .node-status {
@@ -267,15 +266,15 @@
   }
 
   .node-status.is-ok {
-    color: #34d399;
+    color: var(--color-bb-ok-text);
   }
 
   .node-status.is-warn {
-    color: #fbbf24;
+    color: var(--color-bb-run-text);
   }
 
   .node-status.is-danger {
-    color: #fb7185;
+    color: var(--color-bb-danger-text);
   }
 
   .readiness-drawer {
@@ -299,13 +298,13 @@
   }
 
   .readiness-alert.is-warn {
-    background: rgba(245, 158, 11, 0.08);
-    color: #fde68a;
+    background: var(--color-bb-run-soft);
+    color: var(--color-bb-run-text);
   }
 
   .readiness-alert.is-danger {
-    background: rgba(244, 63, 94, 0.09);
-    color: #fecdd3;
+    background: var(--color-bb-danger-soft);
+    color: var(--color-bb-danger-text);
   }
 
   .alert-main {
@@ -370,7 +369,7 @@
     .readiness-node {
       width: 100%;
       justify-content: flex-start;
-      background: rgba(10, 14, 20, 0.45);
+      background: var(--color-bb-surface-subtle);
       border-color: var(--color-bb-line);
       padding: 8px 10px;
     }

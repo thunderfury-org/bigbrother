@@ -1,5 +1,6 @@
 <script lang="ts">
   import AlertTriangle from '@lucide/svelte/icons/triangle-alert';
+  import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import X from '@lucide/svelte/icons/x';
@@ -13,6 +14,8 @@
   import { formatSize } from '../importDisplay';
   import { formatEpisodeCode, formatShadowedLocation } from '../mediaDisplay';
   import Skeleton from '../Skeleton.svelte';
+  import EmptyState from '../ui/EmptyState.svelte';
+  import ErrorState from '../ui/ErrorState.svelte';
   import { toasts } from '../toast.svelte';
 
   interface Props {
@@ -142,7 +145,7 @@
     >
       <header class="modal-header">
         <h2 class="modal-title anomaly-modal-title">
-          <AlertTriangle size={18} class="text-amber-400" />
+          <AlertTriangle size={18} class="anomaly-warn-icon" />
           <span>异常治理中心</span>
         </h2>
         <button type="button" class="drawer-close" aria-label="关闭" onclick={onClose}>
@@ -186,17 +189,31 @@
             <Skeleton width="100%" height="72px" />
           </div>
         {:else if loadError}
-          <div class="banner banner-error">{loadError}</div>
+          <ErrorState
+            compact
+            title="读取异常列表失败"
+            message={loadError}
+            retrying={loading}
+            onRetry={() => loadAnomalies(true)}
+          />
         {:else if activeTab === 'shadowed'}
           {#if anomalies.shadowed_files.length === 0}
-            <div class="empty">当前没有未选用的重复源文件</div>
+            <EmptyState
+              compact
+              icon={CheckCircle2}
+              title="没有跨网盘重复文件"
+              description="当前所有媒体条目均保持 1:1 唯一主源映射。"
+            />
           {:else}
             <p class="confirm-copy">
               系统已按网盘优先级和媒体规格自动保留最优源文件用于本地 1:1 映射。若需节省网盘空间，可手动确认后清理下方多余副本。
             </p>
             <div class="anomaly-list">
               {#each anomalies.shadowed_files as shadow (shadow.drive_file_id)}
-                <article class="anomaly-card" data-testid={`anomaly-shadow-${shadow.drive_file_id}`}>
+                <article
+                  class="anomaly-card"
+                  data-testid={`anomaly-shadow-${shadow.drive_file_id}`}
+                >
                   <div class="anomaly-head">
                     <strong>{formatShadowedLocation(shadow)}</strong>
                     <button
@@ -266,7 +283,12 @@
             </div>
           {/if}
         {:else if anomalies.orphaned_files.length === 0}
-          <div class="empty">当前没有孤立或异常未绑定的网盘文件</div>
+          <EmptyState
+            compact
+            icon={CheckCircle2}
+            title="没有孤立异常文件"
+            description="所有扫描到的网盘文件均已正确绑定到本地媒体库。"
+          />
         {:else}
           <p class="confirm-copy">
             以下网盘文件未能绑定到本地 STRM（例如命名异常、特典花絮或清理残留）。可移入网盘回收站并清理记录，或仅移除本地记录。
@@ -376,6 +398,10 @@
     gap: 8px;
   }
 
+  :global(.anomaly-warn-icon) {
+    color: var(--color-bb-run);
+  }
+
   .anomaly-list {
     display: flex;
     flex-direction: column;
@@ -386,10 +412,10 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 12px 14px;
+    padding: 14px 16px;
     border-radius: 8px;
     border: 1px solid var(--color-bb-line);
-    background: rgba(10, 14, 20, 0.58);
+    background: var(--color-bb-surface-subtle);
   }
 
   .anomaly-head {
@@ -398,7 +424,7 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px;
-    color: #ffffff;
+    color: var(--color-bb-ink-strong);
     font-size: 13px;
   }
 
@@ -420,30 +446,30 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 6px 8px;
-    padding: 6px 8px;
-    border-radius: 5px;
+    padding: 6px 10px;
+    border-radius: 6px;
     font-size: 12px;
   }
 
   .compare-line.is-winner {
-    background: rgba(16, 185, 129, 0.08);
-    color: #d1fae5;
+    background: var(--color-bb-ok-soft);
+    color: var(--color-bb-ok-text);
   }
 
   .compare-line.is-shadowed {
-    background: rgba(245, 158, 11, 0.08);
-    color: #fde68a;
+    background: var(--color-bb-run-soft);
+    color: var(--color-bb-run-text);
   }
 
   .path-copy {
     font-size: 12px;
-    color: #cbd5e1;
+    color: var(--color-bb-ink-secondary);
     overflow-wrap: anywhere;
   }
 
   .orphan-reason {
     font-size: 12px;
-    color: #fda4af;
+    color: var(--color-bb-danger-text);
   }
 
   .anomaly-actions {
