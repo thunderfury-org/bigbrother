@@ -1,7 +1,8 @@
 use std::{path::Path, time::Duration};
 
 use sea_orm::{
-    ConnectOptions, Database, DatabaseConnection,
+    ConnectOptions, Database, DatabaseConnection, DbErr, SqliteTransactionMode, TransactionOptions,
+    TransactionTrait,
     sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous},
 };
 
@@ -10,8 +11,22 @@ use crate::{
     migration::{Migrator, MigratorTrait},
 };
 
-pub const DEFAULT_SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
+pub const DEFAULT_SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(15_000);
 const SQLITE_FILE_MAX_CONNECTIONS: u32 = 8;
+
+/// Opens a SQLite write transaction using `BEGIN IMMEDIATE` so concurrent
+/// read-then-write transactions wait for `busy_timeout` instead of failing
+/// immediately with `SQLITE_BUSY` on deferred read-to-write lock upgrades.
+pub async fn begin_write_transaction<C>(db: &C) -> Result<C::Transaction, DbErr>
+where
+    C: TransactionTrait,
+{
+    db.begin_with_options(TransactionOptions {
+        sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
+        ..Default::default()
+    })
+    .await
+}
 
 pub async fn connect_sqlite_file(db_path: &Path) -> AppResult<DatabaseConnection> {
     if let Some(parent) = db_path.parent()

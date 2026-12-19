@@ -12,8 +12,9 @@ use crate::{
         ports::{FileIndexRecordInput, FileLocationRecord, FileSearchRecord},
     },
     error::{AppError, AppResult},
-    infrastructure::entity::model::{
-        file_description, file_index, file_location, file_location_description,
+    infrastructure::{
+        db::begin_write_transaction,
+        entity::model::{file_description, file_index, file_location, file_location_description},
     },
 };
 
@@ -21,7 +22,7 @@ pub async fn record_files<C>(db: &C, files: &[FileIndexRecordInput]) -> AppResul
 where
     C: ConnectionTrait + TransactionTrait,
 {
-    let txn = db.begin().await?;
+    let txn = begin_write_transaction(db).await?;
     for file in files {
         let file_index_id = find_or_insert_file_index(&txn, file).await?;
         let file_location_id = find_or_insert_file_location(&txn, file_index_id, file).await?;
@@ -92,7 +93,7 @@ where
     C: ConnectionTrait + TransactionTrait,
 {
     const BATCH_SIZE: u64 = 500;
-    let txn = db.begin().await?;
+    let txn = begin_write_transaction(db).await?;
     loop {
         let missing_ids = super::file_location_fts::missing_location_ids(&txn, BATCH_SIZE).await?;
         if missing_ids.is_empty() {
