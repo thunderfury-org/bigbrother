@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use chrono::{DateTime, Utc};
 
@@ -83,6 +83,8 @@ pub struct DriveFileRecord {
     pub sync_generation: Option<i64>,
     pub is_orphaned: bool,
     pub orphaned_reason: Option<String>,
+    pub shadowed_by_library_file_id: Option<i64>,
+    pub media_item_id: Option<i64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -297,6 +299,33 @@ pub struct ReconcileInventoryResult {
     pub missing_bound_drive_files: Vec<DriveFileRecord>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShadowedDriveFileLink {
+    pub drive_file_id: i64,
+    pub shadowed_by_library_file_id: i64,
+    pub media_item_id: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrphanMediaItemLink {
+    pub drive_file_id: i64,
+    pub media_item_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShadowedDriveFileWithWinner {
+    pub drive_file: DriveFileRecord,
+    pub winner: LibraryFileWithDriveRecord,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersistedAnomalyCounts {
+    pub shadowed_file_count: u64,
+    pub orphaned_file_count: u64,
+    pub shadowed_by_item: HashMap<i64, u64>,
+    pub orphaned_by_item: HashMap<i64, u64>,
+}
+
 #[async_trait::async_trait]
 pub trait MediaLibraryRepository: Send + Sync {
     async fn get_library_file_with_drive_file(
@@ -393,6 +422,7 @@ pub trait MediaLibraryRepository: Send + Sync {
 
     async fn list_media_item_catalog_rows(&self) -> AppResult<Vec<MediaItemCatalogRow>>;
 
+    #[cfg(test)]
     async fn list_unbound_active_drive_files(&self) -> AppResult<Vec<DriveFileRecord>>;
 
     async fn list_orphaned_drive_files(&self) -> AppResult<Vec<DriveFileRecord>>;
@@ -413,6 +443,33 @@ pub trait MediaLibraryRepository: Send + Sync {
         season_number: u32,
         episode_number: u32,
     ) -> AppResult<Vec<DriveFileRecord>>;
+
+    async fn sync_drive_file_anomaly_links(
+        &self,
+        shadowed_links: &[ShadowedDriveFileLink],
+        orphan_links: &[OrphanMediaItemLink],
+    ) -> AppResult<()>;
+
+    async fn get_persisted_anomaly_counts(&self) -> AppResult<PersistedAnomalyCounts>;
+
+    async fn count_orphaned_drive_files(&self) -> AppResult<u64>;
+
+    async fn list_shadowed_drive_files(&self) -> AppResult<Vec<ShadowedDriveFileWithWinner>>;
+
+    async fn list_shadowed_drive_files_for_media_item(
+        &self,
+        media_item_id: i64,
+    ) -> AppResult<Vec<DriveFileRecord>>;
+
+    async fn list_orphaned_drive_files_for_media_item(
+        &self,
+        media_item_id: i64,
+    ) -> AppResult<Vec<DriveFileRecord>>;
+
+    async fn find_media_items_by_ids(
+        &self,
+        media_item_ids: &[i64],
+    ) -> AppResult<Vec<MediaItemRecord>>;
 }
 
 pub type MediaLibraryRepo = Arc<dyn MediaLibraryRepository>;

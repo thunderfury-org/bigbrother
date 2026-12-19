@@ -9,7 +9,8 @@ use super::SeaOrmMediaLibraryRepository;
 use crate::{
     application::ports::{
         DriveFileRecord, DriveSyncStateRecord, LibraryFileWithDriveRecord, MediaEpisodeTree,
-        MediaItemCatalogRow, MediaItemSummary, MediaItemTree, MediaSeasonTree,
+        MediaItemCatalogRow, MediaItemRecord, MediaItemSummary, MediaItemTree, MediaSeasonTree,
+        PersistedAnomalyCounts, ShadowedDriveFileWithWinner,
     },
     domain::{library::path_mapping::normalize_remote_path, media::MediaType},
     error::{AppError, AppResult},
@@ -302,55 +303,89 @@ impl SeaOrmMediaLibraryRepository {
             return Ok(Vec::new());
         }
 
-        let item_ids: Vec<i64> = items.iter().map(|i| i.id).collect();
-        let mut files = Vec::new();
-        let mut seasons = Vec::new();
-        let mut episodes = Vec::new();
-        for chunk in item_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
-            files.extend(
-                library_file::Entity::find()
-                    .filter(library_file::Column::MediaItemId.is_in(chunk.iter().copied()))
-                    .all(&self.db)
-                    .await?,
-            );
-            seasons.extend(
-                media_season::Entity::find()
-                    .filter(media_season::Column::MediaItemId.is_in(chunk.iter().copied()))
-                    .select_only()
-                    .column(media_season::Column::MediaItemId)
-                    .into_tuple::<i64>()
-                    .all(&self.db)
-                    .await?,
-            );
-            episodes.extend(
-                media_episode::Entity::find()
-                    .filter(media_episode::Column::MediaItemId.is_in(chunk.iter().copied()))
-                    .select_only()
-                    .column(media_episode::Column::MediaItemId)
-                    .into_tuple::<i64>()
-                    .all(&self.db)
-                    .await?,
-            );
+        #[derive(Debug, FromQueryResult)]
+        struct ItemFileAggRow {
+            media_item_id: i64,
+            file_count: i64,
+            total_size: i64,
         }
 
-        let drive_file_ids: Vec<i64> = files
-            .iter()
-            .map(|f| f.active_drive_file_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let mut drive_ids_by_df: HashMap<i64, String> = HashMap::new();
-        for chunk in drive_file_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
-            let rows = drive_file::Entity::find()
-                .filter(drive_file::Column::Id.is_in(chunk.iter().copied()))
-                .select_only()
-                .column(drive_file::Column::Id)
-                .column(drive_file::Column::DriveId)
-                .into_tuple::<(i64, String)>()
-                .all(&self.db)
-                .await?;
-            drive_ids_by_df.extend(rows);
+        #[derive(Debug, FromQueryResult)]
+        struct ItemDriveRow {
+            media_item_id: i64,
+            drive_id: String,
         }
+
+        #[derive(Debug, FromQueryResult)]
+        struct ItemTechSpecRow {
+            media_item_id: i64,
+            resolution: Option<String>,
+            video_codec: Option<String>,
+            hdr: Option<String>,
+        }
+
+        #[derive(Debug, FromQueryResult)]
+        struct ItemCountRow {
+            media_item_id: i64,
+            cnt: i64,
+        }
+
+        let file_aggs = ItemFileAggRow::find_by_statement(Statement::from_string(
+            DbBackend::Sqlite,
+            r#"
+            SELECT "media_item_id", COUNT(*) AS "file_count", COALESCE(SUM("size"), 0) AS "total_size"
+            FROM "library_file"
+            GROUP BY "media_item_id"
+            "#,
+        ))
+        .all(&self.db)
+        .await?;
+
+        let drive_rows = ItemDriveRow::find_by_statement(Statement::from_string(
+            DbBackend::Sqlite,
+            r#"
+            SELECT DISTINCT lf."media_item_id", df."drive_id"
+            FROM "library_file" lf
+            INNER JOIN "drive_file" df ON df."id" = lf."active_drive_file_id"
+            "#,
+        ))
+        .all(&self.db)
+        .await?;
+
+        let spec_rows = ItemTechSpecRow::find_by_statement(Statement::from_string(
+            DbBackend::Sqlite,
+            r#"
+            SELECT DISTINCT "media_item_id", "resolution", "video_codec", "hdr"
+            FROM "library_file"
+            WHERE "resolution" IS NOT NULL
+               OR "video_codec" IS NOT NULL
+               OR "hdr" IS NOT NULL
+            "#,
+        ))
+        .all(&self.db)
+        .await?;
+
+        let season_counts = ItemCountRow::find_by_statement(Statement::from_string(
+            DbBackend::Sqlite,
+            r#"
+            SELECT "media_item_id", COUNT(*) AS "cnt"
+            FROM "media_season"
+            GROUP BY "media_item_id"
+            "#,
+        ))
+        .all(&self.db)
+        .await?;
+
+        let episode_counts = ItemCountRow::find_by_statement(Statement::from_string(
+            DbBackend::Sqlite,
+            r#"
+            SELECT "media_item_id", COUNT(*) AS "cnt"
+            FROM "media_episode"
+            GROUP BY "media_item_id"
+            "#,
+        ))
+        .all(&self.db)
+        .await?;
 
         #[derive(Default)]
         struct ItemStats {
@@ -364,31 +399,38 @@ impl SeaOrmMediaLibraryRepository {
             episode_count: u64,
         }
 
-        let mut stats: HashMap<i64, ItemStats> = HashMap::new();
-        for item_id in seasons {
-            stats.entry(item_id).or_default().season_count += 1;
+        let mut stats: HashMap<i64, ItemStats> = HashMap::with_capacity(items.len());
+        for row in file_aggs {
+            let entry = stats.entry(row.media_item_id).or_default();
+            entry.file_count = to_u64(row.file_count, "library_file.file_count")?;
+            entry.total_size = to_u64(row.total_size, "library_file.total_size")?;
         }
-        for item_id in episodes {
-            stats.entry(item_id).or_default().episode_count += 1;
+        for row in drive_rows {
+            stats
+                .entry(row.media_item_id)
+                .or_default()
+                .drives
+                .insert(row.drive_id);
         }
-        for file in files {
-            let entry = stats.entry(file.media_item_id).or_default();
-            entry.file_count += 1;
-            entry.total_size = entry
-                .total_size
-                .saturating_add(to_u64(file.size, "library_file.size")?);
-            if let Some(drive_id) = drive_ids_by_df.get(&file.active_drive_file_id) {
-                entry.drives.insert(drive_id.clone());
-            }
-            if let Some(res) = file.resolution.filter(|s| !s.trim().is_empty()) {
+        for row in spec_rows {
+            let entry = stats.entry(row.media_item_id).or_default();
+            if let Some(res) = row.resolution.filter(|s| !s.trim().is_empty()) {
                 entry.resolutions.insert(res);
             }
-            if let Some(codec) = file.video_codec.filter(|s| !s.trim().is_empty()) {
+            if let Some(codec) = row.video_codec.filter(|s| !s.trim().is_empty()) {
                 entry.video_codecs.insert(codec);
             }
-            if let Some(hdr) = file.hdr.filter(|s| !s.trim().is_empty()) {
+            if let Some(hdr) = row.hdr.filter(|s| !s.trim().is_empty()) {
                 entry.hdr_formats.insert(hdr);
             }
+        }
+        for row in season_counts {
+            stats.entry(row.media_item_id).or_default().season_count =
+                to_u64(row.cnt, "media_season.cnt")?;
+        }
+        for row in episode_counts {
+            stats.entry(row.media_item_id).or_default().episode_count =
+                to_u64(row.cnt, "media_episode.cnt")?;
         }
 
         items
@@ -411,6 +453,7 @@ impl SeaOrmMediaLibraryRepository {
             .collect()
     }
 
+    #[cfg(test)]
     pub(super) async fn list_unbound_active_drive_files_impl(
         &self,
     ) -> AppResult<Vec<DriveFileRecord>> {
@@ -467,6 +510,181 @@ impl SeaOrmMediaLibraryRepository {
             .one(&self.db)
             .await?;
         Ok(found.is_some())
+    }
+
+    pub(super) async fn get_persisted_anomaly_counts_impl(
+        &self,
+    ) -> AppResult<PersistedAnomalyCounts> {
+        #[derive(Debug, FromQueryResult)]
+        struct NullableItemCountRow {
+            media_item_id: Option<i64>,
+            cnt: i64,
+        }
+
+        let shadowed_rows = NullableItemCountRow::find_by_statement(Statement::from_string(
+            DbBackend::Sqlite,
+            r#"
+            SELECT "media_item_id", COUNT(*) AS "cnt"
+            FROM "drive_file"
+            WHERE "shadowed_by_library_file_id" IS NOT NULL
+            GROUP BY "media_item_id"
+            "#,
+        ))
+        .all(&self.db)
+        .await?;
+
+        let orphaned_rows = NullableItemCountRow::find_by_statement(Statement::from_string(
+            DbBackend::Sqlite,
+            r#"
+            SELECT "media_item_id", COUNT(*) AS "cnt"
+            FROM "drive_file"
+            WHERE "is_orphaned" = 1
+            GROUP BY "media_item_id"
+            "#,
+        ))
+        .all(&self.db)
+        .await?;
+
+        let mut counts = PersistedAnomalyCounts::default();
+        for row in shadowed_rows {
+            let cnt = to_u64(row.cnt, "drive_file.shadowed_cnt")?;
+            counts.shadowed_file_count = counts.shadowed_file_count.saturating_add(cnt);
+            if let Some(item_id) = row.media_item_id {
+                *counts.shadowed_by_item.entry(item_id).or_default() += cnt;
+            }
+        }
+        for row in orphaned_rows {
+            let cnt = to_u64(row.cnt, "drive_file.orphaned_cnt")?;
+            counts.orphaned_file_count = counts.orphaned_file_count.saturating_add(cnt);
+            if let Some(item_id) = row.media_item_id {
+                *counts.orphaned_by_item.entry(item_id).or_default() += cnt;
+            }
+        }
+        Ok(counts)
+    }
+
+    pub(super) async fn count_orphaned_drive_files_impl(&self) -> AppResult<u64> {
+        #[derive(Debug, FromQueryResult)]
+        struct TotalCountRow {
+            cnt: i64,
+        }
+
+        let row = TotalCountRow::find_by_statement(Statement::from_string(
+            DbBackend::Sqlite,
+            r#"SELECT COUNT(*) AS "cnt" FROM "drive_file" WHERE "is_orphaned" = 1"#,
+        ))
+        .one(&self.db)
+        .await?;
+        match row {
+            Some(r) => to_u64(r.cnt, "drive_file.orphaned_cnt"),
+            None => Ok(0),
+        }
+    }
+
+    pub(super) async fn list_shadowed_drive_files_impl(
+        &self,
+    ) -> AppResult<Vec<ShadowedDriveFileWithWinner>> {
+        let shadowed_models = drive_file::Entity::find()
+            .filter(drive_file::Column::ShadowedByLibraryFileId.is_not_null())
+            .order_by_asc(drive_file::Column::Id)
+            .all(&self.db)
+            .await?;
+        if shadowed_models.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let winner_lf_ids: Vec<i64> = shadowed_models
+            .iter()
+            .filter_map(|m| m.shadowed_by_library_file_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut lf_models = Vec::new();
+        for chunk in winner_lf_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            lf_models.extend(
+                library_file::Entity::find()
+                    .filter(library_file::Column::Id.is_in(chunk.iter().copied()))
+                    .all(&self.db)
+                    .await?,
+            );
+        }
+        let hydrated = hydrate_library_files_with_drive(&self.db, lf_models).await?;
+        let winners_by_id: HashMap<i64, LibraryFileWithDriveRecord> = hydrated
+            .into_iter()
+            .map(|rec| (rec.library_file.id, rec))
+            .collect();
+
+        let mut out = Vec::with_capacity(shadowed_models.len());
+        for model in shadowed_models {
+            let df = drive_file_to_record(model)?;
+            let Some(winner_id) = df.shadowed_by_library_file_id else {
+                continue;
+            };
+            let Some(winner) = winners_by_id.get(&winner_id).cloned() else {
+                continue;
+            };
+            out.push(ShadowedDriveFileWithWinner {
+                drive_file: df,
+                winner,
+            });
+        }
+        Ok(out)
+    }
+
+    pub(super) async fn list_shadowed_drive_files_for_media_item_impl(
+        &self,
+        media_item_id: i64,
+    ) -> AppResult<Vec<DriveFileRecord>> {
+        drive_file::Entity::find()
+            .filter(drive_file::Column::ShadowedByLibraryFileId.is_not_null())
+            .filter(drive_file::Column::MediaItemId.eq(media_item_id))
+            .order_by_asc(drive_file::Column::Id)
+            .all(&self.db)
+            .await?
+            .into_iter()
+            .map(drive_file_to_record)
+            .collect()
+    }
+
+    pub(super) async fn list_orphaned_drive_files_for_media_item_impl(
+        &self,
+        media_item_id: i64,
+    ) -> AppResult<Vec<DriveFileRecord>> {
+        let stmt = Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            r#"
+            SELECT * FROM "drive_file"
+            WHERE "is_orphaned" = 1
+              AND ("media_item_id" = ? OR "media_item_id" IS NULL)
+            ORDER BY "id" ASC
+            "#,
+            [media_item_id.into()],
+        );
+        drive_file::Model::find_by_statement(stmt)
+            .all(&self.db)
+            .await?
+            .into_iter()
+            .map(drive_file_to_record)
+            .collect()
+    }
+
+    pub(super) async fn find_media_items_by_ids_impl(
+        &self,
+        media_item_ids: &[i64],
+    ) -> AppResult<Vec<MediaItemRecord>> {
+        if media_item_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let unique_ids: Vec<i64> = media_item_ids
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let map = fetch_items_map(&self.db, &unique_ids).await?;
+        let mut out: Vec<MediaItemRecord> = map.into_values().collect();
+        out.sort_by_key(|item| item.id);
+        Ok(out)
     }
 }
 

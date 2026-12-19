@@ -11,7 +11,7 @@ use crate::{
     application::ports::{
         CommitLibraryFileInput, DownloadUrlCache, DownloadUrlRequest, DownloadUrlSource,
         DriveFileUpsert, DriveRegistry, EpisodeSlotInput, LibraryFileMetadataInput, LibraryGateway,
-        MediaItemUpsert, MediaLibraryRepository, RegisteredDrive,
+        MediaItemUpsert, MediaLibraryRepository, RegisteredDrive, ShadowedDriveFileLink,
         media_library::test_support::InMemoryMediaLibraryRepo,
     },
     domain::{drive::DriveProviderKind, import::LibraryFile, share::FileHash},
@@ -295,6 +295,22 @@ async fn catalog_filters_sorts_paginates_and_detail_maps_shadowed_and_orphans() 
             },
         ],
         1,
+    )
+    .await
+    .unwrap();
+    let shadow_df = repo
+        .find_drive_files_by_remote_id("shadow-m-1")
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    repo.sync_drive_file_anomaly_links(
+        &[ShadowedDriveFileLink {
+            drive_file_id: shadow_df.id,
+            shadowed_by_library_file_id: movie.record.library_file.id,
+            media_item_id: movie.record.media_item.id,
+        }],
+        &[],
     )
     .await
     .unwrap();

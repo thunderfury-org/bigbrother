@@ -83,6 +83,8 @@ impl InMemoryMediaLibraryState {
             if clear_orphan {
                 df.is_orphaned = false;
                 df.orphaned_reason = None;
+                df.shadowed_by_library_file_id = None;
+                df.media_item_id = None;
             }
             df.updated_at = now;
             self.drive_files.insert(existing_id, df.clone());
@@ -104,6 +106,8 @@ impl InMemoryMediaLibraryState {
                 sync_generation,
                 is_orphaned: false,
                 orphaned_reason: None,
+                shadowed_by_library_file_id: None,
+                media_item_id: None,
                 created_at: now,
                 updated_at: now,
             };
@@ -438,6 +442,13 @@ impl MediaLibraryRepository for InMemoryMediaLibraryRepo {
         let (lf_id, created_at, replaced_drive_file) = if let Some(id) = existing_lf_id {
             let old_rec = state.library_files.get(&id).unwrap().clone();
             let replaced = (old_rec.drive_file.id != drive_file.id).then_some(old_rec.drive_file);
+            if let Some(ref rep) = replaced
+                && let Some(df) = state.drive_files.get_mut(&rep.id)
+            {
+                df.media_item_id = Some(media_item.id);
+                df.shadowed_by_library_file_id = None;
+                df.updated_at = now;
+            }
             (id, old_rec.library_file.created_at, replaced)
         } else {
             (state.alloc_id(), now, None)
@@ -484,6 +495,7 @@ impl MediaLibraryRepository for InMemoryMediaLibraryRepo {
         if let Some(df) = state.drive_files.get_mut(&drive_file_id) {
             df.is_orphaned = true;
             df.orphaned_reason = Some(reason.to_owned());
+            df.shadowed_by_library_file_id = None;
             df.updated_at = Utc::now();
         }
         Ok(())
@@ -639,6 +651,12 @@ impl MediaLibraryRepository for InMemoryMediaLibraryRepo {
         library_file_id: i64,
     ) -> AppResult<Option<DriveFileRecord>> {
         let mut state = self.state.lock().unwrap();
+        for df in state.drive_files.values_mut() {
+            if df.shadowed_by_library_file_id == Some(library_file_id) {
+                df.shadowed_by_library_file_id = None;
+                df.media_item_id = None;
+            }
+        }
         Ok(state
             .library_files
             .remove(&library_file_id)
@@ -754,6 +772,17 @@ impl MediaLibraryRepository for InMemoryMediaLibraryRepo {
             .filter(|rec| rec.media_item.id == media_item_id)
             .cloned()
             .collect();
+        let removed_lf_ids: HashSet<i64> = removed_lfs.iter().map(|r| r.library_file.id).collect();
+        for df in state.drive_files.values_mut() {
+            if df.media_item_id == Some(media_item_id)
+                || df
+                    .shadowed_by_library_file_id
+                    .is_some_and(|id| removed_lf_ids.contains(&id))
+            {
+                df.shadowed_by_library_file_id = None;
+                df.media_item_id = None;
+            }
+        }
         for rec in &removed_lfs {
             state.library_files.remove(&rec.library_file.id);
             state.drive_files.remove(&rec.drive_file.id);
@@ -958,6 +987,16 @@ impl MediaLibraryRepository for InMemoryMediaLibraryRepo {
             })
             .cloned()
             .collect();
+        let removed_lf_ids: HashSet<i64> = removed_lfs.iter().map(|r| r.library_file.id).collect();
+        for df in state.drive_files.values_mut() {
+            if df
+                .shadowed_by_library_file_id
+                .is_some_and(|id| removed_lf_ids.contains(&id))
+            {
+                df.shadowed_by_library_file_id = None;
+                df.media_item_id = None;
+            }
+        }
         for rec in &removed_lfs {
             state.library_files.remove(&rec.library_file.id);
             state.drive_files.remove(&rec.drive_file.id);
@@ -997,6 +1036,16 @@ impl MediaLibraryRepository for InMemoryMediaLibraryRepo {
             })
             .cloned()
             .collect();
+        let removed_lf_ids: HashSet<i64> = removed_lfs.iter().map(|r| r.library_file.id).collect();
+        for df in state.drive_files.values_mut() {
+            if df
+                .shadowed_by_library_file_id
+                .is_some_and(|id| removed_lf_ids.contains(&id))
+            {
+                df.shadowed_by_library_file_id = None;
+                df.media_item_id = None;
+            }
+        }
         for rec in &removed_lfs {
             state.library_files.remove(&rec.library_file.id);
             state.drive_files.remove(&rec.drive_file.id);
@@ -1016,5 +1065,144 @@ impl MediaLibraryRepository for InMemoryMediaLibraryRepo {
             state.media_items.remove(&media_item_id);
         }
         Ok(removed_lfs.into_iter().map(|r| r.drive_file).collect())
+    }
+
+    async fn sync_drive_file_anomaly_links(
+        &self,
+        shadowed_links: &[ShadowedDriveFileLink],
+        orphan_links: &[OrphanMediaItemLink],
+    ) -> AppResult<()> {
+        let mut state = self.state.lock().unwrap();
+        let now = Utc::now();
+        for df in state.drive_files.values_mut() {
+            if df.shadowed_by_library_file_id.is_some() {
+                df.shadowed_by_library_file_id = None;
+                if !df.is_orphaned {
+                    df.media_item_id = None;
+                }
+                df.updated_at = now;
+            }
+        }
+        for link in shadowed_links {
+            if let Some(df) = state.drive_files.get_mut(&link.drive_file_id)
+                && !df.is_dir
+                && df.sync_state == DriveFileSyncState::Active
+                && !df.is_orphaned
+            {
+                df.shadowed_by_library_file_id = Some(link.shadowed_by_library_file_id);
+                df.media_item_id = Some(link.media_item_id);
+                df.updated_at = now;
+            }
+        }
+        for link in orphan_links {
+            if let Some(df) = state.drive_files.get_mut(&link.drive_file_id)
+                && df.is_orphaned
+            {
+                df.media_item_id = link.media_item_id;
+                df.updated_at = now;
+            }
+        }
+        Ok(())
+    }
+
+    async fn get_persisted_anomaly_counts(&self) -> AppResult<PersistedAnomalyCounts> {
+        let state = self.state.lock().unwrap();
+        let mut counts = PersistedAnomalyCounts::default();
+        for df in state.drive_files.values() {
+            if df.is_orphaned {
+                counts.orphaned_file_count += 1;
+                if let Some(item_id) = df.media_item_id {
+                    *counts.orphaned_by_item.entry(item_id).or_default() += 1;
+                }
+            } else if df.shadowed_by_library_file_id.is_some()
+                && !df.is_dir
+                && df.sync_state == DriveFileSyncState::Active
+            {
+                counts.shadowed_file_count += 1;
+                if let Some(item_id) = df.media_item_id {
+                    *counts.shadowed_by_item.entry(item_id).or_default() += 1;
+                }
+            }
+        }
+        Ok(counts)
+    }
+
+    async fn count_orphaned_drive_files(&self) -> AppResult<u64> {
+        let state = self.state.lock().unwrap();
+        Ok(state
+            .drive_files
+            .values()
+            .filter(|df| df.is_orphaned)
+            .count() as u64)
+    }
+
+    async fn list_shadowed_drive_files(&self) -> AppResult<Vec<ShadowedDriveFileWithWinner>> {
+        let state = self.state.lock().unwrap();
+        let mut out = Vec::new();
+        for df in state.drive_files.values() {
+            if df.is_dir || df.sync_state != DriveFileSyncState::Active || df.is_orphaned {
+                continue;
+            }
+            let Some(winner_lf_id) = df.shadowed_by_library_file_id else {
+                continue;
+            };
+            let Some(winner) = state.library_files.get(&winner_lf_id) else {
+                continue;
+            };
+            out.push(ShadowedDriveFileWithWinner {
+                drive_file: df.clone(),
+                winner: winner.clone(),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn list_shadowed_drive_files_for_media_item(
+        &self,
+        media_item_id: i64,
+    ) -> AppResult<Vec<DriveFileRecord>> {
+        let state = self.state.lock().unwrap();
+        Ok(state
+            .drive_files
+            .values()
+            .filter(|df| {
+                !df.is_dir
+                    && df.sync_state == DriveFileSyncState::Active
+                    && !df.is_orphaned
+                    && df.shadowed_by_library_file_id.is_some()
+                    && df.media_item_id == Some(media_item_id)
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn list_orphaned_drive_files_for_media_item(
+        &self,
+        media_item_id: i64,
+    ) -> AppResult<Vec<DriveFileRecord>> {
+        let state = self.state.lock().unwrap();
+        Ok(state
+            .drive_files
+            .values()
+            .filter(|df| {
+                df.is_orphaned
+                    && (df.media_item_id == Some(media_item_id) || df.media_item_id.is_none())
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn find_media_items_by_ids(
+        &self,
+        media_item_ids: &[i64],
+    ) -> AppResult<Vec<MediaItemRecord>> {
+        let state = self.state.lock().unwrap();
+        let id_set: HashSet<i64> = media_item_ids.iter().copied().collect();
+        Ok(state
+            .media_items
+            .values()
+            .filter(|item| id_set.contains(&item.id))
+            .cloned()
+            .collect())
     }
 }

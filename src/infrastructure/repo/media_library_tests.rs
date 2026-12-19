@@ -7,7 +7,7 @@ use crate::{
     application::ports::{
         CommitLibraryFileInput, DriveDirInput, DriveFileSyncState, DriveFileUpsert,
         DriveSyncStateUpsert, EpisodeSlotInput, LibraryFileMetadataInput, MediaItemUpsert,
-        MediaLibraryRepo, PersistedDriveSyncStatus,
+        MediaLibraryRepo, OrphanMediaItemLink, PersistedDriveSyncStatus, ShadowedDriveFileLink,
     },
     domain::{library::LibraryFileRole, media::MediaType, share::FileHash},
     error::AppError,
@@ -1025,4 +1025,141 @@ async fn catalog_stats_anomaly_queries_and_partial_season_episode_deletes() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn persisted_anomaly_links_query_counts_and_clear_on_winner_delete() {
+    let (repo, _) = setup().await;
+
+    let winner = repo
+        .commit_library_file_binding(&CommitLibraryFileInput {
+            media_item: movie_item(27205, "Inception"),
+            episode: None,
+            drive_file: DriveFileUpsert {
+                drive_id: "pan115-main".into(),
+                remote_file_id: "m-win".into(),
+                parent_remote_file_id: None,
+                file_name: "Inception.2160p.mkv".into(),
+                remote_path: "/Media/电影/欧美/Inception (2010) {tmdb-27205}/Inception.2160p.mkv"
+                    .into(),
+                is_dir: false,
+                size: 10_000,
+                hash: None,
+                provider_meta_json: None,
+            },
+            library_file: video_meta(
+                "电影/欧美/Inception (2010) {tmdb-27205}/Inception.2160p.mkv",
+                "Inception.2160p.mkv",
+            ),
+        })
+        .await
+        .unwrap();
+    let item_id = winner.record.media_item.id;
+    let winner_lf_id = winner.record.library_file.id;
+
+    repo.reconcile_drive_inventory(
+        "pan123-main",
+        &[
+            DriveFileUpsert {
+                drive_id: "pan123-main".into(),
+                remote_file_id: "m-shadow".into(),
+                parent_remote_file_id: None,
+                file_name: "Inception.1080p.mkv".into(),
+                remote_path: "/Media/电影/欧美/Inception (2010) {tmdb-27205}/Inception.1080p.mkv"
+                    .into(),
+                is_dir: false,
+                size: 4_000,
+                hash: None,
+                provider_meta_json: None,
+            },
+            DriveFileUpsert {
+                drive_id: "pan123-main".into(),
+                remote_file_id: "m-orphan".into(),
+                parent_remote_file_id: None,
+                file_name: "Inception.720p.mkv".into(),
+                remote_path: "/Media/电影/欧美/Inception (2010) {tmdb-27205}/Inception.720p.mkv"
+                    .into(),
+                is_dir: false,
+                size: 1_000,
+                hash: None,
+                provider_meta_json: None,
+            },
+        ],
+        1,
+    )
+    .await
+    .unwrap();
+
+    let shadow_df = repo
+        .find_drive_files_by_remote_id("m-shadow")
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let orphan_df = repo
+        .find_drive_files_by_remote_id("m-orphan")
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    repo.mark_drive_file_orphaned(orphan_df.id, "trash failed")
+        .await
+        .unwrap();
+
+    repo.sync_drive_file_anomaly_links(
+        &[ShadowedDriveFileLink {
+            drive_file_id: shadow_df.id,
+            shadowed_by_library_file_id: winner_lf_id,
+            media_item_id: item_id,
+        }],
+        &[OrphanMediaItemLink {
+            drive_file_id: orphan_df.id,
+            media_item_id: Some(item_id),
+        }],
+    )
+    .await
+    .unwrap();
+
+    let counts = repo.get_persisted_anomaly_counts().await.unwrap();
+    assert_eq!(counts.shadowed_file_count, 1);
+    assert_eq!(counts.orphaned_file_count, 1);
+    assert_eq!(counts.shadowed_by_item.get(&item_id), Some(&1));
+    assert_eq!(counts.orphaned_by_item.get(&item_id), Some(&1));
+    assert_eq!(repo.count_orphaned_drive_files().await.unwrap(), 1);
+
+    let shadowed_all = repo.list_shadowed_drive_files().await.unwrap();
+    assert_eq!(shadowed_all.len(), 1);
+    assert_eq!(shadowed_all[0].drive_file.id, shadow_df.id);
+    assert_eq!(shadowed_all[0].winner.library_file.id, winner_lf_id);
+
+    let shadowed_for_item = repo
+        .list_shadowed_drive_files_for_media_item(item_id)
+        .await
+        .unwrap();
+    assert_eq!(shadowed_for_item.len(), 1);
+    assert_eq!(shadowed_for_item[0].id, shadow_df.id);
+
+    let orphans_for_item = repo
+        .list_orphaned_drive_files_for_media_item(item_id)
+        .await
+        .unwrap();
+    assert_eq!(orphans_for_item.len(), 1);
+    assert_eq!(orphans_for_item[0].id, orphan_df.id);
+
+    let hydrated = repo.find_media_items_by_ids(&[item_id]).await.unwrap();
+    assert_eq!(hydrated.len(), 1);
+    assert_eq!(hydrated[0].id, item_id);
+
+    // Deleting the winner library_file must clear shadowed links on the losing drive_file.
+    repo.delete_library_file(winner_lf_id).await.unwrap();
+    let refreshed_shadow = repo
+        .get_drive_file_by_id(shadow_df.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refreshed_shadow.shadowed_by_library_file_id, None);
+    assert_eq!(refreshed_shadow.media_item_id, None);
+    let counts_after = repo.get_persisted_anomaly_counts().await.unwrap();
+    assert_eq!(counts_after.shadowed_file_count, 0);
+    assert_eq!(counts_after.orphaned_file_count, 1);
 }

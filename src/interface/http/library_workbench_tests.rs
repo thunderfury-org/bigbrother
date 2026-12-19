@@ -17,7 +17,7 @@ use crate::{
             CommitLibraryFileInput, DownloadUrlCache, DownloadUrlRequest, DownloadUrlSource,
             DriveFileUpsert, DriveRegistry, DriveRegistryHandle, EpisodeSlotInput, FileStore,
             LibraryFileMetadataInput, LibraryGateway, LocalEntry, MediaItemUpsert,
-            MediaLibraryRepo, NoopLibraryUpdateNotifier, RegisteredDrive,
+            MediaLibraryRepo, NoopLibraryUpdateNotifier, RegisteredDrive, ShadowedDriveFileLink,
         },
         resolve_download_url::ResolveDownloadUrlService,
     },
@@ -334,6 +334,17 @@ async fn seed_movie_and_tv(env: &TestEnv) -> (i64, i64, i64, i64, i64) {
         .find(|d| d.remote_file_id == "m-bak-shadow")
         .unwrap()
         .id;
+    env.repo
+        .sync_drive_file_anomaly_links(
+            &[ShadowedDriveFileLink {
+                drive_file_id: shadowed_df_id,
+                shadowed_by_library_file_id: movie_res.record.library_file.id,
+                media_item_id: movie_res.record.media_item.id,
+            }],
+            &[],
+        )
+        .await
+        .unwrap();
 
     // 2. TV show with S01E01 and S02E01
     let ep1_res = env
