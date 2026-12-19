@@ -1,27 +1,39 @@
+# syntax=docker/dockerfile:1
+
 FROM --platform=$BUILDPLATFORM node:24-alpine AS web-builder
-RUN npm install -g pnpm@11
+ENV PNPM_HOME="/pnpm"
+ENV PATH="$PNPM_HOME:$PATH"
+RUN npm install -g pnpm@11 && pnpm config set store-dir /pnpm/store
 WORKDIR /web
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/.npmrc ./
-RUN pnpm install --frozen-lockfile
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm install --frozen-lockfile
 COPY web ./
 RUN pnpm build
 
-FROM rust:1-alpine AS chef
+FROM lukemathwalker/cargo-chef:latest-rust-1.100.1-alpine AS chef
 RUN apk add --no-cache musl-dev gcc g++ make cmake perl
-RUN cargo install cargo-chef
 WORKDIR /app
 
 FROM chef AS planner
-COPY . .
+COPY Cargo.toml Cargo.lock build.rs ./
+COPY .cargo ./.cargo
+COPY src ./src
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
-RUN cargo chef cook --release --recipe-path recipe.json
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    cargo chef cook --release --recipe-path recipe.json
 
-COPY . .
+COPY Cargo.toml Cargo.lock build.rs ./
+COPY .cargo ./.cargo
+COPY src ./src
 COPY --from=web-builder /web/dist /app/web/dist
-RUN cargo build --release --bin bigbrother
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    cargo build --release --bin bigbrother
 
 FROM alpine:3.20
 WORKDIR /app
