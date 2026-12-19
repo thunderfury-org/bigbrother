@@ -8,7 +8,10 @@ use crate::{
         drive::DriveProviderKind,
         library::{
             LibraryFileRole, StrmTarget, build_media_file_strm_url,
-            media_path::{LibrarySlotKey, ParsedLibraryDriveFile, parse_library_drive_file},
+            media_path::{
+                LibrarySlotKey, ParsedLibraryDriveFile, parse_library_drive_file,
+                relative_remote_path,
+            },
             parse_strm_target,
             path_mapping::{SyncPathMapper, normalize_remote_path},
             sync_plan::{LocalNode, PlannedFile, PlannedFileKind, SyncPlan, build_sync_plan},
@@ -26,7 +29,8 @@ use super::{
         DriveRegistryHandle, DriveSyncStateUpsert, EpisodeSlotInput, FileStoreHandle,
         LibraryFileMetadataInput, LibraryFileWithDriveRecord, LibraryGatewayHandle,
         LibraryMediaUpdate, LibraryMediaUpdateKind, LibraryUpdateNotifierHandle, MediaItemUpsert,
-        MediaLibraryRepo, PersistedDriveSyncStatus, RegisteredDrive, notify_library_updates,
+        MediaLibraryRepo, OrphanMediaItemLink, PersistedDriveSyncStatus, RegisteredDrive,
+        ShadowedDriveFileLink, notify_library_updates,
     },
 };
 
@@ -627,6 +631,8 @@ impl SyncStrmService {
         // Pass 2: Commit winners per media group under per-media lock, re-checking live DB
         // state to protect any concurrent imports that committed after DriveExclusiveGuard dropped.
         let mut conflicts = Vec::new();
+        let mut shadowed_links: Vec<ShadowedDriveFileLink> = Vec::new();
+        let mut item_by_key: HashMap<(MediaType, u32), (i64, String)> = HashMap::new();
         for (&(media_type, tmdb_id), slots) in &grouped_candidates {
             let _media_guard = self.locks.acquire_media(media_type, tmdb_id).await?;
             let live_existing = self
@@ -713,28 +719,101 @@ impl SyncStrmService {
                     conflicts.push(conflict);
                 }
 
-                if live_by_slot
-                    .get(slot_key)
-                    .is_some_and(|live| library_file_matches_winner(live, winner))
+                let (winner_lf_id, winner_item_id, winner_dir_rel_path) = if let Some(live) =
+                    live_by_slot
+                        .get(slot_key)
+                        .filter(|live| library_file_matches_winner(live, winner))
                 {
-                    continue;
-                }
-
-                let input = build_commit_input(winner);
-                let res = self
-                    .media_library
-                    .commit_library_file_binding(&input)
-                    .await?;
-                if let Some(old_df) = res.replaced_drive_file
-                    && old_df.sync_state == DriveFileSyncState::Missing
-                    && !old_df.is_orphaned
-                {
-                    self.media_library
-                        .delete_drive_file_by_id(old_df.id)
+                    (
+                        live.library_file.id,
+                        live.media_item.id,
+                        live.media_item.library_dir_rel_path.clone(),
+                    )
+                } else {
+                    let input = build_commit_input(winner);
+                    let res = self
+                        .media_library
+                        .commit_library_file_binding(&input)
                         .await?;
+                    if let Some(old_df) = res.replaced_drive_file
+                        && old_df.sync_state == DriveFileSyncState::Missing
+                        && !old_df.is_orphaned
+                    {
+                        self.media_library
+                            .delete_drive_file_by_id(old_df.id)
+                            .await?;
+                    }
+                    (
+                        res.record.library_file.id,
+                        res.record.media_item.id,
+                        res.record.media_item.library_dir_rel_path,
+                    )
+                };
+
+                item_by_key
+                    .entry((media_type, tmdb_id))
+                    .or_insert((winner_item_id, winner_dir_rel_path));
+                for loser in candidates.iter().skip(1) {
+                    if !loser.drive_file.is_orphaned {
+                        shadowed_links.push(ShadowedDriveFileLink {
+                            drive_file_id: loser.drive_file.id,
+                            shadowed_by_library_file_id: winner_lf_id,
+                            media_item_id: winner_item_id,
+                        });
+                    }
                 }
             }
         }
+
+        // Persist shadowed winner links and orphan media_item attribution so read paths
+        // never need to scan drive_file / library_file to recompute conflicts.
+        let orphaned_rows = self.media_library.list_orphaned_drive_files().await?;
+        let mut orphan_links = Vec::new();
+        if !orphaned_rows.is_empty() {
+            for lf in &existing_all {
+                if failed_drives.contains(&lf.drive_file.drive_id) {
+                    item_by_key
+                        .entry((lf.media_item.media_type, lf.media_item.tmdb_id))
+                        .or_insert_with(|| {
+                            (lf.media_item.id, lf.media_item.library_dir_rel_path.clone())
+                        });
+                }
+            }
+            for df in orphaned_rows {
+                let drive = self.drive_registry.get_drive(&df.drive_id);
+                let mut attributed_item_id = drive
+                    .as_ref()
+                    .and_then(|d| {
+                        parse_library_drive_file(&d.remote_path, &df.remote_path, &df.file_name)
+                    })
+                    .and_then(|p| {
+                        item_by_key
+                            .get(&(p.media_item.media_type, p.media_item.tmdb_id))
+                            .map(|(id, _)| *id)
+                    });
+                if attributed_item_id.is_none()
+                    && let Some(rel) = drive
+                        .as_ref()
+                        .and_then(|d| relative_remote_path(&d.remote_path, &df.remote_path))
+                {
+                    attributed_item_id = item_by_key.values().find_map(|(id, dir_rel)| {
+                        let prefix = dir_rel.trim_end_matches('/');
+                        (!prefix.is_empty()
+                            && (rel == prefix || rel.starts_with(&format!("{prefix}/"))))
+                        .then_some(*id)
+                    });
+                }
+                if attributed_item_id != df.media_item_id {
+                    orphan_links.push(OrphanMediaItemLink {
+                        drive_file_id: df.id,
+                        media_item_id: attributed_item_id,
+                    });
+                }
+            }
+        }
+        self.media_library
+            .sync_drive_file_anomaly_links(&shadowed_links, &orphan_links)
+            .await?;
 
         Ok((conflicts, skipped_unmatched))
     }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     body::Bytes,
@@ -156,15 +156,47 @@ async fn assemble_response(
         return json_response(http_status, &fallback_response(controller_state));
     };
     let enabled_drives = workbench.drives().list_enabled_drives();
+    let enabled_drive_ids: HashSet<String> = enabled_drives
+        .iter()
+        .map(|drive| drive.drive_id.clone())
+        .collect();
 
     let persisted_rows = match repo.list_drive_sync_states().await {
         Ok(rows) => rows,
         Err(err) => return app_error_to_response(err),
     };
-    let conflict_snapshot = match workbench.aggregate_conflicts().await {
-        Ok(snap) => snap,
-        Err(err) => return app_error_to_response(err),
-    };
+    let (conflict_count, shadowed_count, orphan_count, conflicts) =
+        if matches!(controller_state, LibrarySyncState::Running { .. }) {
+            let counts = match repo.get_persisted_anomaly_counts(&enabled_drive_ids).await {
+                Ok(counts) => counts,
+                Err(err) => return app_error_to_response(err),
+            };
+            // Keep the same unit as the idle/finished states: conflict groups,
+            // not shadowed files (a slot may have several losing files).
+            (
+                u32::try_from(counts.conflict_group_count).unwrap_or(u32::MAX),
+                counts.shadowed_file_count,
+                counts.orphaned_file_count,
+                Vec::new(),
+            )
+        } else {
+            let summary = match workbench.get_sync_conflict_summary().await {
+                Ok(summary) => summary,
+                Err(err) => return app_error_to_response(err),
+            };
+            let conflicts: Vec<MediaSyncConflictJson> = summary
+                .conflicts
+                .into_iter()
+                .map(conflict_to_json)
+                .collect();
+            let conflict_count = u32::try_from(conflicts.len()).unwrap_or(u32::MAX);
+            (
+                conflict_count,
+                summary.shadowed_count,
+                summary.orphan_count,
+                conflicts,
+            )
+        };
 
     let persisted_map: HashMap<String, DriveSyncStateRecord> = persisted_rows
         .into_iter()
@@ -252,15 +284,6 @@ async fn assemble_response(
             });
         }
     }
-
-    let shadowed_count = u64::try_from(conflict_snapshot.shadowed_files.len()).unwrap_or(u64::MAX);
-    let orphan_count = u64::try_from(conflict_snapshot.orphaned_files.len()).unwrap_or(u64::MAX);
-    let conflicts: Vec<MediaSyncConflictJson> = conflict_snapshot
-        .conflicts
-        .into_iter()
-        .map(conflict_to_json)
-        .collect();
-    let conflict_count = u32::try_from(conflicts.len()).unwrap_or(u32::MAX);
 
     let latest_persisted = enabled_persisted
         .iter()

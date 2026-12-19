@@ -253,6 +253,8 @@ fn make_bound_record(
             sync_generation: Some(1),
             is_orphaned: false,
             orphaned_reason: None,
+            shadowed_by_library_file_id: None,
+            media_item_id: None,
             created_at: now,
             updated_at: now,
         },

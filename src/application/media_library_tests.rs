@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -11,7 +11,7 @@ use crate::{
     application::ports::{
         CommitLibraryFileInput, DownloadUrlCache, DownloadUrlRequest, DownloadUrlSource,
         DriveFileUpsert, DriveRegistry, EpisodeSlotInput, LibraryFileMetadataInput, LibraryGateway,
-        MediaItemUpsert, MediaLibraryRepository, RegisteredDrive,
+        MediaItemUpsert, MediaLibraryRepository, RegisteredDrive, ShadowedDriveFileLink,
         media_library::test_support::InMemoryMediaLibraryRepo,
     },
     domain::{drive::DriveProviderKind, import::LibraryFile, share::FileHash},
@@ -298,6 +298,22 @@ async fn catalog_filters_sorts_paginates_and_detail_maps_shadowed_and_orphans() 
     )
     .await
     .unwrap();
+    let shadow_df = repo
+        .find_drive_files_by_remote_id("shadow-m-1")
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    repo.sync_drive_file_anomaly_links(
+        &[ShadowedDriveFileLink {
+            drive_file_id: shadow_df.id,
+            shadowed_by_library_file_id: movie.record.library_file.id,
+            media_item_id: movie.record.media_item.id,
+        }],
+        &[],
+    )
+    .await
+    .unwrap();
     for rid in ["orphan-m-1", "orphan-detached"] {
         let df = repo
             .find_drive_files_by_remote_id(rid)
@@ -310,7 +326,7 @@ async fn catalog_filters_sorts_paginates_and_detail_maps_shadowed_and_orphans() 
             .unwrap();
     }
 
-    let svc = MediaLibraryWorkbenchService::new(Arc::new(repo), registry, None, "/strm");
+    let svc = MediaLibraryWorkbenchService::new(Arc::new(repo), registry.clone(), None, "/strm");
 
     // Query full catalog
     let all = svc
@@ -389,6 +405,57 @@ async fn catalog_filters_sorts_paginates_and_detail_maps_shadowed_and_orphans() 
     let anomalies = svc.list_anomalies().await.unwrap();
     assert_eq!(anomalies.shadowed_files.len(), 1);
     assert_eq!(anomalies.orphaned_files.len(), 2);
+
+    // Persisted conflict groups use the same unit as the conflict summary.
+    let summary = svc.get_sync_conflict_summary().await.unwrap();
+    let mut all_enabled: HashSet<String> = ["pan115-main", "pan123-bak"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let counts = svc
+        .repo
+        .get_persisted_anomaly_counts(&all_enabled)
+        .await
+        .unwrap();
+    assert_eq!(counts.conflict_group_count, summary.conflicts.len() as u64);
+    assert_eq!(counts.conflict_group_count, 1);
+
+    // Disabling the drive that owns every persisted anomaly clears them from the
+    // catalog, matching the anomaly list and item detail views.
+    registry
+        .drives
+        .lock()
+        .unwrap()
+        .retain(|d| d.drive_id != "pan123-bak");
+    all_enabled.remove("pan123-bak");
+    let only_main = svc.query_catalog(&CatalogQuery::default()).await.unwrap();
+    assert_eq!(only_main.summary.shadowed_file_count, 0);
+    assert_eq!(only_main.summary.orphaned_file_count, 0);
+    assert_eq!(only_main.summary.shadowed_item_count, 0);
+    assert_eq!(only_main.summary.orphaned_item_count, 0);
+    let movie_row = only_main
+        .items
+        .iter()
+        .find(|row| row.tmdb_id == 27205)
+        .unwrap();
+    assert_eq!(movie_row.shadowed_count, 0);
+    assert_eq!(movie_row.orphaned_count, 0);
+    let shadowed_none = svc
+        .query_catalog(&CatalogQuery {
+            anomaly: CatalogAnomalyFilter::Shadowed,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(shadowed_none.total, 0);
+    let detail = svc
+        .get_item_detail(movie.record.media_item.id, "https://stream.example/d")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.movie_files[0].shadowed_files.len(), 0);
+    assert_eq!(detail.orphaned_files.len(), 0);
+    assert_eq!(svc.list_anomalies().await.unwrap().shadowed_files.len(), 0);
 }
 
 #[tokio::test]

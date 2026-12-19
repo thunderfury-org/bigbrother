@@ -450,6 +450,8 @@ mod target_resolution_tests {
                 sync_generation: None,
                 is_orphaned: false,
                 orphaned_reason: None,
+                shadowed_by_library_file_id: None,
+                media_item_id: None,
                 created_at: now,
                 updated_at: now,
             },

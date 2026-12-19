@@ -37,7 +37,8 @@ pub use media_library::{
     EpisodeSlotInput, LibraryFileMetadataInput, LibraryFileRecord, LibraryFileWithDriveRecord,
     MediaEpisodeRecord, MediaEpisodeTree, MediaItemCatalogRow, MediaItemRecord, MediaItemSummary,
     MediaItemTree, MediaItemUpsert, MediaLibraryRepo, MediaLibraryRepository, MediaSeasonRecord,
-    MediaSeasonTree, PersistedDriveSyncStatus, ReconcileInventoryResult,
+    MediaSeasonTree, OrphanMediaItemLink, PersistedAnomalyCounts, PersistedDriveSyncStatus,
+    ReconcileInventoryResult, ShadowedDriveFileLink, ShadowedDriveFileWithWinner,
 };
 pub use notify::{Message, MessageSender};
 pub use share::{ShareResolver, ShareResolverHandle};

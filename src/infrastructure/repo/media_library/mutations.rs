@@ -12,7 +12,8 @@ use crate::{
     application::ports::{
         CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
         DriveFileSyncState, DriveFileUpsert, DriveSyncStateRecord, DriveSyncStateUpsert,
-        LibraryFileWithDriveRecord, MediaItemUpsert, ReconcileInventoryResult,
+        LibraryFileWithDriveRecord, MediaItemUpsert, OrphanMediaItemLink, ReconcileInventoryResult,
+        ShadowedDriveFileLink,
     },
     domain::{
         library::{LibraryFileRole, path_mapping::normalize_remote_path},
@@ -105,11 +106,18 @@ impl SeaOrmMediaLibraryRepository {
         let (lf_model, replaced_drive_file) = if let Some(existing) = existing_lf {
             let old_drive_id = existing.active_drive_file_id;
             let replaced = if old_drive_id != new_drive_model.id {
-                drive_file::Entity::find_by_id(old_drive_id)
+                if let Some(old_df) = drive_file::Entity::find_by_id(old_drive_id)
                     .one(&txn)
                     .await?
-                    .map(drive_file_to_record)
-                    .transpose()?
+                {
+                    let mut active_old: drive_file::ActiveModel = old_df.into();
+                    active_old.media_item_id = Set(Some(item_model.id));
+                    active_old.shadowed_by_library_file_id = Set(None);
+                    let updated_old = active_old.update(&txn).await.map_err(map_db_err)?;
+                    Some(drive_file_to_record(updated_old)?)
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -166,6 +174,7 @@ impl SeaOrmMediaLibraryRepository {
         let mut active: drive_file::ActiveModel = existing.into();
         active.is_orphaned = Set(true);
         active.orphaned_reason = Set(Some(reason.to_owned()));
+        active.shadowed_by_library_file_id = Set(None);
         active.updated_at = Set(Utc::now());
         active.update(&self.db).await.map_err(map_db_err)?;
         Ok(())
@@ -373,6 +382,7 @@ impl SeaOrmMediaLibraryRepository {
             .await?
             .map(drive_file_to_record)
             .transpose()?;
+        clear_shadowed_links_for_library_files(&txn, &[library_file_id]).await?;
         library_file::Entity::delete_by_id(library_file_id)
             .exec(&txn)
             .await
@@ -402,6 +412,20 @@ impl SeaOrmMediaLibraryRepository {
             .await?;
 
         let bound_drive_files = load_drive_files_by_ids(&txn, &drive_file_ids).await?;
+
+        drive_file::Entity::update_many()
+            .col_expr(
+                drive_file::Column::ShadowedByLibraryFileId,
+                sea_orm::sea_query::Expr::value(Option::<i64>::None),
+            )
+            .col_expr(
+                drive_file::Column::MediaItemId,
+                sea_orm::sea_query::Expr::value(Option::<i64>::None),
+            )
+            .filter(drive_file::Column::MediaItemId.eq(media_item_id))
+            .exec(&txn)
+            .await
+            .map_err(map_db_err)?;
 
         media_item::Entity::delete_by_id(media_item_id)
             .exec(&txn)
@@ -488,19 +512,25 @@ impl SeaOrmMediaLibraryRepository {
             .all(&txn)
             .await?;
 
+        let mut library_file_ids = Vec::new();
         let mut drive_file_ids = Vec::new();
         for chunk in ep_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
-            let ids = library_file::Entity::find()
+            let rows = library_file::Entity::find()
                 .filter(library_file::Column::MediaEpisodeId.is_in(chunk.iter().copied()))
                 .select_only()
+                .column(library_file::Column::Id)
                 .column(library_file::Column::ActiveDriveFileId)
-                .into_tuple::<i64>()
+                .into_tuple::<(i64, i64)>()
                 .all(&txn)
                 .await?;
-            drive_file_ids.extend(ids);
+            for (lf_id, df_id) in rows {
+                library_file_ids.push(lf_id);
+                drive_file_ids.push(df_id);
+            }
         }
 
         let bound_drive_files = load_drive_files_by_ids(&txn, &drive_file_ids).await?;
+        clear_shadowed_links_for_library_files(&txn, &library_file_ids).await?;
         media_season::Entity::delete_by_id(season.id)
             .exec(&txn)
             .await
@@ -532,15 +562,19 @@ impl SeaOrmMediaLibraryRepository {
             return Ok(Vec::new());
         };
 
-        let drive_file_ids = library_file::Entity::find()
+        let lf_rows = library_file::Entity::find()
             .filter(library_file::Column::MediaEpisodeId.eq(episode.id))
             .select_only()
+            .column(library_file::Column::Id)
             .column(library_file::Column::ActiveDriveFileId)
-            .into_tuple::<i64>()
+            .into_tuple::<(i64, i64)>()
             .all(&txn)
             .await?;
+        let library_file_ids: Vec<i64> = lf_rows.iter().map(|(lf_id, _)| *lf_id).collect();
+        let drive_file_ids: Vec<i64> = lf_rows.iter().map(|(_, df_id)| *df_id).collect();
 
         let bound_drive_files = load_drive_files_by_ids(&txn, &drive_file_ids).await?;
+        clear_shadowed_links_for_library_files(&txn, &library_file_ids).await?;
         media_episode::Entity::delete_by_id(episode.id)
             .exec(&txn)
             .await
@@ -551,6 +585,79 @@ impl SeaOrmMediaLibraryRepository {
         txn.commit().await?;
         Ok(bound_drive_files)
     }
+
+    pub(super) async fn sync_drive_file_anomaly_links_impl(
+        &self,
+        shadowed_links: &[ShadowedDriveFileLink],
+        orphan_links: &[OrphanMediaItemLink],
+    ) -> AppResult<()> {
+        let txn = self.db.begin().await?;
+        txn.execute_unprepared(
+            r#"
+            UPDATE "drive_file"
+            SET "shadowed_by_library_file_id" = NULL,
+                "media_item_id" = CASE WHEN "is_orphaned" = 1 THEN "media_item_id" ELSE NULL END
+            WHERE "shadowed_by_library_file_id" IS NOT NULL
+            "#,
+        )
+        .await
+        .map_err(map_db_err)?;
+
+        for link in shadowed_links {
+            drive_file::Entity::update_many()
+                .col_expr(
+                    drive_file::Column::ShadowedByLibraryFileId,
+                    sea_orm::sea_query::Expr::value(Some(link.shadowed_by_library_file_id)),
+                )
+                .col_expr(
+                    drive_file::Column::MediaItemId,
+                    sea_orm::sea_query::Expr::value(Some(link.media_item_id)),
+                )
+                .filter(drive_file::Column::Id.eq(link.drive_file_id))
+                .filter(drive_file::Column::IsOrphaned.eq(false))
+                .exec(&txn)
+                .await
+                .map_err(map_db_err)?;
+        }
+
+        for link in orphan_links {
+            drive_file::Entity::update_many()
+                .col_expr(
+                    drive_file::Column::MediaItemId,
+                    sea_orm::sea_query::Expr::value(link.media_item_id),
+                )
+                .filter(drive_file::Column::Id.eq(link.drive_file_id))
+                .filter(drive_file::Column::IsOrphaned.eq(true))
+                .exec(&txn)
+                .await
+                .map_err(map_db_err)?;
+        }
+
+        txn.commit().await?;
+        Ok(())
+    }
+}
+
+async fn clear_shadowed_links_for_library_files<C: ConnectionTrait>(
+    txn: &C,
+    library_file_ids: &[i64],
+) -> AppResult<()> {
+    for chunk in library_file_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+        drive_file::Entity::update_many()
+            .col_expr(
+                drive_file::Column::ShadowedByLibraryFileId,
+                sea_orm::sea_query::Expr::value(Option::<i64>::None),
+            )
+            .col_expr(
+                drive_file::Column::MediaItemId,
+                sea_orm::sea_query::Expr::value(Option::<i64>::None),
+            )
+            .filter(drive_file::Column::ShadowedByLibraryFileId.is_in(chunk.iter().copied()))
+            .exec(txn)
+            .await
+            .map_err(map_db_err)?;
+    }
+    Ok(())
 }
 
 async fn prune_empty_media_nodes_in_txn<C: ConnectionTrait>(txn: &C) -> AppResult<u64> {
@@ -654,6 +761,8 @@ async fn batch_upsert_drive_files<C: ConnectionTrait>(
     if clear_orphan {
         update_cols.push(drive_file::Column::IsOrphaned);
         update_cols.push(drive_file::Column::OrphanedReason);
+        update_cols.push(drive_file::Column::ShadowedByLibraryFileId);
+        update_cols.push(drive_file::Column::MediaItemId);
     }
     let on_conflict = OnConflict::columns([
         drive_file::Column::DriveId,

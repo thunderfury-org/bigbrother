@@ -144,6 +144,8 @@ pub fn drive_file_to_record(model: drive_file::Model) -> AppResult<DriveFileReco
         sync_generation: model.sync_generation,
         is_orphaned: model.is_orphaned,
         orphaned_reason: model.orphaned_reason,
+        shadowed_by_library_file_id: model.shadowed_by_library_file_id,
+        media_item_id: model.media_item_id,
         created_at: model.created_at,
         updated_at: model.updated_at,
     })
@@ -200,6 +202,8 @@ pub fn drive_file_active_model(
         sync_generation: Set(sync_generation),
         is_orphaned: Set(false),
         orphaned_reason: Set(None),
+        shadowed_by_library_file_id: Set(None),
+        media_item_id: Set(None),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()

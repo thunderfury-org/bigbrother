@@ -27,6 +27,8 @@ pub struct Model {
     pub is_orphaned: bool,
     #[sea_orm(column_type = "Text", nullable)]
     pub orphaned_reason: Option<String>,
+    pub shadowed_by_library_file_id: Option<i64>,
+    pub media_item_id: Option<i64>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
 }

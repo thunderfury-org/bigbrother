@@ -398,6 +398,59 @@ async fn post_library_sync_supports_targeted_drive_and_reports_conflicts() {
 }
 
 #[tokio::test]
+async fn running_library_sync_reports_conflict_groups_not_shadowed_files() {
+    let drive =
+        |drive_id: &str, name: &str, priority: i32, file_id: &str, size: u64| RegisteredDrive {
+            drive_id: drive_id.into(),
+            name: name.into(),
+            provider: DriveProviderKind::Pan123,
+            priority,
+            remote_path: "/remote".into(),
+            capabilities: DriveProviderKind::Pan123.capabilities(),
+            gateway: Arc::new(movie_remote_with(file_id, size)),
+        };
+    let router = router_with_drives(vec![
+        drive("pan123-main", "主盘", 100, "3", 100),
+        drive("pan123-backup", "备份盘", 50, "4", 500),
+        drive("pan123-archive", "归档盘", 40, "5", 300),
+    ])
+    .await;
+
+    let resp = router
+        .clone()
+        .oneshot(request("POST", "/api/library/sync"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let settled = wait_until_not_running(&router).await;
+    assert_eq!(settled["status"], "succeeded");
+    // One slot with two losing files: one conflict group, two shadowed files.
+    assert_eq!(settled["conflict_count"], 1);
+    assert_eq!(settled["shadowed_count"], 2);
+    assert_eq!(settled["conflicts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        settled["conflicts"][0]["candidates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // The running response omits the conflict list but must keep the same unit.
+    let resp = router
+        .clone()
+        .oneshot(request("POST", "/api/library/sync"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let running = json_body(resp).await;
+    assert_eq!(running["status"], "running");
+    assert_eq!(running["conflict_count"], 1);
+    assert_eq!(running["shadowed_count"], 2);
+    assert!(running["conflicts"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn get_library_sync_persists_across_restart_and_reflects_cli_sync() {
     let db = fresh_db().await;
     let drives = vec![

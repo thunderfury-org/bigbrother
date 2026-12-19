@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::Instant,
 };
@@ -12,7 +12,7 @@ use crate::{
         drive::DriveProviderKind,
         library::{
             LibraryFileRole, StrmTarget, build_media_file_strm_url,
-            media_path::{LibrarySlotKey, parse_library_drive_file, relative_remote_path},
+            media_path::{parse_library_drive_file, relative_remote_path},
             path_mapping::SyncPathMapper,
         },
         media::MediaType,
@@ -23,8 +23,8 @@ use crate::{
 use super::{
     delete_media::MediaDriveBadge,
     ports::{
-        DriveFileSyncState, DriveRegistryHandle, LibraryFileWithDriveRecord, MediaItemRecord,
-        MediaLibraryRepo, MediaSeasonRecord,
+        DriveFileRecord, DriveFileSyncState, DriveRegistryHandle, LibraryFileWithDriveRecord,
+        MediaItemRecord, MediaLibraryRepo, MediaSeasonRecord, ShadowedDriveFileWithWinner,
     },
     resolve_download_url::ResolveDownloadUrlService,
     sync_strm::{MediaConflictCandidate, MediaSyncConflict, slot_key_from_existing_record},
@@ -188,13 +188,10 @@ pub struct LibraryAnomaliesView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LibraryConflictSnapshot {
+pub struct SyncConflictSummary {
     pub conflicts: Vec<MediaSyncConflict>,
-    pub shadowed_files: Vec<ShadowedDriveFileView>,
-    pub orphaned_files: Vec<OrphanedDriveFileView>,
-    pub shadowed_by_slot: HashMap<LibrarySlotKey, Vec<ShadowedDriveFileView>>,
-    pub shadowed_count_by_item: HashMap<i64, u64>,
-    pub orphans_by_item: HashMap<i64, Vec<OrphanedDriveFileView>>,
+    pub shadowed_count: u64,
+    pub orphan_count: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,121 +284,64 @@ impl MediaLibraryWorkbenchService {
         &self.drives
     }
 
-    pub async fn aggregate_conflicts(&self) -> AppResult<LibraryConflictSnapshot> {
-        let enabled_drives = self.drives.list_enabled_drives();
-        let enabled_map: HashMap<&str, (usize, &_)> = enabled_drives
-            .iter()
-            .enumerate()
-            .map(|(idx, d)| (d.drive_id.as_str(), (idx, d)))
+    pub async fn get_sync_conflict_summary(&self) -> AppResult<SyncConflictSummary> {
+        let enabled_ids: HashSet<String> = self
+            .drives
+            .list_enabled_drives()
+            .into_iter()
+            .map(|d| d.drive_id)
             .collect();
+        let shadowed_rows = self.repo.list_shadowed_drive_files().await?;
+        let orphan_count = self.repo.count_orphaned_drive_files().await?;
 
-        let library_files = self.repo.list_all_library_files().await?;
-        let unbound_active = self.repo.list_unbound_active_drive_files().await?;
-        let orphaned_rows = self.repo.list_orphaned_drive_files().await?;
-
-        let mut item_by_key: HashMap<(MediaType, u32), &MediaItemRecord> = HashMap::new();
-        let mut bound_by_slot: HashMap<LibrarySlotKey, &LibraryFileWithDriveRecord> =
+        let mut grouped: HashMap<i64, (LibraryFileWithDriveRecord, Vec<DriveFileRecord>)> =
             HashMap::new();
-        for lf in &library_files {
-            item_by_key.insert(
-                (lf.media_item.media_type, lf.media_item.tmdb_id),
-                &lf.media_item,
-            );
-            if let Some(slot_key) = slot_key_from_existing_record(lf) {
-                bound_by_slot.insert(slot_key, lf);
+        let mut shadowed_count = 0u64;
+        for row in shadowed_rows {
+            if !enabled_ids.contains(&row.drive_file.drive_id) {
+                continue;
             }
+            shadowed_count += 1;
+            grouped
+                .entry(row.winner.library_file.id)
+                .or_insert_with(|| (row.winner, Vec::new()))
+                .1
+                .push(row.drive_file);
         }
 
-        let mut shadowed_by_slot: HashMap<LibrarySlotKey, Vec<ShadowedDriveFileView>> =
-            HashMap::new();
-        let mut shadowed_files = Vec::new();
-        let mut shadowed_count_by_item: HashMap<i64, u64> = HashMap::new();
+        let mut entries: Vec<_> = grouped.into_values().collect();
+        entries.sort_by(|(a, _), (b, _)| {
+            slot_key_from_existing_record(a)
+                .cmp(&slot_key_from_existing_record(b))
+                .then_with(|| a.library_file.id.cmp(&b.library_file.id))
+        });
 
-        for df in unbound_active {
-            if df.is_dir || df.sync_state != DriveFileSyncState::Active || df.is_orphaned {
-                continue;
-            }
-            let Some((_, drive)) = enabled_map.get(df.drive_id.as_str()) else {
-                continue;
-            };
-            let Some(parsed) =
-                parse_library_drive_file(&drive.remote_path, &df.remote_path, &df.file_name)
-            else {
-                continue;
-            };
-            let Some(winner) = bound_by_slot.get(&parsed.slot_key) else {
-                continue;
-            };
-            if winner.drive_file.id == df.id {
-                continue;
-            }
-            let winner_drive_name = self.drive_name(&winner.drive_file.drive_id);
-            let view = ShadowedDriveFileView {
-                drive_file_id: df.id,
-                drive_id: df.drive_id.clone(),
-                drive_name: drive.name.clone(),
-                provider: Some(drive.provider),
-                remote_file_id: df.remote_file_id,
-                remote_path: df.remote_path,
-                file_name: df.file_name,
-                size: df.size,
-                updated_at: df.updated_at,
-                winner_library_file_id: winner.library_file.id,
-                winner_drive_id: winner.drive_file.drive_id.clone(),
-                winner_drive_name,
-                winner_remote_path: winner.drive_file.remote_path.clone(),
-                winner_size: winner.drive_file.size,
-                media_item_id: winner.media_item.id,
-                media_type: winner.media_item.media_type,
-                tmdb_id: winner.media_item.tmdb_id,
-                media_title: winner.media_item.title.clone(),
-                season_number: winner.season_number,
-                episode_number: winner.episode_number,
-                file_role: winner.library_file.file_role,
-            };
-            *shadowed_count_by_item
-                .entry(winner.media_item.id)
-                .or_default() += 1;
-            shadowed_by_slot
-                .entry(parsed.slot_key)
-                .or_default()
-                .push(view.clone());
-            shadowed_files.push(view);
-        }
-
-        // Build deterministic conflict entries per slot (same shape as SyncStrmService).
-        let mut slot_entries: Vec<(LibrarySlotKey, Vec<ShadowedDriveFileView>)> = shadowed_by_slot
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        slot_entries.sort_by(|(a, _), (b, _)| a.cmp(b));
-
-        let mut conflicts = Vec::with_capacity(slot_entries.len());
-        for (slot_key, losers) in slot_entries {
-            let Some(winner) = bound_by_slot.get(&slot_key) else {
-                continue;
-            };
+        let mut conflicts = Vec::with_capacity(entries.len());
+        for (winner, mut losers) in entries {
+            losers.sort_by_key(|df| df.id);
             let winner_badge = self.drive_badge(&winner.drive_file.drive_id);
             let winner_priority = self
                 .drives
                 .get_drive(&winner.drive_file.drive_id)
                 .map_or(0, |d| d.priority);
-            let mut candidates = vec![MediaConflictCandidate {
+            let mut candidates = Vec::with_capacity(losers.len() + 1);
+            candidates.push(MediaConflictCandidate {
                 drive_id: winner.drive_file.drive_id.clone(),
                 drive_name: winner_badge.drive_name,
                 drive_priority: winner_priority,
                 remote_path: winner.drive_file.remote_path.clone(),
                 size: winner.drive_file.size,
-            }];
+            });
             for loser in losers {
-                let loser_priority = self
+                let badge = self.drive_badge(&loser.drive_id);
+                let priority = self
                     .drives
                     .get_drive(&loser.drive_id)
                     .map_or(0, |d| d.priority);
                 candidates.push(MediaConflictCandidate {
                     drive_id: loser.drive_id,
-                    drive_name: loser.drive_name,
-                    drive_priority: loser_priority,
+                    drive_name: badge.drive_name,
+                    drive_priority: priority,
                     remote_path: loser.remote_path,
                     size: loser.size,
                 });
@@ -412,99 +352,49 @@ impl MediaLibraryWorkbenchService {
                 season_number: winner.season_number,
                 episode_number: winner.episode_number,
                 file_role: winner.library_file.file_role,
-                winner_drive_id: winner.drive_file.drive_id.clone(),
-                winner_logical_rel_path: winner.library_file.logical_rel_path.clone(),
+                winner_drive_id: winner.drive_file.drive_id,
+                winner_logical_rel_path: winner.library_file.logical_rel_path,
                 winner_size: winner.drive_file.size,
                 candidates,
             });
         }
 
-        let mut orphaned_files = Vec::with_capacity(orphaned_rows.len());
-        let mut orphans_by_item: HashMap<i64, Vec<OrphanedDriveFileView>> = HashMap::new();
-        for df in orphaned_rows {
-            let badge = self.drive_badge(&df.drive_id);
-            let drive = self.drives.get_drive(&df.drive_id);
-            let parsed = drive.as_ref().and_then(|d| {
-                parse_library_drive_file(&d.remote_path, &df.remote_path, &df.file_name)
-            });
-            let (
-                mut media_item_id,
-                mut media_type,
-                mut tmdb_id,
-                mut media_title,
-                season_number,
-                episode_number,
-            ) = match parsed {
-                Some(ref p) => {
-                    let matched_item =
-                        item_by_key.get(&(p.media_item.media_type, p.media_item.tmdb_id));
-                    (
-                        matched_item.map(|item| item.id),
-                        Some(p.media_item.media_type),
-                        Some(p.media_item.tmdb_id),
-                        matched_item
-                            .map(|item| item.title.clone())
-                            .or_else(|| Some(p.media_item.title.clone())),
-                        p.episode.as_ref().map(|e| e.season_number),
-                        p.episode.as_ref().map(|e| e.episode_number),
-                    )
-                }
-                None => (None, None, None, None, None, None),
-            };
-            if media_item_id.is_none()
-                && let Some(rel) = drive
-                    .as_ref()
-                    .and_then(|d| relative_remote_path(&d.remote_path, &df.remote_path))
-                && let Some(item) = item_by_key.values().copied().find(|item| {
-                    let prefix = item.library_dir_rel_path.trim_end_matches('/');
-                    !prefix.is_empty() && (rel == prefix || rel.starts_with(&format!("{prefix}/")))
-                })
-            {
-                media_item_id = Some(item.id);
-                media_type = Some(item.media_type);
-                tmdb_id = Some(item.tmdb_id);
-                media_title = Some(item.title.clone());
-            }
-            let view = OrphanedDriveFileView {
-                drive_file_id: df.id,
-                drive_id: df.drive_id,
-                drive_name: badge.drive_name,
-                provider: badge.provider,
-                remote_file_id: df.remote_file_id,
-                remote_path: df.remote_path,
-                file_name: df.file_name,
-                size: df.size,
-                orphaned_reason: df.orphaned_reason,
-                updated_at: df.updated_at,
-                media_item_id,
-                media_type,
-                tmdb_id,
-                media_title,
-                season_number,
-                episode_number,
-            };
-            if let Some(item_id) = media_item_id {
-                orphans_by_item
-                    .entry(item_id)
-                    .or_default()
-                    .push(view.clone());
-            }
-            orphaned_files.push(view);
-        }
-
-        Ok(LibraryConflictSnapshot {
+        Ok(SyncConflictSummary {
             conflicts,
-            shadowed_files,
-            orphaned_files,
-            shadowed_by_slot,
-            shadowed_count_by_item,
-            orphans_by_item,
+            shadowed_count,
+            orphan_count,
         })
     }
 
     pub async fn query_catalog(&self, query: &CatalogQuery) -> AppResult<CatalogPage> {
         let rows = self.repo.list_media_item_catalog_rows().await?;
-        let snapshot = self.aggregate_conflicts().await?;
+        let enabled_ids: HashSet<String> = self
+            .drives
+            .list_enabled_drives()
+            .into_iter()
+            .map(|d| d.drive_id)
+            .collect();
+        let mut counts = self.repo.get_persisted_anomaly_counts(&enabled_ids).await?;
+
+        let attributed_orphans: u64 = counts.orphaned_by_item.values().copied().sum();
+        if counts.orphaned_file_count > attributed_orphans && !enabled_ids.is_empty() {
+            let item_by_key: HashMap<(MediaType, u32), &MediaItemRecord> = rows
+                .iter()
+                .map(|r| ((r.item.media_type, r.item.tmdb_id), &r.item))
+                .collect();
+            let orphaned_rows = self.repo.list_orphaned_drive_files().await?;
+            for df in orphaned_rows {
+                if !enabled_ids.contains(&df.drive_id) {
+                    continue;
+                }
+                if df.media_item_id.is_some() {
+                    continue;
+                }
+                if let Some(item_id) = self.attribute_orphan_item_id(&df, &item_by_key) {
+                    *counts.orphaned_by_item.entry(item_id).or_default() += 1;
+                }
+            }
+        }
 
         let mut categories_set = BTreeSet::new();
         let mut movie_count = 0u64;
@@ -521,15 +411,16 @@ impl MediaLibraryWorkbenchService {
             if let Some(cat) = row.item.category.as_ref().filter(|s| !s.trim().is_empty()) {
                 categories_set.insert(cat.clone());
             }
-            let shadowed_count = snapshot
-                .shadowed_count_by_item
+            let shadowed_count = counts
+                .shadowed_by_item
                 .get(&row.item.id)
                 .copied()
                 .unwrap_or(0);
-            let orphaned_count = snapshot
-                .orphans_by_item
+            let orphaned_count = counts
+                .orphaned_by_item
                 .get(&row.item.id)
-                .map_or(0, |v| u64::try_from(v.len()).unwrap_or(u64::MAX));
+                .copied()
+                .unwrap_or(0);
             if shadowed_count > 0 {
                 shadowed_item_count += 1;
             }
@@ -571,8 +462,8 @@ impl MediaLibraryWorkbenchService {
             tv_count,
             shadowed_item_count,
             orphaned_item_count,
-            shadowed_file_count: u64::try_from(snapshot.shadowed_files.len()).unwrap_or(u64::MAX),
-            orphaned_file_count: u64::try_from(snapshot.orphaned_files.len()).unwrap_or(u64::MAX),
+            shadowed_file_count: counts.shadowed_file_count,
+            orphaned_file_count: counts.orphaned_file_count,
         };
 
         let keyword_lc = query
@@ -724,16 +615,40 @@ impl MediaLibraryWorkbenchService {
         let Some(tree) = self.repo.get_media_item_tree_by_id(media_item_id).await? else {
             return Ok(None);
         };
-        let snapshot = self.aggregate_conflicts().await?;
+        let shadowed_rows = self
+            .repo
+            .list_shadowed_drive_files_for_media_item(media_item_id)
+            .await?;
+        let orphaned_rows = self
+            .repo
+            .list_orphaned_drive_files_for_media_item(media_item_id)
+            .await?;
+
+        let enabled_ids: HashSet<String> = self
+            .drives
+            .list_enabled_drives()
+            .into_iter()
+            .map(|d| d.drive_id)
+            .collect();
+        let mut shadowed_by_winner: HashMap<i64, Vec<DriveFileRecord>> = HashMap::new();
+        for df in shadowed_rows {
+            if !enabled_ids.contains(&df.drive_id) {
+                continue;
+            }
+            if let Some(winner_lf_id) = df.shadowed_by_library_file_id {
+                shadowed_by_winner.entry(winner_lf_id).or_default().push(df);
+            }
+        }
+
         let mapper = SyncPathMapper::new("", &self.local_path);
         let local_root = self.local_path.trim_end_matches('/');
 
         let mut drive_ids = BTreeSet::new();
         let mut total_size = 0u64;
 
-        let map_file = |rec: LibraryFileWithDriveRecord,
-                        drive_ids: &mut BTreeSet<String>,
-                        total_size: &mut u64| {
+        let mut map_file = |rec: LibraryFileWithDriveRecord,
+                            drive_ids: &mut BTreeSet<String>,
+                            total_size: &mut u64| {
             drive_ids.insert(rec.drive_file.drive_id.clone());
             *total_size = total_size.saturating_add(rec.library_file.size);
             let badge = self.drive_badge(&rec.drive_file.drive_id);
@@ -758,10 +673,12 @@ impl MediaLibraryWorkbenchService {
                 )),
                 LibraryFileRole::Subtitle => None,
             };
-            let shadowed_files = slot_key_from_existing_record(&rec)
-                .and_then(|slot| snapshot.shadowed_by_slot.get(&slot))
-                .cloned()
-                .unwrap_or_default();
+            let shadowed_files = shadowed_by_winner
+                .remove(&rec.library_file.id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|df| self.build_shadowed_view(df, &rec))
+                .collect();
 
             LibraryFileDetailView {
                 library_file_id: rec.library_file.id,
@@ -823,11 +740,15 @@ impl MediaLibraryWorkbenchService {
             .into_iter()
             .map(|id| self.drive_badge(&id))
             .collect();
-        let orphaned_files = snapshot
-            .orphans_by_item
-            .get(&tree.item.id)
-            .cloned()
-            .unwrap_or_default();
+        let item_by_id = HashMap::from([(tree.item.id, &tree.item)]);
+        let item_by_key = HashMap::from([((tree.item.media_type, tree.item.tmdb_id), &tree.item)]);
+        let orphaned_files: Vec<OrphanedDriveFileView> = orphaned_rows
+            .into_iter()
+            .filter_map(|df| {
+                let view = self.build_orphaned_view(df, &item_by_id, &item_by_key);
+                (view.media_item_id == Some(tree.item.id)).then_some(view)
+            })
+            .collect();
 
         Ok(Some(MediaItemDetailView {
             item: tree.item,
@@ -840,20 +761,64 @@ impl MediaLibraryWorkbenchService {
     }
 
     pub async fn list_anomalies(&self) -> AppResult<LibraryAnomaliesView> {
-        let mut snapshot = self.aggregate_conflicts().await?;
-        snapshot.shadowed_files.sort_by(|a, b| {
+        let enabled_ids: HashSet<String> = self
+            .drives
+            .list_enabled_drives()
+            .into_iter()
+            .map(|d| d.drive_id)
+            .collect();
+        let shadowed_rows = self.repo.list_shadowed_drive_files().await?;
+        let orphaned_rows = self.repo.list_orphaned_drive_files().await?;
+
+        let mut shadowed_files: Vec<ShadowedDriveFileView> = shadowed_rows
+            .into_iter()
+            .filter(|row| enabled_ids.contains(&row.drive_file.drive_id))
+            .map(|ShadowedDriveFileWithWinner { drive_file, winner }| {
+                self.build_shadowed_view(drive_file, &winner)
+            })
+            .collect();
+        shadowed_files.sort_by(|a, b| {
             a.media_item_id
                 .cmp(&b.media_item_id)
                 .then(a.drive_file_id.cmp(&b.drive_file_id))
         });
-        snapshot.orphaned_files.sort_by(|a, b| {
+
+        let has_unattributed_orphan = orphaned_rows.iter().any(|df| df.media_item_id.is_none());
+        let hydrated_items: Vec<MediaItemRecord> = if has_unattributed_orphan {
+            self.repo
+                .list_media_items()
+                .await?
+                .into_iter()
+                .map(|s| s.item)
+                .collect()
+        } else {
+            let ids: Vec<i64> = orphaned_rows
+                .iter()
+                .filter_map(|df| df.media_item_id)
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            self.repo.find_media_items_by_ids(&ids).await?
+        };
+        let item_by_id: HashMap<i64, &MediaItemRecord> =
+            hydrated_items.iter().map(|i| (i.id, i)).collect();
+        let item_by_key: HashMap<(MediaType, u32), &MediaItemRecord> = hydrated_items
+            .iter()
+            .map(|i| ((i.media_type, i.tmdb_id), i))
+            .collect();
+
+        let mut orphaned_files: Vec<OrphanedDriveFileView> = orphaned_rows
+            .into_iter()
+            .map(|df| self.build_orphaned_view(df, &item_by_id, &item_by_key))
+            .collect();
+        orphaned_files.sort_by(|a, b| {
             b.updated_at
                 .cmp(&a.updated_at)
                 .then(a.drive_file_id.cmp(&b.drive_file_id))
         });
         Ok(LibraryAnomaliesView {
-            shadowed_files: snapshot.shadowed_files,
-            orphaned_files: snapshot.orphaned_files,
+            shadowed_files,
+            orphaned_files,
         })
     }
 
@@ -940,6 +905,145 @@ impl MediaLibraryWorkbenchService {
                 drive_name: drive_id.to_owned(),
                 provider: None,
             },
+        }
+    }
+
+    fn build_shadowed_view(
+        &self,
+        df: DriveFileRecord,
+        winner: &LibraryFileWithDriveRecord,
+    ) -> ShadowedDriveFileView {
+        let badge = self.drive_badge(&df.drive_id);
+        let winner_drive_name = self.drive_name(&winner.drive_file.drive_id);
+        ShadowedDriveFileView {
+            drive_file_id: df.id,
+            drive_id: df.drive_id,
+            drive_name: badge.drive_name,
+            provider: badge.provider,
+            remote_file_id: df.remote_file_id,
+            remote_path: df.remote_path,
+            file_name: df.file_name,
+            size: df.size,
+            updated_at: df.updated_at,
+            winner_library_file_id: winner.library_file.id,
+            winner_drive_id: winner.drive_file.drive_id.clone(),
+            winner_drive_name,
+            winner_remote_path: winner.drive_file.remote_path.clone(),
+            winner_size: winner.drive_file.size,
+            media_item_id: winner.media_item.id,
+            media_type: winner.media_item.media_type,
+            tmdb_id: winner.media_item.tmdb_id,
+            media_title: winner.media_item.title.clone(),
+            season_number: winner.season_number,
+            episode_number: winner.episode_number,
+            file_role: winner.library_file.file_role,
+        }
+    }
+
+    fn attribute_orphan_item_id(
+        &self,
+        df: &DriveFileRecord,
+        item_by_key: &HashMap<(MediaType, u32), &MediaItemRecord>,
+    ) -> Option<i64> {
+        let drive = self.drives.get_drive(&df.drive_id)?;
+        if let Some(parsed) =
+            parse_library_drive_file(&drive.remote_path, &df.remote_path, &df.file_name)
+            && let Some(item) =
+                item_by_key.get(&(parsed.media_item.media_type, parsed.media_item.tmdb_id))
+        {
+            return Some(item.id);
+        }
+        let rel = relative_remote_path(&drive.remote_path, &df.remote_path)?;
+        item_by_key.values().copied().find_map(|item| {
+            let prefix = item.library_dir_rel_path.trim_end_matches('/');
+            (!prefix.is_empty() && (rel == prefix || rel.starts_with(&format!("{prefix}/"))))
+                .then_some(item.id)
+        })
+    }
+
+    fn build_orphaned_view(
+        &self,
+        df: DriveFileRecord,
+        item_by_id: &HashMap<i64, &MediaItemRecord>,
+        item_by_key: &HashMap<(MediaType, u32), &MediaItemRecord>,
+    ) -> OrphanedDriveFileView {
+        let badge = self.drive_badge(&df.drive_id);
+        let drive = self.drives.get_drive(&df.drive_id);
+        let parsed = drive
+            .as_ref()
+            .and_then(|d| parse_library_drive_file(&d.remote_path, &df.remote_path, &df.file_name));
+        let persisted_item = df.media_item_id.and_then(|id| item_by_id.get(&id).copied());
+        let (
+            mut media_item_id,
+            mut media_type,
+            mut tmdb_id,
+            mut media_title,
+            season_number,
+            episode_number,
+        ) = match (persisted_item, parsed) {
+            (Some(item), Some(ref p)) => (
+                Some(item.id),
+                Some(item.media_type),
+                Some(item.tmdb_id),
+                Some(item.title.clone()),
+                p.episode.as_ref().map(|e| e.season_number),
+                p.episode.as_ref().map(|e| e.episode_number),
+            ),
+            (Some(item), None) => (
+                Some(item.id),
+                Some(item.media_type),
+                Some(item.tmdb_id),
+                Some(item.title.clone()),
+                None,
+                None,
+            ),
+            (None, Some(ref p)) => {
+                let matched_item =
+                    item_by_key.get(&(p.media_item.media_type, p.media_item.tmdb_id));
+                (
+                    matched_item.map(|item| item.id),
+                    Some(p.media_item.media_type),
+                    Some(p.media_item.tmdb_id),
+                    matched_item
+                        .map(|item| item.title.clone())
+                        .or_else(|| Some(p.media_item.title.clone())),
+                    p.episode.as_ref().map(|e| e.season_number),
+                    p.episode.as_ref().map(|e| e.episode_number),
+                )
+            }
+            (None, None) => (None, None, None, None, None, None),
+        };
+        if media_item_id.is_none()
+            && let Some(rel) = drive
+                .as_ref()
+                .and_then(|d| relative_remote_path(&d.remote_path, &df.remote_path))
+            && let Some(item) = item_by_key.values().copied().find(|item| {
+                let prefix = item.library_dir_rel_path.trim_end_matches('/');
+                !prefix.is_empty() && (rel == prefix || rel.starts_with(&format!("{prefix}/")))
+            })
+        {
+            media_item_id = Some(item.id);
+            media_type = Some(item.media_type);
+            tmdb_id = Some(item.tmdb_id);
+            media_title = Some(item.title.clone());
+        }
+        OrphanedDriveFileView {
+            drive_file_id: df.id,
+            drive_id: df.drive_id,
+            drive_name: badge.drive_name,
+            provider: badge.provider,
+            remote_file_id: df.remote_file_id,
+            remote_path: df.remote_path,
+            file_name: df.file_name,
+            size: df.size,
+            orphaned_reason: df.orphaned_reason,
+            updated_at: df.updated_at,
+            media_item_id,
+            media_type,
+            tmdb_id,
+            media_title,
+            season_number,
+            episode_number,
         }
     }
 }
