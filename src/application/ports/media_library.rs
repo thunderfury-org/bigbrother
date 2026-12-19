@@ -1,4 +1,7 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use chrono::{DateTime, Utc};
 
@@ -322,6 +325,9 @@ pub struct ShadowedDriveFileWithWinner {
 pub struct PersistedAnomalyCounts {
     pub shadowed_file_count: u64,
     pub orphaned_file_count: u64,
+    /// Number of conflict groups: distinct winning `library_file` ids among
+    /// shadowed files on enabled drives. Matches `SyncConflictSummary::conflicts.len()`.
+    pub conflict_group_count: u64,
     pub shadowed_by_item: HashMap<i64, u64>,
     pub orphaned_by_item: HashMap<i64, u64>,
 }
@@ -450,7 +456,11 @@ pub trait MediaLibraryRepository: Send + Sync {
         orphan_links: &[OrphanMediaItemLink],
     ) -> AppResult<()>;
 
-    async fn get_persisted_anomaly_counts(&self) -> AppResult<PersistedAnomalyCounts>;
+    /// Persisted anomaly counts restricted to the given enabled drive ids.
+    async fn get_persisted_anomaly_counts(
+        &self,
+        enabled_drive_ids: &HashSet<String>,
+    ) -> AppResult<PersistedAnomalyCounts>;
 
     async fn count_orphaned_drive_files(&self) -> AppResult<u64>;
 

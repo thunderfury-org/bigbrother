@@ -1105,10 +1105,17 @@ impl MediaLibraryRepository for InMemoryMediaLibraryRepo {
         Ok(())
     }
 
-    async fn get_persisted_anomaly_counts(&self) -> AppResult<PersistedAnomalyCounts> {
+    async fn get_persisted_anomaly_counts(
+        &self,
+        enabled_drive_ids: &HashSet<String>,
+    ) -> AppResult<PersistedAnomalyCounts> {
         let state = self.state.lock().unwrap();
         let mut counts = PersistedAnomalyCounts::default();
+        let mut conflict_group_ids: HashSet<i64> = HashSet::new();
         for df in state.drive_files.values() {
+            if !enabled_drive_ids.contains(&df.drive_id) {
+                continue;
+            }
             if df.is_orphaned {
                 counts.orphaned_file_count += 1;
                 if let Some(item_id) = df.media_item_id {
@@ -1119,11 +1126,15 @@ impl MediaLibraryRepository for InMemoryMediaLibraryRepo {
                 && df.sync_state == DriveFileSyncState::Active
             {
                 counts.shadowed_file_count += 1;
+                if let Some(winner_id) = df.shadowed_by_library_file_id {
+                    conflict_group_ids.insert(winner_id);
+                }
                 if let Some(item_id) = df.media_item_id {
                     *counts.shadowed_by_item.entry(item_id).or_default() += 1;
                 }
             }
         }
+        counts.conflict_group_count = u64::try_from(conflict_group_ids.len()).unwrap_or(u64::MAX);
         Ok(counts)
     }
 

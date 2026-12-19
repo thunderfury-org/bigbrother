@@ -1,13 +1,14 @@
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
 use super::*;
 use crate::{
     application::ports::{
-        CommitLibraryFileInput, DriveDirInput, DriveFileSyncState, DriveFileUpsert,
-        DriveSyncStateUpsert, EpisodeSlotInput, LibraryFileMetadataInput, MediaItemUpsert,
-        MediaLibraryRepo, OrphanMediaItemLink, PersistedDriveSyncStatus, ShadowedDriveFileLink,
+        CommitLibraryFileInput, DriveDirInput, DriveFileRecord, DriveFileSyncState,
+        DriveFileUpsert, DriveSyncStateUpsert, EpisodeSlotInput, LibraryFileMetadataInput,
+        MediaItemUpsert, MediaLibraryRepo, OrphanMediaItemLink, PersistedAnomalyCounts,
+        PersistedDriveSyncStatus, ShadowedDriveFileLink,
     },
     domain::{library::LibraryFileRole, media::MediaType, share::FileHash},
     error::AppError,
@@ -1031,6 +1032,14 @@ async fn catalog_stats_anomaly_queries_and_partial_season_episode_deletes() {
 async fn persisted_anomaly_links_query_counts_and_clear_on_winner_delete() {
     let (repo, _) = setup().await;
 
+    async fn pop_remote(repo: &MediaLibraryRepo, remote_file_id: &str) -> DriveFileRecord {
+        repo.find_drive_files_by_remote_id(remote_file_id)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+    }
+
     let winner = repo
         .commit_library_file_binding(&CommitLibraryFileInput {
             media_item: movie_item(27205, "Inception"),
@@ -1090,61 +1099,207 @@ async fn persisted_anomaly_links_query_counts_and_clear_on_winner_delete() {
     .await
     .unwrap();
 
-    let shadow_df = repo
-        .find_drive_files_by_remote_id("m-shadow")
-        .await
-        .unwrap()
-        .pop()
-        .unwrap();
-    let orphan_df = repo
-        .find_drive_files_by_remote_id("m-orphan")
-        .await
-        .unwrap()
-        .pop()
-        .unwrap();
+    let shadow_df = pop_remote(&repo, "m-shadow").await;
+    let orphan_df = pop_remote(&repo, "m-orphan").await;
     repo.mark_drive_file_orphaned(orphan_df.id, "trash failed")
         .await
         .unwrap();
 
+    // A second slot (own winner) plus a second loser on the first winner, and
+    // shadowed/orphaned rows on a drive that is disabled at query time.
+    let other = repo
+        .commit_library_file_binding(&CommitLibraryFileInput {
+            media_item: movie_item(680, "Pulp Fiction"),
+            episode: None,
+            drive_file: DriveFileUpsert {
+                drive_id: "pan115-main".into(),
+                remote_file_id: "m-win-2".into(),
+                parent_remote_file_id: None,
+                file_name: "Pulp.Fiction.2160p.mkv".into(),
+                remote_path:
+                    "/Media/电影/欧美/Pulp Fiction (1994) {tmdb-680}/Pulp.Fiction.2160p.mkv".into(),
+                is_dir: false,
+                size: 9_000,
+                hash: None,
+                provider_meta_json: None,
+            },
+            library_file: video_meta(
+                "电影/欧美/Pulp Fiction (1994) {tmdb-680}/Pulp.Fiction.2160p.mkv",
+                "Pulp.Fiction.2160p.mkv",
+            ),
+        })
+        .await
+        .unwrap();
+    let other_item_id = other.record.media_item.id;
+    let other_lf_id = other.record.library_file.id;
+
+    repo.reconcile_drive_inventory(
+        "pan123-main",
+        &[
+            DriveFileUpsert {
+                drive_id: "pan123-main".into(),
+                remote_file_id: "m-shadow-2".into(),
+                parent_remote_file_id: None,
+                file_name: "Inception.720p.mkv".into(),
+                remote_path: "/Media/电影/欧美/Inception (2010) {tmdb-27205}/Inception.720p.mkv"
+                    .into(),
+                is_dir: false,
+                size: 1_000,
+                hash: None,
+                provider_meta_json: None,
+            },
+            DriveFileUpsert {
+                drive_id: "pan123-main".into(),
+                remote_file_id: "m-shadow-other".into(),
+                parent_remote_file_id: None,
+                file_name: "Pulp.Fiction.1080p.mkv".into(),
+                remote_path:
+                    "/Media/电影/欧美/Pulp Fiction (1994) {tmdb-680}/Pulp.Fiction.1080p.mkv".into(),
+                is_dir: false,
+                size: 3_000,
+                hash: None,
+                provider_meta_json: None,
+            },
+        ],
+        1,
+    )
+    .await
+    .unwrap();
+    let shadow_df_2 = pop_remote(&repo, "m-shadow-2").await;
+    let shadow_other_df = pop_remote(&repo, "m-shadow-other").await;
+
+    repo.reconcile_drive_inventory(
+        "pan115-off",
+        &[
+            DriveFileUpsert {
+                drive_id: "pan115-off".into(),
+                remote_file_id: "off-shadow".into(),
+                parent_remote_file_id: None,
+                file_name: "Inception.480p.mkv".into(),
+                remote_path: "/Media/电影/欧美/Inception (2010) {tmdb-27205}/Inception.480p.mkv"
+                    .into(),
+                is_dir: false,
+                size: 500,
+                hash: None,
+                provider_meta_json: None,
+            },
+            DriveFileUpsert {
+                drive_id: "pan115-off".into(),
+                remote_file_id: "off-orphan".into(),
+                parent_remote_file_id: None,
+                file_name: "Inception.360p.mkv".into(),
+                remote_path: "/Media/电影/欧美/Inception (2010) {tmdb-27205}/Inception.360p.mkv"
+                    .into(),
+                is_dir: false,
+                size: 300,
+                hash: None,
+                provider_meta_json: None,
+            },
+        ],
+        1,
+    )
+    .await
+    .unwrap();
+    let off_shadow_df = pop_remote(&repo, "off-shadow").await;
+    let off_orphan_df = pop_remote(&repo, "off-orphan").await;
+    repo.mark_drive_file_orphaned(off_orphan_df.id, "trash failed")
+        .await
+        .unwrap();
+
     repo.sync_drive_file_anomaly_links(
-        &[ShadowedDriveFileLink {
-            drive_file_id: shadow_df.id,
-            shadowed_by_library_file_id: winner_lf_id,
-            media_item_id: item_id,
-        }],
-        &[OrphanMediaItemLink {
-            drive_file_id: orphan_df.id,
-            media_item_id: Some(item_id),
-        }],
+        &[
+            ShadowedDriveFileLink {
+                drive_file_id: shadow_df.id,
+                shadowed_by_library_file_id: winner_lf_id,
+                media_item_id: item_id,
+            },
+            ShadowedDriveFileLink {
+                drive_file_id: shadow_df_2.id,
+                shadowed_by_library_file_id: winner_lf_id,
+                media_item_id: item_id,
+            },
+            ShadowedDriveFileLink {
+                drive_file_id: shadow_other_df.id,
+                shadowed_by_library_file_id: other_lf_id,
+                media_item_id: other_item_id,
+            },
+            ShadowedDriveFileLink {
+                drive_file_id: off_shadow_df.id,
+                shadowed_by_library_file_id: winner_lf_id,
+                media_item_id: item_id,
+            },
+        ],
+        &[
+            OrphanMediaItemLink {
+                drive_file_id: orphan_df.id,
+                media_item_id: Some(item_id),
+            },
+            OrphanMediaItemLink {
+                drive_file_id: off_orphan_df.id,
+                media_item_id: Some(item_id),
+            },
+        ],
     )
     .await
     .unwrap();
 
-    let counts = repo.get_persisted_anomaly_counts().await.unwrap();
-    assert_eq!(counts.shadowed_file_count, 1);
+    let enabled: HashSet<String> = ["pan115-main", "pan123-main"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let counts = repo.get_persisted_anomaly_counts(&enabled).await.unwrap();
+    // Disabled-drive rows are excluded from every count.
+    assert_eq!(counts.shadowed_file_count, 3);
     assert_eq!(counts.orphaned_file_count, 1);
-    assert_eq!(counts.shadowed_by_item.get(&item_id), Some(&1));
+    // Two winners, even though the first slot has two losing files.
+    assert_eq!(counts.conflict_group_count, 2);
+    assert_eq!(counts.shadowed_by_item.get(&item_id), Some(&2));
+    assert_eq!(counts.shadowed_by_item.get(&other_item_id), Some(&1));
     assert_eq!(counts.orphaned_by_item.get(&item_id), Some(&1));
-    assert_eq!(repo.count_orphaned_drive_files().await.unwrap(), 1);
 
+    let mut all_drives = enabled.clone();
+    all_drives.insert("pan115-off".to_owned());
+    let all = repo
+        .get_persisted_anomaly_counts(&all_drives)
+        .await
+        .unwrap();
+    assert_eq!(all.shadowed_file_count, 4);
+    assert_eq!(all.orphaned_file_count, 2);
+    assert_eq!(all.conflict_group_count, 2);
+    assert_eq!(all.shadowed_by_item.get(&item_id), Some(&3));
+
+    let none = repo
+        .get_persisted_anomaly_counts(&HashSet::new())
+        .await
+        .unwrap();
+    assert_eq!(none, PersistedAnomalyCounts::default());
+    // The unfiltered total keeps counting the disabled-drive orphan.
+    assert_eq!(repo.count_orphaned_drive_files().await.unwrap(), 2);
+
+    // The shadowed-file list itself stays unfiltered by drive.
     let shadowed_all = repo.list_shadowed_drive_files().await.unwrap();
-    assert_eq!(shadowed_all.len(), 1);
-    assert_eq!(shadowed_all[0].drive_file.id, shadow_df.id);
-    assert_eq!(shadowed_all[0].winner.library_file.id, winner_lf_id);
+    assert_eq!(shadowed_all.len(), 4);
+    let first = shadowed_all
+        .iter()
+        .find(|row| row.drive_file.id == shadow_df.id)
+        .unwrap();
+    assert_eq!(first.winner.library_file.id, winner_lf_id);
 
     let shadowed_for_item = repo
         .list_shadowed_drive_files_for_media_item(item_id)
         .await
         .unwrap();
-    assert_eq!(shadowed_for_item.len(), 1);
-    assert_eq!(shadowed_for_item[0].id, shadow_df.id);
+    // Per-item lists span every drive, including the disabled one.
+    assert_eq!(shadowed_for_item.len(), 3);
+    assert!(shadowed_for_item.iter().any(|df| df.id == shadow_df.id));
+    assert!(shadowed_for_item.iter().any(|df| df.id == off_shadow_df.id));
 
     let orphans_for_item = repo
         .list_orphaned_drive_files_for_media_item(item_id)
         .await
         .unwrap();
-    assert_eq!(orphans_for_item.len(), 1);
-    assert_eq!(orphans_for_item[0].id, orphan_df.id);
+    assert_eq!(orphans_for_item.len(), 2);
+    assert!(orphans_for_item.iter().any(|df| df.id == orphan_df.id));
 
     let hydrated = repo.find_media_items_by_ids(&[item_id]).await.unwrap();
     assert_eq!(hydrated.len(), 1);
@@ -1159,7 +1314,12 @@ async fn persisted_anomaly_links_query_counts_and_clear_on_winner_delete() {
         .unwrap();
     assert_eq!(refreshed_shadow.shadowed_by_library_file_id, None);
     assert_eq!(refreshed_shadow.media_item_id, None);
-    let counts_after = repo.get_persisted_anomaly_counts().await.unwrap();
-    assert_eq!(counts_after.shadowed_file_count, 0);
-    assert_eq!(counts_after.orphaned_file_count, 1);
+    let counts_after = repo
+        .get_persisted_anomaly_counts(&all_drives)
+        .await
+        .unwrap();
+    assert_eq!(counts_after.shadowed_file_count, 1);
+    assert_eq!(counts_after.conflict_group_count, 1);
+    assert_eq!(counts_after.orphaned_file_count, 2);
+    assert_eq!(counts_after.shadowed_by_item.get(&item_id), None);
 }

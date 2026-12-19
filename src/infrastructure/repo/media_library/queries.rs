@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, FromQueryResult, QueryFilter, QueryOrder,
@@ -514,20 +514,32 @@ impl SeaOrmMediaLibraryRepository {
 
     pub(super) async fn get_persisted_anomaly_counts_impl(
         &self,
+        enabled_drive_ids: &HashSet<String>,
     ) -> AppResult<PersistedAnomalyCounts> {
         #[derive(Debug, FromQueryResult)]
         struct NullableItemCountRow {
+            drive_id: String,
             media_item_id: Option<i64>,
+            winner_library_file_id: Option<i64>,
             cnt: i64,
         }
 
+        if enabled_drive_ids.is_empty() {
+            return Ok(PersistedAnomalyCounts::default());
+        }
+
+        // Group per (drive, item, winner) so disabled drives can be skipped in
+        // memory without binding one SQL variable per enabled drive.
         let shadowed_rows = NullableItemCountRow::find_by_statement(Statement::from_string(
             DbBackend::Sqlite,
             r#"
-            SELECT "media_item_id", COUNT(*) AS "cnt"
+            SELECT "drive_id",
+                   "media_item_id",
+                   "shadowed_by_library_file_id" AS "winner_library_file_id",
+                   COUNT(*) AS "cnt"
             FROM "drive_file"
             WHERE "shadowed_by_library_file_id" IS NOT NULL
-            GROUP BY "media_item_id"
+            GROUP BY "drive_id", "media_item_id", "shadowed_by_library_file_id"
             "#,
         ))
         .all(&self.db)
@@ -536,30 +548,41 @@ impl SeaOrmMediaLibraryRepository {
         let orphaned_rows = NullableItemCountRow::find_by_statement(Statement::from_string(
             DbBackend::Sqlite,
             r#"
-            SELECT "media_item_id", COUNT(*) AS "cnt"
+            SELECT "drive_id", "media_item_id", NULL AS "winner_library_file_id", COUNT(*) AS "cnt"
             FROM "drive_file"
             WHERE "is_orphaned" = 1
-            GROUP BY "media_item_id"
+            GROUP BY "drive_id", "media_item_id"
             "#,
         ))
         .all(&self.db)
         .await?;
 
         let mut counts = PersistedAnomalyCounts::default();
+        let mut conflict_group_ids: HashSet<i64> = HashSet::new();
         for row in shadowed_rows {
+            if !enabled_drive_ids.contains(&row.drive_id) {
+                continue;
+            }
             let cnt = to_u64(row.cnt, "drive_file.shadowed_cnt")?;
             counts.shadowed_file_count = counts.shadowed_file_count.saturating_add(cnt);
+            if let Some(winner_id) = row.winner_library_file_id {
+                conflict_group_ids.insert(winner_id);
+            }
             if let Some(item_id) = row.media_item_id {
                 *counts.shadowed_by_item.entry(item_id).or_default() += cnt;
             }
         }
         for row in orphaned_rows {
+            if !enabled_drive_ids.contains(&row.drive_id) {
+                continue;
+            }
             let cnt = to_u64(row.cnt, "drive_file.orphaned_cnt")?;
             counts.orphaned_file_count = counts.orphaned_file_count.saturating_add(cnt);
             if let Some(item_id) = row.media_item_id {
                 *counts.orphaned_by_item.entry(item_id).or_default() += cnt;
             }
         }
+        counts.conflict_group_count = u64::try_from(conflict_group_ids.len()).unwrap_or(u64::MAX);
         Ok(counts)
     }
 

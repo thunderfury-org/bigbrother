@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     body::Bytes,
@@ -156,6 +156,10 @@ async fn assemble_response(
         return json_response(http_status, &fallback_response(controller_state));
     };
     let enabled_drives = workbench.drives().list_enabled_drives();
+    let enabled_drive_ids: HashSet<String> = enabled_drives
+        .iter()
+        .map(|drive| drive.drive_id.clone())
+        .collect();
 
     let persisted_rows = match repo.list_drive_sync_states().await {
         Ok(rows) => rows,
@@ -163,12 +167,14 @@ async fn assemble_response(
     };
     let (conflict_count, shadowed_count, orphan_count, conflicts) =
         if matches!(controller_state, LibrarySyncState::Running { .. }) {
-            let counts = match repo.get_persisted_anomaly_counts().await {
+            let counts = match repo.get_persisted_anomaly_counts(&enabled_drive_ids).await {
                 Ok(counts) => counts,
                 Err(err) => return app_error_to_response(err),
             };
+            // Keep the same unit as the idle/finished states: conflict groups,
+            // not shadowed files (a slot may have several losing files).
             (
-                u32::try_from(counts.shadowed_file_count).unwrap_or(u32::MAX),
+                u32::try_from(counts.conflict_group_count).unwrap_or(u32::MAX),
                 counts.shadowed_file_count,
                 counts.orphaned_file_count,
                 Vec::new(),

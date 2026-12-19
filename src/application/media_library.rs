@@ -368,16 +368,25 @@ impl MediaLibraryWorkbenchService {
 
     pub async fn query_catalog(&self, query: &CatalogQuery) -> AppResult<CatalogPage> {
         let rows = self.repo.list_media_item_catalog_rows().await?;
-        let mut counts = self.repo.get_persisted_anomaly_counts().await?;
+        let enabled_ids: HashSet<String> = self
+            .drives
+            .list_enabled_drives()
+            .into_iter()
+            .map(|d| d.drive_id)
+            .collect();
+        let mut counts = self.repo.get_persisted_anomaly_counts(&enabled_ids).await?;
 
         let attributed_orphans: u64 = counts.orphaned_by_item.values().copied().sum();
-        if counts.orphaned_file_count > attributed_orphans {
+        if counts.orphaned_file_count > attributed_orphans && !enabled_ids.is_empty() {
             let item_by_key: HashMap<(MediaType, u32), &MediaItemRecord> = rows
                 .iter()
                 .map(|r| ((r.item.media_type, r.item.tmdb_id), &r.item))
                 .collect();
             let orphaned_rows = self.repo.list_orphaned_drive_files().await?;
             for df in orphaned_rows {
+                if !enabled_ids.contains(&df.drive_id) {
+                    continue;
+                }
                 if df.media_item_id.is_some() {
                     continue;
                 }

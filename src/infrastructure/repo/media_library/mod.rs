@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 mod mutations;
 mod queries;
 
@@ -220,8 +222,12 @@ impl MediaLibraryRepository for SeaOrmMediaLibraryRepository {
             .await
     }
 
-    async fn get_persisted_anomaly_counts(&self) -> AppResult<PersistedAnomalyCounts> {
-        self.get_persisted_anomaly_counts_impl().await
+    async fn get_persisted_anomaly_counts(
+        &self,
+        enabled_drive_ids: &HashSet<String>,
+    ) -> AppResult<PersistedAnomalyCounts> {
+        self.get_persisted_anomaly_counts_impl(enabled_drive_ids)
+            .await
     }
 
     async fn count_orphaned_drive_files(&self) -> AppResult<u64> {
