@@ -6,6 +6,7 @@ use std::{
 };
 
 use base64::Engine;
+use reqwest::StatusCode;
 use serde_json::json;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -14,8 +15,11 @@ use wiremock::{
 
 use super::{
     QuarkBaseUrls, QuarkDriveClient, QuarkQrSessionOutcome, QuarkShareClient, TV_TOKEN_CACHE_FILE,
-    WEB_SESSION_CACHE_FILE, decode_valid_md5,
-    models::{md5_hex, merge_cookie_value},
+    WEB_SESSION_CACHE_FILE, decode_valid_md5, encode_share_file_token,
+    models::{
+        map_http_status_error, map_web_api_error, map_web_http_status_error, md5_hex,
+        merge_cookie_value,
+    },
 };
 use crate::infrastructure::client::RequestError;
 
@@ -767,4 +771,320 @@ async fn qr_poll_handles_http_400_unconfirmed_waiting_expired_and_fatal_errors()
         err.to_string().contains("invalid sign") && err.to_string().contains("10002"),
         "unexpected error: {err}"
     );
+}
+
+#[tokio::test]
+async fn web_api_403_share_token_error_preserves_details_and_does_not_invalidate_cookie() {
+    let server = MockServer::start().await;
+    let cache_dir = TempCacheDir::new();
+
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/file/sort"))
+        .and(query_param("pdir_fid", "0"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("set-cookie", "__puus=rotated_ok; Path=/")
+                .set_body_json(json!({
+                    "status": 200,
+                    "code": 0,
+                    "data": { "list": [] },
+                    "metadata": { "_total": 0 }
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "stoken": "st-mismatch" }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/save"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "status": 403,
+            "code": 41020,
+            "message": "转存文件token校验异常[src_fid token校验异常]"
+        })))
+        .mount(&server)
+        .await;
+
+    let client = QuarkDriveClient::new(
+        "uid=1; __puus=init_puus",
+        "",
+        "",
+        cache_dir.as_str(),
+        mock_bases(&server),
+    );
+    client.list_files_web("0").await.unwrap();
+    let web_cache = cache_dir.path.join(WEB_SESSION_CACHE_FILE);
+    assert!(web_cache.exists());
+
+    let err = client
+        .save_share_file("pwd1", "", "src_fid", "stale_tok", "0")
+        .await
+        .unwrap_err();
+    assert!(
+        !matches!(err, RequestError::Unauthorized),
+        "code 41020 must not be misclassified as Unauthorized: {err}"
+    );
+    assert!(
+        err.to_string().contains("41020") && err.to_string().contains("转存文件token校验异常"),
+        "expected upstream 41020 context in error: {err}"
+    );
+    assert!(client.has_cookie_sync());
+    assert_eq!(
+        client.effective_cookie().await.as_deref(),
+        Some("uid=1; __puus=rotated_ok")
+    );
+    assert!(
+        web_cache.exists(),
+        "valid web_session.json must survive 403/41020 share token error"
+    );
+}
+
+#[tokio::test]
+async fn verify_web_root_restores_invalidated_cookie_and_persists_rotated_puus() {
+    let server = MockServer::start().await;
+    let cache_dir = TempCacheDir::new();
+
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/file/sort"))
+        .and(query_param("pdir_fid", "0"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "status": 401,
+            "code": 31001,
+            "message": "require login [guest]"
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/file/sort"))
+        .and(query_param("pdir_fid", "0"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("set-cookie", "__puus=healed_puus; Path=/")
+                .set_body_json(json!({
+                    "status": 200,
+                    "code": 0,
+                    "data": { "list": [] },
+                    "metadata": { "_total": 0 }
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    let client = QuarkDriveClient::new(
+        "uid=1; __puus=init_puus",
+        "",
+        "",
+        cache_dir.as_str(),
+        mock_bases(&server),
+    );
+    let err = client.list_files_web("0").await.unwrap_err();
+    assert!(matches!(err, RequestError::Unauthorized));
+    assert!(!client.has_cookie_sync());
+
+    client.verify_web_root().await.unwrap();
+    assert!(client.has_cookie_sync());
+    assert_eq!(
+        client.effective_cookie().await.as_deref(),
+        Some("uid=1; __puus=healed_puus")
+    );
+    let web_cache = cache_dir.path.join(WEB_SESSION_CACHE_FILE);
+    assert!(
+        fs::read_to_string(&web_cache)
+            .unwrap()
+            .contains("healed_puus")
+    );
+}
+
+#[tokio::test]
+async fn save_share_file_reuses_paired_stoken_and_refreshes_on_41020_with_pdir_fid() {
+    let server = MockServer::start().await;
+    let cache_dir = TempCacheDir::new();
+
+    // First save uses paired st-1/tok-1 without calling /share/sharepage/token at all
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/save"))
+        .and(body_partial_json(json!({
+            "fid_list": ["src_ok"],
+            "fid_token_list": ["tok-1"],
+            "stoken": "st-1"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "task_id": "task-ok" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/task"))
+        .and(query_param("task_id", "task-ok"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "status": 2, "save_as": { "save_as_top_fids": ["saved_ok"] } }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // Expired st-old returns 403/41020 -> refreshes stoken + detail -> retries save with fresh pair
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/save"))
+        .and(body_partial_json(json!({
+            "fid_list": ["src_retry"],
+            "fid_token_list": ["tok-old"],
+            "stoken": "st-old"
+        })))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "status": 403,
+            "code": 41020,
+            "message": "转存文件token校验异常[src_retry token校验异常]"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/token"))
+        .and(body_partial_json(
+            json!({ "pwd_id": "pwd1", "passcode": "8888" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "stoken": "st-fresh" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/share/sharepage/detail"))
+        .and(query_param("pwd_id", "pwd1"))
+        .and(query_param("stoken", "st-fresh"))
+        .and(query_param("pdir_fid", "dir_parent_1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": {
+                "list": [{
+                    "fid": "src_retry",
+                    "file_name": "Ep01.mp4",
+                    "size": 1000,
+                    "share_fid_token": "tok-fresh",
+                    "dir": false,
+                    "file": true
+                }]
+            },
+            "metadata": { "_total": 1 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/save"))
+        .and(body_partial_json(json!({
+            "fid_list": ["src_retry"],
+            "fid_token_list": ["tok-fresh"],
+            "stoken": "st-fresh"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "task_id": "task-retry-ok" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/task"))
+        .and(query_param("task_id", "task-retry-ok"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "status": 2, "save_as": { "save_as_top_fids": ["saved_retry_ok"] } }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = QuarkDriveClient::new(
+        "uid=1; __puus=ok",
+        "",
+        "",
+        cache_dir.as_str(),
+        mock_bases(&server),
+    )
+    .with_task_poll_interval(Duration::from_millis(5));
+
+    let paired_ok = encode_share_file_token("st-1", "tok-1", Some("dir_parent_1")).unwrap();
+    let saved_ok = client
+        .save_share_file("pwd1", "8888", "src_ok", &paired_ok, "0")
+        .await
+        .unwrap();
+    assert_eq!(saved_ok, "saved_ok");
+
+    let paired_stale = encode_share_file_token("st-old", "tok-old", Some("dir_parent_1")).unwrap();
+    let saved_retry = client
+        .save_share_file("pwd1", "8888", "src_retry", &paired_stale, "0")
+        .await
+        .unwrap();
+    assert_eq!(saved_retry, "saved_retry_ok");
+    server.verify().await;
+}
+
+#[test]
+fn quark_403_classification_distinguishes_business_errors_from_login_errors() {
+    let business_403 = map_web_api_error(
+        403,
+        41020,
+        "转存文件token校验异常[fid token校验异常]",
+        "/share/sharepage/save",
+    );
+    assert!(matches!(business_403, RequestError::Other(ref msg) if msg.contains("41020")));
+
+    let auth_403_msg = map_web_api_error(403, 0, "require login", "/file/sort");
+    assert!(matches!(auth_403_msg, RequestError::Unauthorized));
+
+    let auth_code = map_web_api_error(200, 31001, "require login", "/file/sort");
+    assert!(matches!(auth_code, RequestError::Unauthorized));
+
+    let raw_403 = map_web_http_status_error(
+        StatusCode::FORBIDDEN,
+        "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/save",
+        "Forbidden by gateway",
+        &[],
+    );
+    assert!(matches!(raw_403, RequestError::Other(ref msg) if msg.contains("http 403")));
+
+    let raw_403_login = map_web_http_status_error(
+        StatusCode::FORBIDDEN,
+        "https://drive-pc.quark.cn/1/clouddrive/file/sort",
+        "未登录，请重新登录",
+        &[],
+    );
+    assert!(matches!(raw_403_login, RequestError::Unauthorized));
+
+    let tv_403 = map_http_status_error(
+        StatusCode::FORBIDDEN,
+        "http://api.extscreen.com/quarkdrive/token",
+        "invalid refresh_token",
+        &[],
+    );
+    assert!(matches!(tv_403, RequestError::Unauthorized));
 }

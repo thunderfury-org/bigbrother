@@ -1,13 +1,69 @@
 use reqwest::{StatusCode, header::HeaderMap};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::infrastructure::client::{
     MAX_PROBE_ERROR_PAYLOAD_CHARS, RequestError, sanitize_error_message, truncate_error_payload,
 };
 
 pub const QUARK_CODE_SHARE_CANCELLED: i32 = 41012;
+pub const QUARK_CODE_SHARE_TOKEN_INVALID: i32 = 41020;
 pub const QUARK_CODE_ALREADY_EXISTS: i32 = 23008;
 pub const QUARK_TV_ERRNO_QR_UNCONFIRMED: i32 = 11003;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuarkShareTokenPayload {
+    pub stoken: String,
+    pub fid_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdir_fid: Option<String>,
+}
+
+pub fn encode_share_file_token(
+    stoken: &str,
+    fid_token: &str,
+    pdir_fid: Option<&str>,
+) -> Option<String> {
+    let fid_token = fid_token.trim();
+    if fid_token.is_empty() {
+        return None;
+    }
+    let stoken = stoken.trim();
+    if stoken.is_empty() {
+        return Some(fid_token.to_owned());
+    }
+    let payload = QuarkShareTokenPayload {
+        stoken: stoken.to_owned(),
+        fid_token: fid_token.to_owned(),
+        pdir_fid: pdir_fid
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+    };
+    serde_json::to_string(&payload).ok()
+}
+
+pub fn decode_share_file_token(raw: &str) -> QuarkShareTokenPayload {
+    let trimmed = raw.trim();
+    if let Ok(payload) = serde_json::from_str::<QuarkShareTokenPayload>(trimmed)
+        && !payload.fid_token.trim().is_empty()
+    {
+        return QuarkShareTokenPayload {
+            stoken: payload.stoken.trim().to_owned(),
+            fid_token: payload.fid_token.trim().to_owned(),
+            pdir_fid: payload
+                .pdir_fid
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        };
+    }
+    QuarkShareTokenPayload {
+        stoken: String::new(),
+        fid_token: trimmed.to_owned(),
+        pdir_fid: None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuarkShareEntry {
@@ -250,8 +306,17 @@ pub(super) fn is_tv_token_invalid(status: i32, errno: i32, error_info: &str) -> 
             || lower.contains("token expired"))
 }
 
+fn is_web_auth_error_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("login")
+        || lower.contains("cookie")
+        || message.contains("未登录")
+        || message.contains("登录失效")
+        || message.contains("登录过期")
+}
+
 pub(super) fn map_web_api_error(status: i32, code: i32, message: &str, api: &str) -> RequestError {
-    if status == 401 || status == 403 || matches!(code, 31001..=31004) {
+    if status == 401 || matches!(code, 31001..=31004) {
         return RequestError::Unauthorized;
     }
     if code == QUARK_CODE_SHARE_CANCELLED {
@@ -266,13 +331,7 @@ pub(super) fn map_web_api_error(status: i32, code: i32, message: &str, api: &str
     if status == 429 {
         return RequestError::TooManyRequests;
     }
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("login")
-        || lower.contains("cookie")
-        || message.contains("未登录")
-        || message.contains("登录失效")
-        || message.contains("登录过期")
-    {
+    if is_web_auth_error_message(message) {
         return RequestError::Unauthorized;
     }
     if status >= 500 {
@@ -316,7 +375,29 @@ pub(super) fn map_http_status_error(
     body: &str,
     secrets: &[&str],
 ) -> RequestError {
-    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+    map_http_status_error_inner(status, url, body, secrets, true)
+}
+
+pub(super) fn map_web_http_status_error(
+    status: StatusCode,
+    url: &str,
+    body: &str,
+    secrets: &[&str],
+) -> RequestError {
+    map_http_status_error_inner(status, url, body, secrets, false)
+}
+
+fn map_http_status_error_inner(
+    status: StatusCode,
+    url: &str,
+    body: &str,
+    secrets: &[&str],
+    treat_all_403_as_unauthorized: bool,
+) -> RequestError {
+    if status == StatusCode::UNAUTHORIZED
+        || (status == StatusCode::FORBIDDEN
+            && (treat_all_403_as_unauthorized || is_web_auth_error_message(body)))
+    {
         return RequestError::Unauthorized;
     }
     if status == StatusCode::TOO_MANY_REQUESTS {
@@ -330,6 +411,11 @@ pub(super) fn map_http_status_error(
     if status == StatusCode::NOT_FOUND {
         return RequestError::NotFound(format!(
             "quark http 404 for {sanitized_url}: {sanitized_body}"
+        ));
+    }
+    if status == StatusCode::FORBIDDEN {
+        return RequestError::Other(format!(
+            "quark http 403 for {sanitized_url}: {sanitized_body}"
         ));
     }
     if status.is_server_error() {

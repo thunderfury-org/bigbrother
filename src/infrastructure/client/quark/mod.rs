@@ -18,16 +18,19 @@ use tokio::{
 };
 
 pub use auth::{QuarkQrSessionOutcome, mask_quark_token};
-pub use models::{QuarkFile, QuarkShareEntry, QuarkUserInfo};
+pub use models::{
+    QuarkFile, QuarkShareEntry, QuarkUserInfo, decode_share_file_token, encode_share_file_token,
+};
 
 use auth::{
     ActiveQrSession, CachedTvToken, CachedWebSession, cookie_fingerprint, read_json_cache_file,
 };
 use models::{
-    MkdirData, ShareDetailData, ShareTokenData, SortListData, TaskStartData, TaskStatusData,
-    TvDownloadData, TvEnvelope, TvFilesData, TvUserInfoData, WebDownloadItem, WebEnvelope,
-    decode_valid_md5, extract_set_cookie_value, is_tv_token_invalid, map_http_status_error,
-    map_reqwest_error, map_tv_api_error, map_web_api_error, unescape_basic_html_entities,
+    MkdirData, QUARK_CODE_SHARE_TOKEN_INVALID, ShareDetailData, ShareTokenData, SortListData,
+    TaskStartData, TaskStatusData, TvDownloadData, TvEnvelope, TvFilesData, TvUserInfoData,
+    WebDownloadItem, WebEnvelope, decode_valid_md5, extract_set_cookie_value, is_tv_token_invalid,
+    map_http_status_error, map_reqwest_error, map_tv_api_error, map_web_api_error,
+    map_web_http_status_error, unescape_basic_html_entities,
 };
 
 use super::{RequestError, RequestResult};
@@ -156,7 +159,7 @@ impl QuarkShareClient {
             return Ok(data.stoken);
         }
         if !status.is_success() {
-            return Err(map_http_status_error(status, &url, &text, &[]));
+            return Err(map_web_http_status_error(status, &url, &text, &[]));
         }
         Err(RequestError::Other(
             "failed to decode quark share/sharepage/token response".to_owned(),
@@ -212,7 +215,7 @@ impl QuarkShareClient {
                 Ok(v) => v,
                 Err(err) => {
                     if !status.is_success() {
-                        return Err(map_http_status_error(status, &url, &text, &[]));
+                        return Err(map_web_http_status_error(status, &url, &text, &[]));
                     }
                     return Err(RequestError::Other(format!(
                         "decode quark share detail failed: {err}"
@@ -429,19 +432,35 @@ impl QuarkDriveClient {
         query: &[(&str, &str)],
         body: Option<&serde_json::Value>,
     ) -> RequestResult<WebEnvelope<T>> {
-        let cookie = self.require_cookie().await?;
-        self.web_request_with_cookie(method, path, query, body, &cookie)
+        self.web_request_raw(method, path, query, body)
             .await
+            .map_err(|e| e.err)
     }
 
-    async fn web_request_with_cookie<T: DeserializeOwned>(
+    async fn web_request_raw<T: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&serde_json::Value>,
+    ) -> Result<WebEnvelope<T>, QuarkWebError> {
+        let cookie = self
+            .require_cookie()
+            .await
+            .map_err(|err| QuarkWebError { code: None, err })?;
+        self.web_request_with_cookie_raw(method, path, query, body, &cookie)
+            .await
+            .map(|(env, _)| env)
+    }
+
+    async fn web_request_with_cookie_raw<T: DeserializeOwned>(
         &self,
         method: reqwest::Method,
         path: &str,
         query: &[(&str, &str)],
         body: Option<&serde_json::Value>,
         cookie: &str,
-    ) -> RequestResult<WebEnvelope<T>> {
+    ) -> Result<(WebEnvelope<T>, Option<String>), QuarkWebError> {
         let url = format!("{}/1/clouddrive{}", self.bases.web_api_base, path);
         let mut req = QUARK_HTTP_CLIENT
             .request(method, &url)
@@ -457,20 +476,20 @@ impl QuarkDriveClient {
         }
 
         let secrets = [cookie];
-        let response = req
-            .send()
-            .await
-            .map_err(|e| map_reqwest_error(e, &secrets))?;
+        let response = req.send().await.map_err(|e| QuarkWebError {
+            code: None,
+            err: map_reqwest_error(e, &secrets),
+        })?;
 
         let status = response.status();
         let rotated_puus = extract_set_cookie_value(response.headers(), "__puus");
-        let text = response
-            .text()
-            .await
-            .map_err(|e| map_reqwest_error(e, &secrets))?;
+        let text = response.text().await.map_err(|e| QuarkWebError {
+            code: None,
+            err: map_reqwest_error(e, &secrets),
+        })?;
 
-        if let Some(puus) = rotated_puus {
-            self.rotate_puus_cookie(&puus).await;
+        if let Some(ref puus) = rotated_puus {
+            self.rotate_puus_cookie(puus).await;
         }
 
         if let Ok(env) = serde_json::from_str::<WebEnvelope<T>>(&text) {
@@ -479,22 +498,26 @@ impl QuarkDriveClient {
                 if matches!(err, RequestError::Unauthorized) {
                     self.invalidate_web_session().await;
                 }
-                return Err(err);
+                return Err(QuarkWebError {
+                    code: Some(env.code),
+                    err,
+                });
             }
-            return Ok(env);
+            return Ok((env, rotated_puus));
         }
 
         if !status.is_success() {
-            let err = map_http_status_error(status, &url, &text, &secrets);
+            let err = map_web_http_status_error(status, &url, &text, &secrets);
             if matches!(err, RequestError::Unauthorized) {
                 self.invalidate_web_session().await;
             }
-            return Err(err);
+            return Err(QuarkWebError { code: None, err });
         }
 
-        Err(RequestError::Other(format!(
-            "failed to decode quark web api {path} response"
-        )))
+        Err(QuarkWebError {
+            code: None,
+            err: RequestError::Other(format!("failed to decode quark web api {path} response")),
+        })
     }
 
     async fn tv_request<T: DeserializeOwned>(
@@ -598,8 +621,8 @@ impl QuarkDriveClient {
                 configured.to_owned()
             }
         };
-        let env: WebEnvelope<SortListData> = self
-            .web_request_with_cookie(
+        let (env, rotated_puus): (WebEnvelope<SortListData>, Option<String>) = self
+            .web_request_with_cookie_raw(
                 reqwest::Method::GET,
                 "/file/sort",
                 &[
@@ -614,10 +637,14 @@ impl QuarkDriveClient {
                 None,
                 &cookie,
             )
-            .await?;
+            .await
+            .map_err(|e| e.err)?;
         // A successful explicit verification restores manual cookie validity.
         self.manual_cookie_invalidated
             .store(false, Ordering::SeqCst);
+        if let Some(puus) = rotated_puus {
+            self.rotate_puus_cookie(&puus).await;
+        }
         Ok(env
             .data
             .map(|d| d.list)
@@ -801,6 +828,31 @@ impl QuarkDriveClient {
         Ok(())
     }
 
+    async fn send_share_save_request(
+        &self,
+        pwd_id: &str,
+        stoken: &str,
+        fid: &str,
+        fid_token: &str,
+        target_parent_dir_id: &str,
+    ) -> Result<WebEnvelope<TaskStartData>, QuarkWebError> {
+        self.web_request_raw(
+            reqwest::Method::POST,
+            "/share/sharepage/save",
+            &[],
+            Some(&serde_json::json!({
+                "fid_list": [fid],
+                "fid_token_list": [fid_token],
+                "to_pdir_fid": target_parent_dir_id,
+                "pwd_id": pwd_id,
+                "stoken": stoken,
+                "pdir_fid": "0",
+                "scene": "link",
+            })),
+        )
+        .await
+    }
+
     pub async fn save_share_file(
         &self,
         pwd_id: &str,
@@ -810,23 +862,50 @@ impl QuarkDriveClient {
         target_parent_dir_id: &str,
     ) -> RequestResult<String> {
         let share_client = QuarkShareClient::new(&self.bases.web_api_base);
-        let stoken = share_client.get_share_stoken(pwd_id, passcode).await?;
-        let env: WebEnvelope<TaskStartData> = self
-            .web_request(
-                reqwest::Method::POST,
-                "/share/sharepage/save",
-                &[],
-                Some(&serde_json::json!({
-                    "fid_list": [fid],
-                    "fid_token_list": [fid_token],
-                    "to_pdir_fid": target_parent_dir_id,
-                    "pwd_id": pwd_id,
-                    "stoken": stoken,
-                    "pdir_fid": "0",
-                    "scene": "link",
-                })),
+        let mut payload = decode_share_file_token(fid_token);
+        if payload.stoken.is_empty() {
+            payload.stoken = share_client.get_share_stoken(pwd_id, passcode).await?;
+        }
+        let env = match self
+            .send_share_save_request(
+                pwd_id,
+                &payload.stoken,
+                fid,
+                &payload.fid_token,
+                target_parent_dir_id,
             )
-            .await?;
+            .await
+        {
+            Ok(env) => env,
+            Err(QuarkWebError {
+                code: Some(QUARK_CODE_SHARE_TOKEN_INVALID),
+                err,
+            }) => {
+                let Some(pdir_fid) = payload.pdir_fid.as_deref() else {
+                    return Err(err);
+                };
+                let fresh_stoken = share_client.get_share_stoken(pwd_id, passcode).await?;
+                let entries = share_client
+                    .list_share_files(pwd_id, passcode, &fresh_stoken, pdir_fid)
+                    .await?;
+                let Some(fresh_entry) = entries
+                    .into_iter()
+                    .find(|entry| entry.fid == fid && !entry.share_fid_token.trim().is_empty())
+                else {
+                    return Err(err);
+                };
+                self.send_share_save_request(
+                    pwd_id,
+                    &fresh_stoken,
+                    fid,
+                    fresh_entry.share_fid_token.trim(),
+                    target_parent_dir_id,
+                )
+                .await
+                .map_err(|retry_err| retry_err.err)?
+            }
+            Err(other) => return Err(other.err),
+        };
         let task_id = env
             .data
             .map(|d| d.task_id)
@@ -935,7 +1014,7 @@ impl QuarkDriveClient {
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            return Err(map_http_status_error(
+            return Err(map_web_http_status_error(
                 status,
                 &download_url,
                 &body,
@@ -965,6 +1044,11 @@ impl QuarkDriveClient {
             .map_err(|e| RequestError::Other(format!("flush local file failed: {e}")))?;
         Ok(())
     }
+}
+
+struct QuarkWebError {
+    code: Option<i32>,
+    err: RequestError,
 }
 
 enum TvAttemptError {

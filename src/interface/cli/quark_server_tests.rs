@@ -232,6 +232,8 @@ drives:
         .await;
 
     // 2. Anonymous Share Resolution mocks (starting from fragment subdir fid)
+    // /share/sharepage/token must be called only ONCE for the whole share resolution + save flow;
+    // any extra call simulates Quark minting a different stoken that invalidates share_fid_token.
     Mock::given(method("POST"))
         .and(path("/1/clouddrive/share/sharepage/token"))
         .and(body_partial_json(
@@ -242,6 +244,19 @@ drives:
             "code": 0,
             "data": { "stoken": "st-e2e-1" }
         })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&quark_mock)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "stoken": "st-e2e-mismatched-2" }
+        })))
+        .expect(0)
         .mount(&quark_mock)
         .await;
 
@@ -327,7 +342,7 @@ drives:
     Mock::given(method("POST"))
         .and(path("/1/clouddrive/share/sharepage/save"))
         .and(body_partial_json(
-            json!({ "fid_list": ["src_vid_1"], "fid_token_list": ["tok_vid_1"] }),
+            json!({ "fid_list": ["src_vid_1"], "fid_token_list": ["tok_vid_1"], "stoken": "st-e2e-1" }),
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "status": 200,
@@ -351,7 +366,7 @@ drives:
     Mock::given(method("POST"))
         .and(path("/1/clouddrive/share/sharepage/save"))
         .and(body_partial_json(
-            json!({ "fid_list": ["src_sub_1"], "fid_token_list": ["tok_sub_1"] }),
+            json!({ "fid_list": ["src_sub_1"], "fid_token_list": ["tok_sub_1"], "stoken": "st-e2e-1" }),
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "status": 200,
