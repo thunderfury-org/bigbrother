@@ -391,7 +391,7 @@ async fn resolve_share_url_raw_files(
 ) -> AppResult<Vec<crate::domain::share::RawFile>> {
     resolver.raw_files_from_url(url).await?.ok_or_else(|| {
         error::AppError::InvalidParameter(format!(
-            "unsupported share url '{url}', expected pan123 or pan115 share link"
+            "unsupported share url '{url}', expected pan123, pan115, or quark share link"
         ))
     })
 }
@@ -680,6 +680,149 @@ pub(crate) async fn run_auth_pan115_with_ctx(
     Ok(())
 }
 
+pub(crate) async fn run_auth_quark(data_dir: &str, drive_id: Option<&str>) -> AppResult<()> {
+    logger::init_console();
+
+    let ctx = CliContext::new(data_dir)?;
+    run_auth_quark_with_ctx(&ctx, drive_id, std::time::Duration::from_secs(2)).await
+}
+
+fn resolve_quark_drive<'a>(
+    drives: &'a [super::config::DriveConfig],
+    drive_id: Option<&str>,
+) -> AppResult<(&'a str, &'a super::config::QuarkDriveConfig)> {
+    if let Some(id) = drive_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let drive = drives
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| error::AppError::NotFound(format!("未找到网盘配置: {id}")))?;
+        let cfg = drive.quark().ok_or_else(|| {
+            error::AppError::InvalidParameter(format!("网盘 '{id}' 不是 quark 提供方"))
+        })?;
+        return Ok((drive.id.as_str(), cfg));
+    }
+
+    let quark_drives: Vec<(&str, &super::config::QuarkDriveConfig)> = drives
+        .iter()
+        .filter_map(|d| d.quark().map(|cfg| (d.id.as_str(), cfg)))
+        .collect();
+    match quark_drives.as_slice() {
+        [] => Err(error::AppError::InvalidParameter(
+            "config.yaml 中未配置任何 quark 网盘，请先在 drives 中添加夸克网盘".to_owned(),
+        )),
+        [(id, cfg)] => Ok((*id, *cfg)),
+        _ => {
+            let ids = quark_drives
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(error::AppError::InvalidParameter(format!(
+                "存在多个 quark 网盘 ({ids})，请使用 --drive <id> 指定目标网盘"
+            )))
+        }
+    }
+}
+
+pub(crate) async fn run_auth_quark_with_ctx(
+    ctx: &CliContext,
+    drive_id: Option<&str>,
+    poll_interval: std::time::Duration,
+) -> AppResult<()> {
+    use crate::application::ports::DriveQrPollOutcome;
+    use base64::Engine;
+
+    let (resolved_id, quark_config) = resolve_quark_drive(ctx.config().get_drives(), drive_id)?;
+    let drive_auth = ctx.drive_auth_service();
+
+    println!("==================================================");
+    println!("🔍 夸克网盘（quark）TV 扫码授权");
+    println!("==================================================");
+    println!("配置信息：");
+    println!("  - 网盘 ID: {resolved_id}");
+    println!("  - TV 令牌服务: {}", quark_config.tv_auth_server_base_url);
+    println!(
+        "  - 网页 Cookie: {}",
+        if quark_config.cookie.trim().is_empty() {
+            "未配置（仅同步与 302 播放，无法转存）"
+        } else {
+            "已配置"
+        }
+    );
+    println!("--------------------------------------------------");
+
+    let start = drive_auth.start_qr_auth(resolved_id, true).await?;
+    if let Some(image_data_url) = start.qrcode_image.as_deref()
+        && let Some(b64) = image_data_url.split_once(',').map(|(_, b)| b)
+        && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim())
+    {
+        let qr_dir = std::path::Path::new(&ctx.config().get_cache_dir())
+            .join("drives")
+            .join(resolved_id);
+        let _ = std::fs::create_dir_all(&qr_dir);
+        let qr_path = qr_dir.join("quark_qr.jpg");
+        if std::fs::write(&qr_path, &bytes).is_ok() {
+            println!("二维码图片已保存到: {}", qr_path.display());
+        }
+    }
+    println!(
+        "请使用夸克 App 扫描二维码完成 TV 授权（也可在 Web 控制台扫码，有效期 {} 秒）...",
+        start.expires_in
+    );
+
+    loop {
+        if !poll_interval.is_zero() {
+            tokio::time::sleep(poll_interval).await;
+        }
+        let poll = drive_auth
+            .poll_qr_auth(resolved_id, &start.session_id)
+            .await?;
+        match poll.outcome {
+            DriveQrPollOutcome::Waiting | DriveQrPollOutcome::Scanned => {}
+            DriveQrPollOutcome::Confirmed { has_cookie, .. } => {
+                println!(
+                    "✅ 夸克 TV 扫码确认成功（网页 Cookie 状态: {}）",
+                    if has_cookie { "已就绪" } else { "未配置" }
+                );
+                break;
+            }
+            DriveQrPollOutcome::Expired => {
+                return Err(error::AppError::Unauthorized(
+                    "夸克授权二维码已过期，请重新执行扫码命令".to_owned(),
+                ));
+            }
+            DriveQrPollOutcome::Canceled | DriveQrPollOutcome::FallbackPkce { .. } => {
+                return Err(error::AppError::Unauthorized(
+                    "本次夸克扫码授权未完成".to_owned(),
+                ));
+            }
+        }
+    }
+
+    println!("正在验证夸克通道连接 (TV 用户信息 & 根目录列表)...");
+    let outcome = drive_auth
+        .test_connection(resolved_id)
+        .await
+        .map_err(|failure| failure.error)?;
+    println!(
+        "✅ TV Access Token 获取成功: {}",
+        outcome
+            .verify
+            .masked_access_token
+            .as_deref()
+            .unwrap_or("***")
+    );
+    println!(
+        "✅ 接口调用成功！根目录下文件/目录数量: {}",
+        outcome.verify.root_entry_count
+    );
+    println!("==================================================");
+    println!("🎉 夸克网盘授权验证通过！");
+    println!("==================================================");
+
+    Ok(())
+}
+
 pub(crate) async fn run_sync(data_dir: &str, drive_id: Option<&str>) -> AppResult<()> {
     logger::init_console();
 
@@ -776,9 +919,9 @@ mod tests {
     #[tokio::test]
     async fn resolve_share_url_raw_files_rejects_pan189_url() {
         use crate::infrastructure::{
-            client::{pan115, pan123},
+            client::{pan115, pan123, quark},
             share::{
-                pan115::Pan115ShareService, pan123::Pan123ShareService,
+                pan115::Pan115ShareService, pan123::Pan123ShareService, quark::QuarkShareService,
                 resolver::ShareResolverService,
             },
         };
@@ -791,6 +934,7 @@ mod tests {
                 "/tmp/unused",
             )),
             Pan115ShareService::new(pan115::Client::new()),
+            QuarkShareService::new(quark::QuarkShareClient::default()),
         );
 
         for url in [
@@ -802,7 +946,7 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(err, crate::error::AppError::InvalidParameter(_)));
             let message = err.to_string();
-            assert!(message.contains("pan123 or pan115"), "{message}");
+            assert!(message.contains("pan123, pan115, or quark"), "{message}");
             assert!(!message.contains("pan189"), "{message}");
         }
     }
@@ -820,7 +964,8 @@ mod tests {
     fn format_share_list_output_uses_expected_text_layout() {
         let output = format_share_list_output(&[
             RawFile {
-                id: Some(1),
+                id: Some("1".into()),
+                source_file_token: None,
                 name: "Movie.mkv".into(),
                 hash: FileHash::Md5("abcdef0123456789abcdef0123456789".into()),
                 size: 6_517_230_688,
@@ -828,6 +973,7 @@ mod tests {
             },
             RawFile {
                 id: None,
+                source_file_token: None,
                 name: "Episode 01.mkv".into(),
                 hash: FileHash::Sha1("abcdef0123456789abcdef0123456789abcdef01".into()),
                 size: 512,

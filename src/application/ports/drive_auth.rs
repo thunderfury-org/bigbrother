@@ -30,6 +30,7 @@ pub struct DriveQrSessionStart {
     pub mode: DriveQrAuthMode,
     pub qrcode_url: String,
     pub qrcode_svg: String,
+    pub qrcode_image: Option<String>,
     pub expires_in: i64,
 }
 

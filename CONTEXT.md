@@ -124,6 +124,7 @@ _Avoid_: drive adapter, pan115 library drive
 - A **File Fingerprint** is identified by file size plus exactly one hash value
 - A **File Fingerprint** carries one **File Hash**
 - Two different hashes may coexist in the **File Index** even when they refer to the same real-world file
+- A **Supported Share Link** whose upstream entries lack a verifiable **File Fingerprint** can still be imported via same-provider transfer into a **Library Drive**, while skipping **File Index** recording
 - A **Source Tag** may appear inside a raw media filename but is not part of any parsed title candidate
 - A channel-post **Media Source** is imported only if both its description text matches some **Subscription** title AND its resolved `tmdb_id` is covered by a **Subscription**
 - A direct-message **Media Source** is imported regardless of **Subscriptions**
@@ -177,3 +178,4 @@ _Avoid_: drive adapter, pan115 library drive
 - "媒体目录" vs "媒体库" — resolved: the unified Web management surface is **Media Library** (cataloging movies, TV shows, seasons, episodes, **Library Files**, and **Drive Files**), replacing the legacy directory-tree naming "媒体目录".
 - "孤儿文件" vs "跨网盘重复冲突" — resolved: an **Orphaned Drive File** is an unbound leftover whose remote deletion failed during replacement, whereas a **Shadowed Drive File** is an active manual/multi-drive duplicate that lost the 1:1 winner selection.
 - "单盘同步后其他盘消失" / "同步统计口径混淆" — resolved: each **Library Drive** owns a persisted **Drive Sync Record** separating local `.strm` deltas from remote **Drive File** inventory counts.
+- "无有效哈希的夸克分享条目能否写入文件索引" — resolved: a **Supported Share Link** without a verifiable **File Fingerprint** (such as Quark share entries lacking a real MD5) still supports same-provider import into a **Library Drive**, but skips **File Index** recording so **File Fingerprint** invariants remain intact (see `docs/adr/0009-quark-hybrid-cookie-tv-auth-and-hashless-share-boundary.md`).

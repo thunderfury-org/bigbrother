@@ -371,8 +371,15 @@ mod tests {
     #[async_trait::async_trait]
     impl<T: MediaIdentifier> MediaIdentifier for RecordingIdentifier<T> {
         async fn identify(&self, files: Vec<MediaFile>) -> AppResult<IdentifyOutcome> {
-            *self.file_ids.lock().unwrap() =
-                files.iter().filter_map(|file| file.video.id).collect();
+            *self.file_ids.lock().unwrap() = files
+                .iter()
+                .filter_map(|file| {
+                    file.video
+                        .id
+                        .as_deref()
+                        .and_then(|id| id.parse::<i64>().ok())
+                })
+                .collect();
             self.inner.identify(files).await
         }
     }

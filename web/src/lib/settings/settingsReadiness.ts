@@ -213,14 +213,8 @@ export function computeReadinessItems(
     let unauthorizedCount = 0;
     let readyCount = 0;
     let unconfiguredCount = 0;
-    let pendingAdapterCount = 0;
 
     for (const drive of enabledDrives) {
-      // Interim ADR-0006 (#222): Quark LibraryGateway/DriveAuthSession lands in #222; never mark Quark ready yet.
-      if (drive.provider === 'quark') {
-        pendingAdapterCount += 1;
-        continue;
-      }
       const slot = driveAuthMap[drive.id];
       const authStatus = slot?.status?.status;
       if (authStatus === 'expired') {
@@ -244,18 +238,9 @@ export function computeReadinessItems(
     } else if (unauthorizedCount > 0) {
       drivesTone = 'warn';
       drivesStatus = `${unauthorizedCount} 个待授权`;
-    } else if (unconfiguredCount > 0 || pendingAdapterCount > 0) {
-      drivesTone = readyCount > 0 || pendingAdapterCount > 0 ? 'warn' : 'muted';
-      if (readyCount > 0) {
-        drivesStatus =
-          pendingAdapterCount > 0
-            ? `${readyCount}/${enabledDrives.length} 已就绪（含待接入网盘）`
-            : `${readyCount}/${enabledDrives.length} 已就绪`;
-      } else if (pendingAdapterCount > 0 && unconfiguredCount === 0) {
-        drivesStatus = '待接入';
-      } else {
-        drivesStatus = '待配置';
-      }
+    } else if (unconfiguredCount > 0) {
+      drivesTone = readyCount > 0 ? 'warn' : 'muted';
+      drivesStatus = readyCount > 0 ? `${readyCount}/${enabledDrives.length} 已就绪` : '待配置';
     } else if (enabledDrives.length === 1) {
       const onlySlot = driveAuthMap[enabledDrives[0].id];
       drivesTone = 'ok';

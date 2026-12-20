@@ -3,6 +3,8 @@
   import X from '@lucide/svelte/icons/x';
   import type { DriveProviderKind } from '../api';
   import {
+    DEFAULT_AUTH_SERVER_BASE_URL,
+    DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL,
     suggestDriveId,
     suggestDriveName,
     type DriveDraft,
@@ -47,6 +49,12 @@
     }
     if (!nameEdited) {
       draft.name = suggestDriveName(provider, existingDrives);
+    }
+    if (provider === 'pan123' && !draft.auth_server_base_url.trim()) {
+      draft.auth_server_base_url = DEFAULT_AUTH_SERVER_BASE_URL;
+    }
+    if (provider === 'quark' && !draft.tv_auth_server_base_url.trim()) {
+      draft.tv_auth_server_base_url = DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL;
     }
   }
 </script>

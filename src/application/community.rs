@@ -240,6 +240,8 @@ fn source_for_url(raw_url: &str) -> ImportSource {
                 Some(ImportSourceKind::Pan123)
             } else if host.contains("115") {
                 Some(ImportSourceKind::Pan115)
+            } else if host == "pan.quark.cn" {
+                Some(ImportSourceKind::Quark)
             } else {
                 None
             }
@@ -384,6 +386,7 @@ mod tests {
     fn raw_file() -> RawFile {
         RawFile {
             id: None,
+            source_file_token: None,
             name: "Black.Mirror.S01E01.mkv".into(),
             hash: FileHash::Md5("a".repeat(32)),
             size: 1024,

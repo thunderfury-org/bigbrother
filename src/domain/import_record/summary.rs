@@ -10,6 +10,7 @@ use super::status::ImportStatus;
 pub(crate) enum ImportSourceKind {
     Pan123,
     Pan115,
+    Quark,
     Telegram,
     FileIndex,
     #[serde(other)]
@@ -17,9 +18,10 @@ pub(crate) enum ImportSourceKind {
 }
 
 impl ImportSourceKind {
-    pub(crate) const KNOWN_NON_OTHER_STRS: [&'static str; 4] = [
+    pub(crate) const KNOWN_NON_OTHER_STRS: [&'static str; 5] = [
         Self::Pan123.as_str(),
         Self::Pan115.as_str(),
+        Self::Quark.as_str(),
         Self::Telegram.as_str(),
         Self::FileIndex.as_str(),
     ];
@@ -28,6 +30,7 @@ impl ImportSourceKind {
         match self {
             Self::Pan123 => "pan123",
             Self::Pan115 => "pan115",
+            Self::Quark => "quark",
             Self::Telegram => "telegram",
             Self::FileIndex => "file_index",
             Self::Other => "other",
@@ -38,6 +41,7 @@ impl ImportSourceKind {
         match value {
             "pan123" => Self::Pan123,
             "pan115" => Self::Pan115,
+            "quark" => Self::Quark,
             "telegram" => Self::Telegram,
             "file_index" => Self::FileIndex,
             _ => Self::Other,
@@ -358,6 +362,7 @@ mod tests {
         for kind in [
             ImportSourceKind::Pan123,
             ImportSourceKind::Pan115,
+            ImportSourceKind::Quark,
             ImportSourceKind::Telegram,
             ImportSourceKind::FileIndex,
             ImportSourceKind::Other,
@@ -387,6 +392,7 @@ mod tests {
         for kind in [
             ImportSourceKind::Pan123,
             ImportSourceKind::Pan115,
+            ImportSourceKind::Quark,
             ImportSourceKind::Telegram,
             ImportSourceKind::FileIndex,
         ] {

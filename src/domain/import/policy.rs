@@ -245,6 +245,7 @@ mod tests {
             metadata: Box::new(Metadata::default()),
             video: RawFile {
                 id: None,
+                source_file_token: None,
                 name: "test.mkv".to_string(),
                 hash: FileHash::Md5("hash".to_string()),
                 size,
@@ -260,6 +261,7 @@ mod tests {
             metadata: Box::new(metadata),
             video: RawFile {
                 id: None,
+                source_file_token: None,
                 name: name.to_string(),
                 hash: FileHash::Md5("hash".to_string()),
                 size: 1000,
@@ -572,6 +574,7 @@ mod tests {
     fn create_raw_file(name: &str) -> RawFile {
         RawFile {
             id: None,
+            source_file_token: None,
             name: name.to_string(),
             hash: FileHash::Md5("test".to_string()),
             size: 1024,

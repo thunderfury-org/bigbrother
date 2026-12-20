@@ -60,6 +60,7 @@ impl MetadataCatalog for StubMetadataCatalog {
 fn raw_file(name: &str, path: &str) -> RawFile {
     RawFile {
         id: None,
+        source_file_token: None,
         name: name.to_string(),
         hash: FileHash::Md5(String::new()),
         size: 1024,

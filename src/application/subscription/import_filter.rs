@@ -157,6 +157,7 @@ mod tests {
                 metadata: Box::new(crate::domain::media::Metadata::default()),
                 video: RawFile {
                     id: None,
+                    source_file_token: None,
                     name: "test.mkv".into(),
                     hash: crate::domain::share::FileHash::Md5("hash".into()),
                     size: 100,

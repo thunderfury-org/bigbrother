@@ -131,6 +131,7 @@ impl DriveAuthSession for FakeDriveSession {
             },
             qrcode_url: "https://115.com/qr/test".to_owned(),
             qrcode_svg: "<svg>qr</svg>".to_owned(),
+            qrcode_image: None,
             expires_in: 300,
         })
     }

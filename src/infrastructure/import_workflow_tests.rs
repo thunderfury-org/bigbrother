@@ -448,6 +448,7 @@ fn tv_detail(tmdb_id: u32, name: &str, first_air_date: &str, ep_count: u32) -> T
 fn make_raw(name: &str, hash_type: &str, hash_val: &str, size: u64) -> RawFile {
     RawFile {
         id: None,
+        source_file_token: None,
         name: name.to_owned(),
         hash: FileHash::from_type_and_value(hash_type, hash_val).unwrap(),
         size,
@@ -1086,7 +1087,7 @@ async fn slice4_share_route_prefers_matching_provider_by_priority_then_falls_bac
 
     // Part A: pan123-high misses share save -> falls back to pan123-low (matching provider) by priority
     gw_pan123_high.set_save_share_none("Inception.2010.mkv");
-    // Part B: both pan123 drives miss share save for Interstellar -> pan115 skipped (Sha1-only), quark handles Md5
+    // Part B: both pan123 drives miss share save for Interstellar -> neither pan115 nor quark accepts blind hash upload (ADR-0007 / ADR-0009)
     gw_pan123_high.set_save_share_none("Interstellar.2014.mkv");
     gw_pan123_low.set_save_share_none("Interstellar.2014.mkv");
 
@@ -1151,7 +1152,7 @@ async fn slice4_share_route_prefers_matching_provider_by_priority_then_falls_bac
         "11111111111111111111111111111111",
         2000,
     );
-    inception.video.id = Some(901);
+    inception.video.id = Some("901".to_owned());
     inception.subtitles.push(make_raw(
         "Inception.2010.zh.srt",
         "md5",
@@ -1187,7 +1188,7 @@ async fn slice4_share_route_prefers_matching_provider_by_priority_then_falls_bac
         "33333333333333333333333333333333",
         3000,
     );
-    interstellar.video.id = Some(902);
+    interstellar.video.id = Some("902".to_owned());
     interstellar.subtitles.push(make_raw(
         "Interstellar.2014.zh.srt",
         "md5",
@@ -1195,7 +1196,7 @@ async fn slice4_share_route_prefers_matching_provider_by_priority_then_falls_bac
         120,
     ));
 
-    workflow
+    let imported_interstellar = workflow
         .import_groups_with_route(
             vec![Media::Movie {
                 detail: movie_detail(157336, "Interstellar", "2014-11-05"),
@@ -1210,10 +1211,17 @@ async fn slice4_share_route_prefers_matching_provider_by_priority_then_falls_bac
         .await
         .unwrap();
 
+    assert!(matches!(
+        imported_interstellar.as_slice(),
+        [crate::application::import::ImportedMedia::Movie {
+            has_failed: true,
+            ..
+        }]
+    ));
     assert_eq!(gw_pan123_high.save_share_calls().len(), 2);
     assert_eq!(gw_pan123_low.save_share_calls().len(), 3);
     assert!(gw_pan115.upload_calls().is_empty());
-    assert_eq!(gw_quark.upload_calls().len(), 2); // video + subtitle fallback on Md5-capable quark
+    assert!(gw_quark.upload_calls().is_empty());
 }
 
 #[tokio::test]
@@ -1689,7 +1697,10 @@ async fn slice5_cross_drive_upgrade_rebinds_cleans_old_strm_and_subtitles_and_tr
                 },
             ],
             Vec::new(),
-            ImportRouteContext::hash_only(),
+            ImportRouteContext::for_share(
+                DriveProviderKind::Quark,
+                "https://pan.quark.cn/s/upgrade-1",
+            ),
         )
         .await
         .unwrap();
@@ -1942,7 +1953,10 @@ async fn slice5_upgrade_marks_old_drive_file_orphaned_when_trash_fails_or_drive_
                 },
             ],
             Vec::new(),
-            ImportRouteContext::hash_only(),
+            ImportRouteContext::for_share(
+                DriveProviderKind::Quark,
+                "https://pan.quark.cn/s/upgrade-2",
+            ),
         )
         .await
         .unwrap();

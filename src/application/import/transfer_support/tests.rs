@@ -13,7 +13,8 @@ fn create_media_file(name: &str, size: u64) -> MediaFile {
             ..Default::default()
         }),
         video: RawFile {
-            id: Some(1),
+            id: Some("1".into()),
+            source_file_token: None,
             name: name.into(),
             hash: FileHash::Md5("hash".into()),
             size,
@@ -26,7 +27,8 @@ fn create_media_file(name: &str, size: u64) -> MediaFile {
 
 fn create_subtitle(name: &str) -> RawFile {
     RawFile {
-        id: Some(2),
+        id: Some("2".into()),
+        source_file_token: None,
         name: name.into(),
         hash: FileHash::Md5("hash".into()),
         size: 10,

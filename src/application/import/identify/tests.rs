@@ -66,6 +66,7 @@ impl TitleExtractor for NoOpTitleExtractor {
 fn raw_file(name: &str) -> RawFile {
     RawFile {
         id: None,
+        source_file_token: None,
         name: name.to_string(),
         path: format!("/test/{name}"),
         hash: FileHash::Md5("test".into()),

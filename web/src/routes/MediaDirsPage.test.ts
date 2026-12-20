@@ -38,6 +38,9 @@ const SAMPLE_DRIVES: DriveConfigView[] = [
     priority: 100,
     remote_path: '/QuarkMedia',
     cookie: { configured: true, preview: 'ck...1111' },
+    refresh_token: { configured: true, preview: 'rt...2222' },
+    device_id: 'dev-1',
+    tv_auth_server_base_url: 'http://api.extscreen.com/quarkdrive',
   },
 ];
 

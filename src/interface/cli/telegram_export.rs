@@ -453,6 +453,7 @@ mod tests {
                     "https://115.com/s/share-id?rc=abc".into(),
                     vec![RawFile {
                         id: None,
+                        source_file_token: None,
                         name: "movie.mkv".into(),
                         hash: FileHash::Md5("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
                         size: 100,

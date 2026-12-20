@@ -77,7 +77,7 @@ impl TransferWorkflow {
 
         let mut attempts = Vec::with_capacity(enabled.len());
         let mut tried_drive_ids = HashSet::new();
-        let mut pan115_without_cookie = false;
+        let mut missing_cookie_provider: Option<DriveProviderKind> = None;
 
         if let Some(share_provider) = route.share_provider {
             for drive in &enabled {
@@ -90,8 +90,11 @@ impl TransferWorkflow {
                             drive: drive.clone(),
                             method: TransferMethod::ShareSave,
                         });
-                    } else if share_provider == DriveProviderKind::Pan115 {
-                        pan115_without_cookie = true;
+                    } else if matches!(
+                        share_provider,
+                        DriveProviderKind::Pan115 | DriveProviderKind::Quark
+                    ) {
+                        missing_cookie_provider = Some(share_provider);
                     }
                 }
             }
@@ -109,11 +112,19 @@ impl TransferWorkflow {
             }
         }
 
-        if attempts.is_empty() && pan115_without_cookie {
-            return Err(AppError::InvalidParameter(
-                "已启用 115 网盘未配置有效 Cookie，请先扫码授权或在设置中填写 Cookie 后再导入 115 分享链接"
-                    .to_owned(),
-            ));
+        if attempts.is_empty()
+            && let Some(provider) = missing_cookie_provider
+        {
+            let message = match provider {
+                DriveProviderKind::Pan115 => {
+                    "已启用 115 网盘未配置有效 Cookie，请先扫码授权或在设置中填写 Cookie 后再导入 115 分享链接"
+                }
+                DriveProviderKind::Quark => {
+                    "已启用夸克网盘未配置有效 Cookie，请在设置中填写夸克 Cookie 后再导入夸克分享链接"
+                }
+                DriveProviderKind::Pan123 => "已启用 123 云盘暂不可用于同源分享转存",
+            };
+            return Err(AppError::InvalidParameter(message.to_owned()));
         }
 
         Ok(attempts)

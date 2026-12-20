@@ -151,6 +151,8 @@ struct DriveQrSessionStartView {
     mode: &'static str,
     qrcode_url: String,
     qrcode_svg: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qrcode_image: Option<String>,
     expires_in: i64,
 }
 
@@ -186,6 +188,7 @@ impl From<&DriveQrSessionStart> for DriveQrSessionStartView {
             mode: qr_mode_str(value.mode),
             qrcode_url: value.qrcode_url.clone(),
             qrcode_svg: value.qrcode_svg.clone(),
+            qrcode_image: value.qrcode_image.clone(),
             expires_in: value.expires_in,
         }
     }

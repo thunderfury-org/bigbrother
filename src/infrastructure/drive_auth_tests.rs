@@ -522,3 +522,125 @@ async fn pan115_reauthorize_refreshes_without_wiping_refresh_token_and_clear_rem
     assert!(!session.inspect().await.has_cookie);
     server.verify().await;
 }
+
+#[tokio::test]
+async fn quark_auth_session_keeps_failing_when_configured_cookie_is_invalid_and_maps_app_errors() {
+    use super::{QuarkDriveAuthSession, map_quark_request_error};
+    use crate::{
+        error::AppError,
+        infrastructure::client::{
+            RequestError,
+            quark::{QuarkBaseUrls, QuarkDriveClient},
+        },
+    };
+
+    let server = MockServer::start().await;
+    let dir = TempDirGuard::new("quark-auth");
+
+    Mock::given(method("POST"))
+        .and(path("/quarkdrive/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 200,
+            "message": "ok",
+            "data": {
+                "status": 200,
+                "errno": 0,
+                "access_token": "qk-at-1",
+                "refresh_token": "qk-rt-1",
+                "expires_in": 3600
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .and(query_param("method", "user_info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "data": { "nickname": "Tester" }
+        })))
+        .mount(&server)
+        .await;
+
+    // Configured cookie returns 31001 Unauthorized on every check
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/file/sort"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 401,
+            "code": 31001,
+            "message": "cookie invalid"
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    // Must NOT fall back to TV listing during verify_connection when cookie is configured
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "list"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let client = QuarkDriveClient::new(
+        "uid=bad; __puus=expired",
+        "qk-rt-1",
+        "dev-1",
+        &dir.path,
+        QuarkBaseUrls {
+            web_api_base: server.uri(),
+            tv_api_base: server.uri(),
+            tv_auth_server_base: format!("{}/quarkdrive", server.uri()),
+        },
+    );
+    let session = QuarkDriveAuthSession::new(client.clone(), Arc::new(|| {}));
+
+    // Both 1st and 2nd verify_connection calls must fail with Unauthorized (never silently skip cookie)
+    assert!(matches!(
+        session.verify_connection().await.unwrap_err(),
+        AppError::Unauthorized(_)
+    ));
+    assert!(matches!(
+        session.verify_connection().await.unwrap_err(),
+        AppError::Unauthorized(_)
+    ));
+
+    // Lock AppError mappings for Quark RequestError variants
+    assert!(matches!(
+        map_quark_request_error(&client, RequestError::Unauthorized).await,
+        AppError::Unauthorized(_)
+    ));
+    assert!(matches!(
+        map_quark_request_error(&client, RequestError::TooManyRequests).await,
+        AppError::ExternalService(_, true)
+    ));
+    assert!(matches!(
+        map_quark_request_error(&client, RequestError::NotFound("missing".into())).await,
+        AppError::NotFound(_)
+    ));
+    assert!(matches!(
+        map_quark_request_error(&client, RequestError::ShareCancelled("gone".into())).await,
+        AppError::NotFound(_)
+    ));
+    assert!(matches!(
+        map_quark_request_error(&client, RequestError::ServerError("500".into())).await,
+        AppError::ExternalService(_, true)
+    ));
+    assert!(matches!(
+        map_quark_request_error(&client, RequestError::Timeout("timeout".into())).await,
+        AppError::Network(_, true)
+    ));
+    assert!(matches!(
+        map_quark_request_error(&client, RequestError::ConnectError("refused".into())).await,
+        AppError::Network(_, true)
+    ));
+    assert!(matches!(
+        map_quark_request_error(&client, RequestError::BadRequest("bad".into())).await,
+        AppError::InvalidParameter(_)
+    ));
+
+    server.verify().await;
+}

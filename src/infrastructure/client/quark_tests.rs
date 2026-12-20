@@ -1,0 +1,630 @@
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+use base64::Engine;
+use serde_json::json;
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{body_partial_json, header, header_exists, method, path, query_param},
+};
+
+use super::{
+    QuarkBaseUrls, QuarkDriveClient, QuarkQrSessionOutcome, QuarkShareClient, TV_TOKEN_CACHE_FILE,
+    WEB_SESSION_CACHE_FILE, decode_valid_md5,
+    models::{md5_hex, merge_cookie_value},
+};
+use crate::infrastructure::client::RequestError;
+
+struct TempCacheDir {
+    path: PathBuf,
+}
+
+impl TempCacheDir {
+    fn new() -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "bigbrother-quark-client-test-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn as_str(&self) -> &str {
+        self.path.to_str().unwrap()
+    }
+}
+
+impl Drop for TempCacheDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn mock_bases(server: &MockServer) -> QuarkBaseUrls {
+    QuarkBaseUrls {
+        web_api_base: server.uri(),
+        tv_api_base: server.uri(),
+        tv_auth_server_base: format!("{}/quarkdrive", server.uri()),
+    }
+}
+
+#[test]
+fn md5_hex_matches_rfc1321_vectors() {
+    assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
+    assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
+    assert_eq!(
+        md5_hex(b"message digest"),
+        "f96b697d7cb7938d525a2f31aaf161d0"
+    );
+}
+
+#[test]
+fn decode_valid_md5_accepts_hex_and_16byte_base64_and_rejects_junk() {
+    assert_eq!(
+        decode_valid_md5(Some("ABCDEF0123456789ABCDEF0123456789")),
+        Some("abcdef0123456789abcdef0123456789".to_owned())
+    );
+    let raw = [
+        0xff, 0xd9, 0xa9, 0xbc, 0x76, 0x16, 0x54, 0x0f, 0xcd, 0x74, 0x1a, 0xfe, 0xe2, 0x23, 0xa1,
+        0x2b,
+    ];
+    let b64 = base64::engine::general_purpose::STANDARD.encode(raw);
+    assert_eq!(
+        decode_valid_md5(Some(&b64)),
+        Some("ffd9a9bc7616540fcd741afee223a12b".to_owned())
+    );
+    assert_eq!(decode_valid_md5(Some("")), None);
+    assert_eq!(decode_valid_md5(Some("not-an-md5")), None);
+    assert_eq!(decode_valid_md5(None), None);
+}
+
+#[test]
+fn merge_cookie_value_replaces_or_appends_puus() {
+    assert_eq!(
+        merge_cookie_value("a=1; __puus=old; b=2", "__puus", "new"),
+        "a=1; __puus=new; b=2"
+    );
+    assert_eq!(
+        merge_cookie_value("a=1; b=2", "__puus", "fresh"),
+        "a=1; b=2; __puus=fresh"
+    );
+}
+
+#[tokio::test]
+async fn anonymous_share_client_resolves_token_pages_and_share_cancelled() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/token"))
+        .and(header("origin", "https://pan.quark.cn"))
+        .and(header("referer", "https://pan.quark.cn/"))
+        .and(body_partial_json(
+            json!({ "pwd_id": "abc123", "passcode": "1234" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "stoken": "st-token-1" }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/share/sharepage/detail"))
+        .and(query_param("pwd_id", "abc123"))
+        .and(query_param("stoken", "st-token-1"))
+        .and(query_param("pdir_fid", "0"))
+        .and(query_param("_page", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": {
+                "list": [
+                    {
+                        "fid": "dir001",
+                        "file_name": "Season &amp; 01",
+                        "size": 0,
+                        "share_fid_token": "tok-dir",
+                        "dir": true,
+                        "file": false
+                    },
+                    {
+                        "fid": "file001",
+                        "file_name": "Inception.2010.mkv",
+                        "size": 4096,
+                        "share_fid_token": "tok-file-1",
+                        "dir": false,
+                        "file": true,
+                        "md5": ""
+                    }
+                ]
+            },
+            "metadata": { "_total": 2, "_size": 100, "_page": 1 }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/token"))
+        .and(body_partial_json(json!({ "pwd_id": "cancelled" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 404,
+            "code": 41012,
+            "message": "share cancelled"
+        })))
+        .mount(&server)
+        .await;
+
+    let client = QuarkShareClient::new(&server.uri());
+    let stoken = client.get_share_stoken("abc123", "1234").await.unwrap();
+    assert_eq!(stoken, "st-token-1");
+
+    let entries = client
+        .list_share_files("abc123", "1234", &stoken, "0")
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries[0].is_dir);
+    assert_eq!(entries[0].file_name, "Season & 01");
+    assert!(!entries[1].is_dir);
+    assert_eq!(entries[1].fid, "file001");
+    assert_eq!(entries[1].share_fid_token, "tok-file-1");
+    assert_eq!(entries[1].md5, None);
+
+    let err = client.get_share_stoken("cancelled", "").await.unwrap_err();
+    assert!(matches!(err, RequestError::ShareCancelled(_)));
+}
+
+#[tokio::test]
+async fn web_client_rotates_puus_persists_web_session_and_handles_crud_and_share_save() {
+    let server = MockServer::start().await;
+    let cache_dir = TempCacheDir::new();
+
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/file/sort"))
+        .and(query_param("pdir_fid", "0"))
+        .and(header("cookie", "uid=1; __puus=old_puus"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("set-cookie", "__puus=rotated_puus; Path=/; HttpOnly")
+                .set_body_json(json!({
+                    "status": 200,
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            { "fid": "d1", "file_name": "Movies", "size": 0, "file": false, "dir": true },
+                            { "fid": "f1", "file_name": "Demo.mkv", "size": 1000, "file": true, "dir": false }
+                        ]
+                    },
+                    "metadata": { "_total": 2, "_size": 100, "_page": 1 }
+                })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/file"))
+        .and(header("cookie", "uid=1; __puus=rotated_puus"))
+        .and(body_partial_json(
+            json!({ "pdir_fid": "0", "file_name": "NewDir" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "fid": "new_dir_fid" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/file"))
+        .and(body_partial_json(json!({ "file_name": "ConflictDir" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 400,
+            "code": 23008,
+            "message": "file is doloading[同名冲突]"
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/file/rename"))
+        .and(body_partial_json(
+            json!({ "fid": "saved_fid_1", "file_name": "Renamed.mkv" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": {}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/file/delete"))
+        .and(body_partial_json(
+            json!({ "action_type": 1, "filelist": ["saved_fid_1"] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "finish": true, "task_id": "" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/token"))
+        .and(body_partial_json(
+            json!({ "pwd_id": "share99", "passcode": "pass" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "stoken": "st-99" }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/save"))
+        .and(body_partial_json(json!({
+            "fid_list": ["src_fid"],
+            "fid_token_list": ["src_tok"],
+            "to_pdir_fid": "new_dir_fid",
+            "pwd_id": "share99",
+            "stoken": "st-99"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "task_id": "task-42" }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/task"))
+        .and(query_param("task_id", "task-42"))
+        .and(query_param("retry_index", "0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "status": 1 }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/task"))
+        .and(query_param("task_id", "task-42"))
+        .and(query_param("retry_index", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": {
+                "status": 2,
+                "save_as": { "save_as_top_fids": ["saved_fid_1"] }
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let download_url = format!("{}/cdn/sub.srt", server.uri());
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/file/download"))
+        .and(body_partial_json(json!({ "fids": ["sub_fid"] })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": [{ "fid": "sub_fid", "download_url": download_url }]
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/cdn/sub.srt"))
+        .and(header("cookie", "uid=1; __puus=rotated_puus"))
+        .and(header("referer", "https://pan.quark.cn/"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string("1\n00:00:01,000 --> 00:00:02,000\nHi\n"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = QuarkDriveClient::new(
+        "uid=1; __puus=old_puus",
+        "",
+        "",
+        cache_dir.as_str(),
+        mock_bases(&server),
+    )
+    .with_task_poll_interval(Duration::from_millis(5));
+
+    let root = client.list_files("0").await.unwrap();
+    assert_eq!(root.len(), 2);
+    assert!(cache_dir.path.join(WEB_SESSION_CACHE_FILE).exists());
+    assert_eq!(
+        client.effective_cookie().await.as_deref(),
+        Some("uid=1; __puus=rotated_puus")
+    );
+
+    let dir_id = client.mkdir("0", "NewDir").await.unwrap();
+    assert_eq!(dir_id, "new_dir_fid");
+
+    let conflict = client.mkdir("0", "ConflictDir").await.unwrap_err();
+    assert!(matches!(conflict, RequestError::AlreadyExists));
+
+    let saved_fid = client
+        .save_share_file("share99", "pass", "src_fid", "src_tok", &dir_id)
+        .await
+        .unwrap();
+    assert_eq!(saved_fid, "saved_fid_1");
+
+    client.rename(&saved_fid, "Renamed.mkv").await.unwrap();
+    client.trash_files(&[saved_fid]).await.unwrap();
+
+    let sub_path = cache_dir.path.join("downloaded.srt");
+    client
+        .download_file_to_path("sub_fid", sub_path.to_str().unwrap())
+        .await
+        .unwrap();
+    assert!(fs::read_to_string(&sub_path).unwrap().contains("Hi"));
+
+    // Updating config cookie invalidates old rotated web_session.json
+    let reloaded = QuarkDriveClient::new(
+        "uid=2; __puus=brand_new",
+        "",
+        "",
+        cache_dir.as_str(),
+        mock_bases(&server),
+    );
+    assert_eq!(
+        reloaded.effective_cookie().await.as_deref(),
+        Some("uid=2; __puus=brand_new")
+    );
+}
+
+#[tokio::test]
+async fn tv_qr_auth_refresh_302_download_and_half_authorized_isolation() {
+    let server = MockServer::start().await;
+    let cache_dir = TempCacheDir::new();
+
+    Mock::given(method("GET"))
+        .and(path("/oauth/authorize"))
+        .and(header_exists("x-pan-tm"))
+        .and(header_exists("x-pan-token"))
+        .and(header_exists("x-pan-client-id"))
+        .and(query_param("qrcode", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "qr_data": "QUJDREVGRw==",
+            "query_token": "qt-1"
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/oauth/code"))
+        .and(query_param("query_token", "qt-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "code": "auth-code-1"
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/quarkdrive/token"))
+        .and(body_partial_json(json!({ "code": "auth-code-1" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 200,
+            "message": "ok",
+            "data": {
+                "status": 200,
+                "errno": 0,
+                "access_token": "tv-access-1",
+                "refresh_token": "tv-refresh-1",
+                "expires_in": 3600
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/quarkdrive/token"))
+        .and(body_partial_json(
+            json!({ "refresh_token": "tv-refresh-1" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 200,
+            "message": "ok",
+            "data": {
+                "status": 200,
+                "errno": 0,
+                "access_token": "tv-access-2",
+                "refresh_token": "tv-refresh-2",
+                "expires_in": 7200
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .and(query_param("method", "user_info"))
+        .and(query_param("access_token", "tv-access-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "data": { "nickname": "QuarkTester" }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "list"))
+        .and(query_param("parent_fid", "0"))
+        .and(query_param("access_token", "tv-access-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "data": {
+                "total_count": 1,
+                "files": [
+                    { "fid": "tv_f1", "parent_fid": "0", "filename": "Movie.mkv", "size": 999, "isdir": 0 }
+                ]
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    // First download call returns token-invalid -> auto refresh -> second call succeeds
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "download"))
+        .and(query_param("fid", "tv_f1"))
+        .and(query_param("access_token", "tv-access-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": -1,
+            "errno": 10001,
+            "error_info": "invalid access token"
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "download"))
+        .and(query_param("fid", "tv_f1"))
+        .and(query_param("access_token", "tv-access-2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "data": {
+                "fid": "tv_f1",
+                "file_name": "Movie.mkv",
+                "size": 999,
+                "download_url": "https://cdn.quark.cn/direct/Movie.mkv?Expires=1900000000"
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    // TV-token-only client (no cookie)
+    let client = QuarkDriveClient::new("", "", "", cache_dir.as_str(), mock_bases(&server));
+    assert!(!client.has_cookie_sync());
+
+    let qr = client.start_qr_session().await.unwrap();
+    assert_eq!(qr.qrcode_data_url, "data:image/jpeg;base64,QUJDREVGRw==");
+
+    let polled = client.poll_qr_session(&qr.session_id).await.unwrap();
+    assert_eq!(
+        polled,
+        QuarkQrSessionOutcome::Confirmed { has_cookie: false }
+    );
+    assert!(cache_dir.path.join(TV_TOKEN_CACHE_FILE).exists());
+
+    let info = client.tv_user_info().await.unwrap();
+    assert_eq!(info.nickname, "QuarkTester");
+
+    // Listing falls back to TV OpenAPI when cookie is absent
+    let tv_files = client.list_files("0").await.unwrap();
+    assert_eq!(tv_files.len(), 1);
+    assert_eq!(tv_files[0].fid, "tv_f1");
+
+    // Write operations fail with actionable cookie error
+    let mkdir_err = client.mkdir("0", "Blocked").await.unwrap_err();
+    assert!(matches!(mkdir_err, RequestError::BadRequest(_)));
+    assert!(mkdir_err.to_string().contains("Cookie"));
+
+    // Download URL triggers auto-refresh on errno 10001 and returns header-free 302 URL
+    let dl = client.get_tv_download_url("tv_f1").await.unwrap();
+    assert_eq!(
+        dl,
+        "https://cdn.quark.cn/direct/Movie.mkv?Expires=1900000000"
+    );
+
+    // Redaction hides sensitive tokens
+    let redacted = client
+        .redact_sensitive("failed access_token=tv-access-2 refresh=tv-refresh-2")
+        .await;
+    assert!(!redacted.contains("tv-access-2"));
+    assert!(!redacted.contains("tv-refresh-2"));
+
+    // clear_token_cache removes both cache files
+    client.clear_token_cache().await.unwrap();
+    assert!(!cache_dir.path.join(TV_TOKEN_CACHE_FILE).exists());
+}
+
+#[tokio::test]
+async fn superseded_cookie_snapshot_cannot_overwrite_or_delete_new_web_session_cache() {
+    let server = MockServer::start().await;
+    let cache_dir = TempCacheDir::new();
+
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/file/sort"))
+        .and(header("cookie", "uid=new; __puus=new1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("set-cookie", "__puus=new2; Path=/")
+                .set_body_json(json!({
+                    "status": 200,
+                    "code": 0,
+                    "data": { "list": [] },
+                    "metadata": { "_total": 0 }
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/file/sort"))
+        .and(header("cookie", "uid=old; __puus=old1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("set-cookie", "__puus=stale_puus; Path=/")
+                .set_body_json(json!({
+                    "status": 401,
+                    "code": 31001,
+                    "message": "expired"
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    let old_client = QuarkDriveClient::new(
+        "uid=old; __puus=old1",
+        "",
+        "",
+        cache_dir.as_str(),
+        mock_bases(&server),
+    );
+    let new_client = old_client.clone_with_cookie("uid=new; __puus=new1");
+
+    // New snapshot rotates and writes web_session.json
+    new_client.list_files_web("0").await.unwrap();
+    let web_cache = cache_dir.path.join(WEB_SESSION_CACHE_FILE);
+    assert!(fs::read_to_string(&web_cache).unwrap().contains("new2"));
+
+    // In-flight request on old snapshot gets Set-Cookie + 401: must NOT touch disk web_session.json
+    let err = old_client.list_files_web("0").await.unwrap_err();
+    assert!(matches!(err, RequestError::Unauthorized));
+    let persisted = fs::read_to_string(&web_cache).unwrap();
+    assert!(persisted.contains("uid=new; __puus=new2"), "{persisted}");
+}

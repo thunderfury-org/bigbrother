@@ -42,7 +42,11 @@ impl TransferWorkflow {
                     remote_path,
                     is_dir: false,
                     size: media_file.video.size,
-                    hash: Some(media_file.video.hash.clone()),
+                    hash: media_file
+                        .video
+                        .hash
+                        .has_value()
+                        .then(|| media_file.video.hash.clone()),
                     provider_meta_json,
                 },
                 library_file: LibraryFileMetadataInput {
@@ -118,7 +122,7 @@ impl TransferWorkflow {
                     remote_path,
                     is_dir: false,
                     size: subtitle.size,
-                    hash: Some(subtitle.hash.clone()),
+                    hash: subtitle.hash.has_value().then(|| subtitle.hash.clone()),
                     provider_meta_json,
                 },
                 library_file: LibraryFileMetadataInput {

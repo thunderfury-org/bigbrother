@@ -17,7 +17,8 @@ pub(crate) fn collect_pan123_directory_entries(
             child_dirs.push((file.file_id, child_share_path(parent_path, &file.file_name)));
         } else {
             raw_files.push(RawFile {
-                id: Some(file.file_id),
+                id: Some(file.file_id.to_string()),
+                source_file_token: None,
                 name: file.file_name.to_owned(),
                 hash: file.etag.as_str().into(),
                 size: file.size,
@@ -42,7 +43,10 @@ pub(crate) fn collect_pan115_directory_entries(
                 id: entry
                     .fid
                     .as_deref()
-                    .and_then(|s| s.trim().parse::<i64>().ok()),
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                source_file_token: None,
                 name: entry.name.to_owned(),
                 hash: entry.sha.as_deref().unwrap_or_default().into(),
                 size: entry.size,
@@ -116,7 +120,7 @@ mod tests {
             vec![("child".into(), "/root/dir".into())]
         );
         assert_eq!(collected.raw_files.len(), 1);
-        assert_eq!(collected.raw_files[0].id, None);
+        assert_eq!(collected.raw_files[0].id.as_deref(), Some("file"));
         assert_eq!(collected.raw_files[0].name, "subtitle.srt");
 
         let numeric = vec![pan115::FileEntry {
@@ -127,6 +131,6 @@ mod tests {
             sha: Some("sha1".into()),
         }];
         let collected_num = collect_pan115_directory_entries(&numeric, "/root");
-        assert_eq!(collected_num.raw_files[0].id, Some(7001));
+        assert_eq!(collected_num.raw_files[0].id.as_deref(), Some("7001"));
     }
 }

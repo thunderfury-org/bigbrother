@@ -3,6 +3,7 @@
   import SecretField from '../SecretField.svelte';
   import {
     DEFAULT_AUTH_SERVER_BASE_URL,
+    DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL,
     type DriveDraft,
     type SecretFieldState,
   } from '../settingsState';
@@ -241,23 +242,69 @@
       onchange={(next: SecretFieldState) => (draft.refresh_token = next)}
     />
   {:else}
-    <!-- Interim ADR-0006 (#222): Quark LibraryGateway/DriveAuthSession adapter lands in #222. -->
-    <div class="provider-guide">
-      <p class="provider-guide-copy">
-        夸克网盘目前仅支持保存配置与 Cookie；远端目录扫描、分享转存与播放直链将在后续适配完成后开放。
-      </p>
-    </div>
+    {#if isCreate}
+      <div class="provider-guide">
+        <p class="provider-guide-copy">
+          创建后可通过「扫码授权」完成夸克 TV 授权以启用原画 302 播放，并填写 <strong>网页 Cookie</strong> 以支持同源转存、目录管理与字幕下载。
+        </p>
+      </div>
+    {/if}
 
     <SecretField
       id={`${idPrefix}-cookie`}
-      label="夸克 Cookie"
+      label="网页 Cookie"
       kind="secret"
       field={draft.cookie}
       error={fieldErrors.cookie}
       {disabled}
-      hint="仅写不回显；留空保持原值。"
+      hint="用于目录管理、同源分享转存与字幕下载；留空保持不变。"
       onchange={(next: SecretFieldState) => (draft.cookie = next)}
     />
+
+    <SecretField
+      id={`${idPrefix}-refresh-token`}
+      label="TV Refresh Token"
+      kind="secret"
+      field={draft.refresh_token}
+      error={fieldErrors.refresh_token}
+      {disabled}
+      hint="可选；通常通过扫码授权自动获取，用于原画 302 播放；留空保持不变。"
+      onchange={(next: SecretFieldState) => (draft.refresh_token = next)}
+    />
+
+    <div class="s-row-2">
+      <div class="s-field">
+        <label class="s-label" for={`${idPrefix}-device-id`}>Device ID</label>
+        <input
+          id={`${idPrefix}-device-id`}
+          type="text"
+          class="s-input mono"
+          class:is-invalid={Boolean(fieldErrors.device_id)}
+          bind:value={draft.device_id}
+          {disabled}
+          placeholder="留空将在首次授权时自动生成"
+        />
+        {#if fieldErrors.device_id}
+          <p class="s-error">{fieldErrors.device_id}</p>
+        {/if}
+      </div>
+
+      <div class="s-field">
+        <label class="s-label" for={`${idPrefix}-tv-auth-url`}>TV 令牌服务地址</label>
+        <input
+          id={`${idPrefix}-tv-auth-url`}
+          type="text"
+          class="s-input mono"
+          class:is-invalid={Boolean(fieldErrors.tv_auth_server_base_url)}
+          bind:value={draft.tv_auth_server_base_url}
+          {disabled}
+          placeholder={DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL}
+        />
+        {#if fieldErrors.tv_auth_server_base_url}
+          <p class="s-error">{fieldErrors.tv_auth_server_base_url}</p>
+        {/if}
+      </div>
+    </div>
   {/if}
 {/if}
 

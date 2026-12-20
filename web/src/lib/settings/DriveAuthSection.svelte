@@ -94,9 +94,8 @@
         <Skeleton width="100%" height="2.25rem" />
       </div>
     {:else if authUnsupported}
-      <!-- Interim ADR-0006 (#222): quark DriveAuthSession probes land in #222; keep notice honest until then. -->
       <div class="auth-guidance">
-        当前网盘类型尚未接入在线授权与目录适配；凭据已保存至配置，待对应网盘服务适配完成后可在此验证授权状态。
+        当前网盘类型暂不支持在线授权验证。
       </div>
     {:else}
       {#if driveAuthError && !driveAuth?.last_check?.error}
@@ -104,7 +103,7 @@
       {/if}
 
       {#if driveAuth}
-        <dl class="telemetry-grid" class:is-quad={provider === 'pan115'}>
+        <dl class="telemetry-grid" class:is-quad={provider === 'pan115' || provider === 'quark'}>
           <div class="telemetry-cell">
             <dt>令牌过期时间</dt>
             <dd class="mono tabular-nums">{formatDriveTimestamp(driveAuth.expires_at)}</dd>
@@ -113,7 +112,7 @@
             <dt>Refresh Token</dt>
             <dd>{driveAuth.has_refresh_token ? '已持有' : '未持有'}</dd>
           </div>
-          {#if provider === 'pan115'}
+          {#if provider === 'pan115' || provider === 'quark'}
             <div class="telemetry-cell">
               <dt>Cookie 状态</dt>
               <dd>{driveAuth.has_cookie ? '已就绪' : '未配置'}</dd>
@@ -154,6 +153,8 @@
           <div class="auth-guidance">
             {#if provider === 'pan115'}
               尚未完成 115 授权。点击下方「扫码授权」一键登录，或在右侧展开凭据手动填写。
+            {:else if provider === 'quark'}
+              尚未完成夸克授权。点击下方「扫码授权」完成 TV 播放授权，并在右侧展开凭据填写网页 Cookie 以启用转存。
             {:else}
               请在右侧填写并保存网盘凭据，再执行连接测试或授权。
             {/if}
@@ -163,7 +164,7 @@
 
       <div class="auth-actions-row">
         <div class="auth-actions-primary">
-          {#if provider === 'pan115'}
+          {#if provider === 'pan115' || provider === 'quark'}
             <button
               type="button"
               class={!driveAuth?.credentials_configured && !dirty ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
@@ -234,11 +235,12 @@
         <p class="s-dirty-lock-hint">凭据有未保存更改，请先保存后再测试或重新授权</p>
       {/if}
 
-      {#if provider === 'pan115'}
+      {#if provider === 'pan115' || provider === 'quark'}
         <DriveQrAuthPanel
           bind:this={qrPanel}
           {driveId}
           {driveLabel}
+          {provider}
           disabled={authActionDisabled}
           bind:loading={qrLoading}
           bind:open={qrOpen}

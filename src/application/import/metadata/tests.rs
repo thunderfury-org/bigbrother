@@ -4,6 +4,7 @@ use crate::domain::share::{FileHash, RawFile};
 fn raw_file(name: &str, path: &str) -> RawFile {
     RawFile {
         id: None,
+        source_file_token: None,
         name: name.to_string(),
         hash: FileHash::Md5("hash".to_string()),
         size: 1,

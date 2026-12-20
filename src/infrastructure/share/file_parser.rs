@@ -168,6 +168,7 @@ fn raw_files_from_resource_with_context(
 
             RawFile {
                 id: None,
+                source_file_token: None,
                 name: name.to_owned(),
                 hash: file.hash.as_str().into(),
                 size: file.size,
