@@ -61,6 +61,7 @@ pub async fn on_process_media_sources(
         Ok(files) => files,
         Err(err) if !err.is_retryable() => {
             warn!(error = %err, "skipping permanent error");
+            cleanup_staged_document(&handler.document_stage, staged_document_key).await;
             send_import_error(
                 &handler.notify_service,
                 source_context.as_ref(),
@@ -69,7 +70,6 @@ pub async fn on_process_media_sources(
                 &err,
             )
             .await;
-            cleanup_staged_document(&handler.document_stage, staged_document_key).await;
             return Ok(());
         }
         Err(err) => return Err(err),
@@ -92,6 +92,7 @@ pub async fn on_process_media_sources(
             return Err(err);
         }
     };
+    cleanup_staged_document(&handler.document_stage, staged_document_key).await;
     deliver_observation_notice(
         &handler.notify_service,
         source_context.as_ref(),
@@ -100,7 +101,6 @@ pub async fn on_process_media_sources(
         notice,
     )
     .await;
-    cleanup_staged_document(&handler.document_stage, staged_document_key).await;
     Ok(())
 }
 
