@@ -201,7 +201,11 @@ mod tests {
             .unwrap();
         assert_eq!(quark_result.len(), 1);
         assert_eq!(quark_result[0].id.as_deref(), Some("qfid1"));
-        assert_eq!(quark_result[0].source_file_token.as_deref(), Some("qtok1"));
+        let decoded =
+            quark::decode_share_file_token(quark_result[0].source_file_token.as_deref().unwrap());
+        assert_eq!(decoded.stoken, "stoken");
+        assert_eq!(decoded.fid_token, "qtok1");
+        assert_eq!(decoded.pdir_fid.as_deref(), Some("0"));
         assert_eq!(quark_result[0].name, "QuarkMovie.mkv");
     }
 

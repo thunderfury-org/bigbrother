@@ -12,7 +12,8 @@ use crate::{
         DownloadUrlRequest, DownloadUrlSource, LibraryGateway, ShareSaveFileRequest,
     },
     domain::share::FileHash,
-    infrastructure::client::quark::{QuarkBaseUrls, QuarkDriveClient},
+    error::AppError,
+    infrastructure::client::quark::{QuarkBaseUrls, QuarkDriveClient, encode_share_file_token},
 };
 
 fn mock_bases(server: &MockServer) -> QuarkBaseUrls {
@@ -359,5 +360,107 @@ async fn same_name_share_save_skips_rename_and_trash_invalidates_dir_cache() {
         .unwrap()
         .unwrap();
     assert_eq!(saved.remote_file_id, "saved_same");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn gateway_reuses_paired_stoken_and_maps_403_41020_without_invalidating_session() {
+    let server = MockServer::start().await;
+
+    // Must NOT request a fresh /token when source_file_token carries paired stoken
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/token"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/save"))
+        .and(body_partial_json(json!({
+            "fid_list": ["src_paired"],
+            "fid_token_list": ["tok_paired"],
+            "stoken": "st_paired"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "task_id": "t_paired" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/1/clouddrive/task"))
+        .and(query_param("task_id", "t_paired"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "code": 0,
+            "data": { "status": 2, "save_as": { "save_as_top_fids": ["saved_paired"] } }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/1/clouddrive/share/sharepage/save"))
+        .and(body_partial_json(json!({
+            "fid_list": ["src_41020"],
+            "fid_token_list": ["tok_bad"],
+            "stoken": "st_bad"
+        })))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "status": 403,
+            "code": 41020,
+            "message": "转存文件token校验异常[src_41020 token校验异常]"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let gw = QuarkLibraryGateway::new(
+        QuarkDriveClient::new("uid=1; __puus=ok", "", "", "", mock_bases(&server))
+            .with_task_poll_interval(Duration::from_millis(5)),
+    );
+
+    let saved = gw
+        .save_from_share_with_meta(&ShareSaveFileRequest {
+            share_url: "https://pan.quark.cn/s/qpaired".to_owned(),
+            source_file_id: Some("src_paired".to_owned()),
+            source_file_token: encode_share_file_token("st_paired", "tok_paired", None),
+            source_file_name: Some("Show.S01E01.mp4".to_owned()),
+            target_parent_dir_id: "0".to_owned(),
+            target_file_name: "Show.S01E01.mp4".to_owned(),
+            hash: FileHash::Md5(String::new()),
+            size: 100,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.remote_file_id, "saved_paired");
+
+    let err = gw
+        .save_from_share_with_meta(&ShareSaveFileRequest {
+            share_url: "https://pan.quark.cn/s/qpaired".to_owned(),
+            source_file_id: Some("src_41020".to_owned()),
+            source_file_token: encode_share_file_token("st_bad", "tok_bad", None),
+            source_file_name: Some("Show.S01E02.mp4".to_owned()),
+            target_parent_dir_id: "0".to_owned(),
+            target_file_name: "Show.S01E02.mp4".to_owned(),
+            hash: FileHash::Md5(String::new()),
+            size: 100,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AppError::ExternalService(_, false)),
+        "expected ExternalService(false) instead of Unauthorized: {err:?}"
+    );
+    assert!(err.to_string().contains("41020"));
+    assert!(
+        gw.is_share_save_ready(),
+        "403/41020 must not mark Quark cookie session unavailable"
+    );
     server.verify().await;
 }

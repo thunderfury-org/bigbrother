@@ -3,7 +3,7 @@ use url::Url;
 use crate::{
     domain::share::{FileHash, RawFile},
     error::{AppError, AppResult},
-    infrastructure::client::quark::{QuarkShareClient, QuarkShareEntry},
+    infrastructure::client::quark::{QuarkShareClient, QuarkShareEntry, encode_share_file_token},
 };
 
 use super::traversal::{DirectoryEntries, ShareTraversal, child_share_path};
@@ -198,7 +198,12 @@ impl<S: QuarkShareSource> QuarkShareService<S> {
                 .share_source
                 .list_share_files(&parts.pwd_id, &parts.passcode, &stoken, &pdir_fid)
                 .await?;
-            traversal.extend(collect_quark_directory_entries(&entries, &parent_path));
+            traversal.extend(collect_quark_directory_entries(
+                &entries,
+                &stoken,
+                &pdir_fid,
+                &parent_path,
+            ));
         }
 
         Ok(traversal.into_raw_files())
@@ -207,6 +212,8 @@ impl<S: QuarkShareSource> QuarkShareService<S> {
 
 pub(crate) fn collect_quark_directory_entries(
     entries: &[QuarkShareEntry],
+    stoken: &str,
+    pdir_fid: &str,
     parent_path: &str,
 ) -> DirectoryEntries<String> {
     let mut child_dirs = Vec::new();
@@ -219,10 +226,13 @@ pub(crate) fn collect_quark_directory_entries(
                 child_share_path(parent_path, &entry.file_name),
             ));
         } else {
-            let token = entry.share_fid_token.trim();
             raw_files.push(RawFile {
                 id: Some(entry.fid.clone()),
-                source_file_token: (!token.is_empty()).then(|| token.to_owned()),
+                source_file_token: encode_share_file_token(
+                    stoken,
+                    &entry.share_fid_token,
+                    Some(pdir_fid),
+                ),
                 name: entry.file_name.clone(),
                 hash: FileHash::Md5(entry.md5.clone().unwrap_or_default()),
                 size: entry.size,
@@ -240,7 +250,10 @@ mod tests {
     use url::Url;
 
     use super::{QuarkShareParts, QuarkShareService, QuarkShareSource, parse_share_parts};
-    use crate::{error::AppResult, infrastructure::client::quark::QuarkShareEntry};
+    use crate::{
+        error::AppResult,
+        infrastructure::client::quark::{QuarkShareEntry, decode_share_file_token},
+    };
 
     #[test]
     fn parses_basic_password_and_fragment_subdir_quark_urls() {
@@ -377,12 +390,18 @@ mod tests {
 
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].id.as_deref(), Some("fid_hashless"));
-        assert_eq!(files[0].source_file_token.as_deref(), Some("tok_a"));
+        let tok0 = decode_share_file_token(files[0].source_file_token.as_deref().unwrap());
+        assert_eq!(tok0.stoken, "st-1");
+        assert_eq!(tok0.fid_token, "tok_a");
+        assert_eq!(tok0.pdir_fid.as_deref(), Some("dir1"));
         assert_eq!(files[0].path, "/Movies");
         assert!(!files[0].hash.has_value());
 
         assert_eq!(files[1].id.as_deref(), Some("fid_with_md5"));
-        assert_eq!(files[1].source_file_token.as_deref(), Some("tok_b"));
+        let tok1 = decode_share_file_token(files[1].source_file_token.as_deref().unwrap());
+        assert_eq!(tok1.stoken, "st-1");
+        assert_eq!(tok1.fid_token, "tok_b");
+        assert_eq!(tok1.pdir_fid.as_deref(), Some("dir1"));
         assert!(files[1].hash.has_value());
     }
 
