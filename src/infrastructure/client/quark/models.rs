@@ -375,8 +375,28 @@ pub(super) fn map_http_status_error(
     body: &str,
     secrets: &[&str],
 ) -> RequestError {
+    map_http_status_error_inner(status, url, body, secrets, true)
+}
+
+pub(super) fn map_web_http_status_error(
+    status: StatusCode,
+    url: &str,
+    body: &str,
+    secrets: &[&str],
+) -> RequestError {
+    map_http_status_error_inner(status, url, body, secrets, false)
+}
+
+fn map_http_status_error_inner(
+    status: StatusCode,
+    url: &str,
+    body: &str,
+    secrets: &[&str],
+    treat_all_403_as_unauthorized: bool,
+) -> RequestError {
     if status == StatusCode::UNAUTHORIZED
-        || (status == StatusCode::FORBIDDEN && is_web_auth_error_message(body))
+        || (status == StatusCode::FORBIDDEN
+            && (treat_all_403_as_unauthorized || is_web_auth_error_message(body)))
     {
         return RequestError::Unauthorized;
     }

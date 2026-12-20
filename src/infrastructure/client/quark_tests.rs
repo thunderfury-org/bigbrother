@@ -16,7 +16,10 @@ use wiremock::{
 use super::{
     QuarkBaseUrls, QuarkDriveClient, QuarkQrSessionOutcome, QuarkShareClient, TV_TOKEN_CACHE_FILE,
     WEB_SESSION_CACHE_FILE, decode_valid_md5, encode_share_file_token,
-    models::{map_http_status_error, map_web_api_error, md5_hex, merge_cookie_value},
+    models::{
+        map_http_status_error, map_web_api_error, map_web_http_status_error, md5_hex,
+        merge_cookie_value,
+    },
 };
 use crate::infrastructure::client::RequestError;
 
@@ -1061,7 +1064,7 @@ fn quark_403_classification_distinguishes_business_errors_from_login_errors() {
     let auth_code = map_web_api_error(200, 31001, "require login", "/file/sort");
     assert!(matches!(auth_code, RequestError::Unauthorized));
 
-    let raw_403 = map_http_status_error(
+    let raw_403 = map_web_http_status_error(
         StatusCode::FORBIDDEN,
         "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/save",
         "Forbidden by gateway",
@@ -1069,11 +1072,19 @@ fn quark_403_classification_distinguishes_business_errors_from_login_errors() {
     );
     assert!(matches!(raw_403, RequestError::Other(ref msg) if msg.contains("http 403")));
 
-    let raw_403_login = map_http_status_error(
+    let raw_403_login = map_web_http_status_error(
         StatusCode::FORBIDDEN,
         "https://drive-pc.quark.cn/1/clouddrive/file/sort",
         "未登录，请重新登录",
         &[],
     );
     assert!(matches!(raw_403_login, RequestError::Unauthorized));
+
+    let tv_403 = map_http_status_error(
+        StatusCode::FORBIDDEN,
+        "http://api.extscreen.com/quarkdrive/token",
+        "invalid refresh_token",
+        &[],
+    );
+    assert!(matches!(tv_403, RequestError::Unauthorized));
 }

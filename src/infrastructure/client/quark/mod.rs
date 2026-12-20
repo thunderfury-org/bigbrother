@@ -30,7 +30,7 @@ use models::{
     TaskStartData, TaskStatusData, TvDownloadData, TvEnvelope, TvFilesData, TvUserInfoData,
     WebDownloadItem, WebEnvelope, decode_valid_md5, extract_set_cookie_value, is_tv_token_invalid,
     map_http_status_error, map_reqwest_error, map_tv_api_error, map_web_api_error,
-    unescape_basic_html_entities,
+    map_web_http_status_error, unescape_basic_html_entities,
 };
 
 use super::{RequestError, RequestResult};
@@ -159,7 +159,7 @@ impl QuarkShareClient {
             return Ok(data.stoken);
         }
         if !status.is_success() {
-            return Err(map_http_status_error(status, &url, &text, &[]));
+            return Err(map_web_http_status_error(status, &url, &text, &[]));
         }
         Err(RequestError::Other(
             "failed to decode quark share/sharepage/token response".to_owned(),
@@ -215,7 +215,7 @@ impl QuarkShareClient {
                 Ok(v) => v,
                 Err(err) => {
                     if !status.is_success() {
-                        return Err(map_http_status_error(status, &url, &text, &[]));
+                        return Err(map_web_http_status_error(status, &url, &text, &[]));
                     }
                     return Err(RequestError::Other(format!(
                         "decode quark share detail failed: {err}"
@@ -507,7 +507,7 @@ impl QuarkDriveClient {
         }
 
         if !status.is_success() {
-            let err = map_http_status_error(status, &url, &text, &secrets);
+            let err = map_web_http_status_error(status, &url, &text, &secrets);
             if matches!(err, RequestError::Unauthorized) {
                 self.invalidate_web_session().await;
             }
@@ -1014,7 +1014,7 @@ impl QuarkDriveClient {
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            return Err(map_http_status_error(
+            return Err(map_web_http_status_error(
                 status,
                 &download_url,
                 &body,
