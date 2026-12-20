@@ -13,8 +13,8 @@ use super::{
     QUARK_TV_DEVICE_GPU, QUARK_TV_DEVICE_MODEL, QUARK_TV_DEVICE_NAME, QUARK_TV_PLATFORM,
     QUARK_TV_SIGN_KEY, QUARK_TV_UA, QuarkDriveClient, TV_TOKEN_CACHE_FILE, WEB_SESSION_CACHE_FILE,
     models::{
-        TvAuthorizeResp, TvCodeResp, TvTokenServerResp, map_http_status_error, map_reqwest_error,
-        map_tv_api_error, md5_hex, merge_cookie_value,
+        TvAuthorizeResp, TvCodeResp, TvTokenServerResp, is_tv_qr_expired, is_tv_qr_waiting,
+        map_http_status_error, map_reqwest_error, map_tv_api_error, md5_hex, merge_cookie_value,
     },
 };
 use crate::infrastructure::client::{
@@ -677,23 +677,49 @@ impl QuarkDriveClient {
                 &[],
             )
             .await?;
-        if !status.is_success() {
-            return Err(map_http_status_error(status, &url, &text, &[]));
-        }
-
-        let parsed: TvCodeResp = serde_json::from_str(&text)
-            .map_err(|e| RequestError::Other(format!("decode quark oauth/code failed: {e}")))?;
+        let parsed = match serde_json::from_str::<TvCodeResp>(&text) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                if !status.is_success() {
+                    return Err(map_http_status_error(status, &url, &text, &[]));
+                }
+                return Err(RequestError::Other(format!(
+                    "decode quark oauth/code failed: {err}"
+                )));
+            }
+        };
 
         if parsed.errno != 0 || parsed.code.trim().is_empty() {
-            let lower = parsed.error_info.to_ascii_lowercase();
-            if lower.contains("expire") || parsed.error_info.contains("过期") {
+            if is_tv_qr_expired(&parsed.error_info) {
                 let mut sessions = self.qr_sessions.lock().await;
                 if let Some(entry) = sessions.get_mut(session_id) {
                     entry.completed = Some(QuarkQrSessionOutcome::Expired);
                 }
                 return Ok(QuarkQrSessionOutcome::Expired);
             }
-            return Ok(QuarkQrSessionOutcome::Waiting);
+            if is_tv_qr_waiting(parsed.errno, &parsed.error_info)
+                || (status.is_success() && parsed.errno == 0)
+            {
+                return Ok(QuarkQrSessionOutcome::Waiting);
+            }
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+                return Err(map_http_status_error(status, &url, &text, &[]));
+            }
+            let effective_status = if parsed.status > 0 {
+                parsed.status
+            } else {
+                i32::from(status.as_u16())
+            };
+            return Err(map_tv_api_error(
+                effective_status,
+                parsed.errno,
+                &parsed.error_info,
+                "oauth/code",
+            ));
+        }
+
+        if !status.is_success() {
+            return Err(map_http_status_error(status, &url, &text, &[]));
         }
 
         let generation = self.auth_generation.load(Ordering::SeqCst);

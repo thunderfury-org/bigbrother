@@ -71,7 +71,7 @@
       <div class="create-drive-head">
         <div>
           <h4 class="create-drive-title">新增媒体网盘</h4>
-          <p class="create-drive-sub">支持同时挂载多个 123 云盘、115 网盘与夸克网盘实例；创建后可直接完成授权。</p>
+          <p class="create-drive-sub">支持同时挂载多个 123 云盘、115 网盘与夸克网盘实例；创建后可在网盘卡片中完成授权与测试。</p>
         </div>
         <button
           type="button"
