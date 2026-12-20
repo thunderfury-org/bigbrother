@@ -419,26 +419,42 @@ drives:
         .mount(&quark_mock)
         .await;
 
-    // 4. TV OpenAPI 302 playback mock (must be hit only ONCE across different player UAs!)
+    // 4. TV OpenAPI 302 playback mock (prefers method=streaming raw stream and must be hit only ONCE across different player UAs!)
     let expires_ts = Utc::now().timestamp() + 3600;
-    let direct_play_url =
-        format!("https://cdn.quark.cn/direct/saved_vid_1.mkv?Expires={expires_ts}");
+    let direct_play_url = format!(
+        "https://video-play-p-zb.drive.quark.cn/direct/saved_vid_1.mkv?Expires={expires_ts}"
+    );
     Mock::given(method("GET"))
         .and(path("/file"))
-        .and(query_param("method", "download"))
+        .and(query_param("method", "streaming"))
         .and(query_param("fid", "saved_vid_1"))
         .and(query_param("access_token", "at-e2e-1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "status": 200,
             "errno": 0,
             "data": {
-                "fid": "saved_vid_1",
-                "file_name": "Inception (2010).mkv",
-                "size": 2048000,
-                "download_url": direct_play_url
+                "video_info": [
+                    {
+                        "resolution": "super",
+                        "format": "matroska,webm",
+                        "trans_status": "raw",
+                        "accessable": 1,
+                        "size": 2048000,
+                        "url": direct_play_url
+                    }
+                ]
             }
         })))
         .expect(1)
+        .mount(&quark_mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "download"))
+        .and(query_param("fid", "saved_vid_1"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
         .mount(&quark_mock)
         .await;
 

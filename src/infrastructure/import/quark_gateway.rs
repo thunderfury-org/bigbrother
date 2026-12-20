@@ -123,7 +123,7 @@ impl DownloadUrlSource for QuarkLibraryGateway {
     async fn get_download_url(&self, request: &DownloadUrlRequest) -> AppResult<String> {
         match self
             .quark
-            .get_tv_download_url(&request.remote_file_id)
+            .get_tv_playback_url(&request.remote_file_id)
             .await
         {
             Ok(url) => Ok(url),

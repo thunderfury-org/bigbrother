@@ -464,3 +464,79 @@ async fn gateway_reuses_paired_stoken_and_maps_403_41020_without_invalidating_se
     );
     server.verify().await;
 }
+
+#[tokio::test]
+async fn gateway_get_download_url_prefers_tv_raw_streaming_url() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/quarkdrive/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 200,
+            "message": "ok",
+            "data": {
+                "status": 200,
+                "errno": 0,
+                "access_token": "at_stream_1",
+                "refresh_token": "rt_stream_1",
+                "expires_in": 3600
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "streaming"))
+        .and(query_param("fid", "fid_stream"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "data": {
+                "video_info": [
+                    {
+                        "resolution": "super",
+                        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+                        "trans_status": "raw",
+                        "accessable": 1,
+                        "size": 1_316_928_735,
+                        "url": "https://video-play-p-zb.drive.quark.cn/direct.mp4?sp=332"
+                    }
+                ]
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "download"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let gw = QuarkLibraryGateway::new(QuarkDriveClient::new(
+        "",
+        "rt_stream_1",
+        "dev_q1",
+        "",
+        mock_bases(&server),
+    ));
+
+    let url = gw
+        .get_download_url(&DownloadUrlRequest {
+            drive_id: "quark-main".to_owned(),
+            remote_file_id: "fid_stream".to_owned(),
+            provider_meta_json: None,
+            user_agent: Some("Yamby/2.1.0.11".to_owned()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        url,
+        "https://video-play-p-zb.drive.quark.cn/direct.mp4?sp=332"
+    );
+    server.verify().await;
+}
