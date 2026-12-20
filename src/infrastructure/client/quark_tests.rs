@@ -628,3 +628,143 @@ async fn superseded_cookie_snapshot_cannot_overwrite_or_delete_new_web_session_c
     let persisted = fs::read_to_string(&web_cache).unwrap();
     assert!(persisted.contains("uid=new; __puus=new2"), "{persisted}");
 }
+
+#[tokio::test]
+async fn qr_poll_handles_http_400_unconfirmed_waiting_expired_and_fatal_errors() {
+    let server = MockServer::start().await;
+    let cache_dir = TempCacheDir::new();
+
+    Mock::given(method("GET"))
+        .and(path("/oauth/authorize"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "qr_data": "QUJDREVGRw==",
+            "query_token": "qt-wait"
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    // First poll returns real-world HTTP 400 + errno 11003 ("用户未确认授权")
+    Mock::given(method("GET"))
+        .and(path("/oauth/code"))
+        .and(query_param("query_token", "qt-wait"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "status": -1,
+            "errno": 11003,
+            "error_info": "用户未确认授权",
+            "req_id": "req-wait-1"
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    // Second poll returns HTTP 200 with authorization code
+    Mock::given(method("GET"))
+        .and(path("/oauth/code"))
+        .and(query_param("query_token", "qt-wait"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "code": "auth-code-after-wait"
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/quarkdrive/token"))
+        .and(body_partial_json(json!({ "code": "auth-code-after-wait" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 200,
+            "message": "ok",
+            "data": {
+                "status": 200,
+                "errno": 0,
+                "access_token": "tv-access-wait",
+                "refresh_token": "tv-refresh-wait",
+                "expires_in": 3600
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let client = QuarkDriveClient::new("", "", "", cache_dir.as_str(), mock_bases(&server));
+    let qr = client.start_qr_session().await.unwrap();
+
+    assert_eq!(
+        client.poll_qr_session(&qr.session_id).await.unwrap(),
+        QuarkQrSessionOutcome::Waiting
+    );
+    assert_eq!(
+        client.poll_qr_session(&qr.session_id).await.unwrap(),
+        QuarkQrSessionOutcome::Confirmed { has_cookie: false }
+    );
+
+    // HTTP 400 with expired error_info transitions cleanly to Expired
+    Mock::given(method("GET"))
+        .and(path("/oauth/authorize"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "qr_data": "QUJDREVGRw==",
+            "query_token": "qt-expired"
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/oauth/code"))
+        .and(query_param("query_token", "qt-expired"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "status": -1,
+            "errno": 11004,
+            "error_info": "二维码已过期",
+            "req_id": "req-exp-1"
+        })))
+        .mount(&server)
+        .await;
+
+    let qr_exp = client.start_qr_session().await.unwrap();
+    assert_eq!(
+        client.poll_qr_session(&qr_exp.session_id).await.unwrap(),
+        QuarkQrSessionOutcome::Expired
+    );
+
+    // HTTP 400 with non-waiting fatal errno surfaces an error instead of looping as Waiting
+    Mock::given(method("GET"))
+        .and(path("/oauth/authorize"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "qr_data": "QUJDREVGRw==",
+            "query_token": "qt-fatal"
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/oauth/code"))
+        .and(query_param("query_token", "qt-fatal"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "status": -1,
+            "errno": 10002,
+            "error_info": "invalid sign",
+            "req_id": "req-fatal-1"
+        })))
+        .mount(&server)
+        .await;
+
+    let qr_fatal = client.start_qr_session().await.unwrap();
+    let err = client
+        .poll_qr_session(&qr_fatal.session_id)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("invalid sign") && err.to_string().contains("10002"),
+        "unexpected error: {err}"
+    );
+}

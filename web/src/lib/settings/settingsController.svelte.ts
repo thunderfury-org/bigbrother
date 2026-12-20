@@ -609,6 +609,10 @@ export function createSettingsController() {
       const updated = await updateDrive(driveId, payload);
       config = updated;
       syncDrivesFromConfig(updated, true);
+      if (activeDriveModal === driveId) {
+        activeDriveModal = null;
+        writeUrlState('drives', null);
+      }
       const toast = saveSectionToast('drives', label, updated.pending_restart_sections);
       if (toast.kind === 'warning') {
         toasts.warning(toast.message);
@@ -676,8 +680,8 @@ export function createSettingsController() {
       createDriveDraft = null;
       syncDrivesFromConfig(updated, true);
       activeGroup = 'drives';
-      activeDriveModal = createdId;
-      writeUrlState('drives', createdId);
+      activeDriveModal = null;
+      writeUrlState('drives', null);
       toasts.success(`已添加网盘「${label}」，已立即生效`);
       created = true;
     } catch (err) {

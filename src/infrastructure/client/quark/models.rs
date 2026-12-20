@@ -7,6 +7,7 @@ use crate::infrastructure::client::{
 
 pub const QUARK_CODE_SHARE_CANCELLED: i32 = 41012;
 pub const QUARK_CODE_ALREADY_EXISTS: i32 = 23008;
+pub const QUARK_TV_ERRNO_QR_UNCONFIRMED: i32 = 11003;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuarkShareEntry {
@@ -153,6 +154,8 @@ pub(super) struct TvAuthorizeResp {
 #[derive(Debug, Deserialize)]
 pub(super) struct TvCodeResp {
     #[serde(default)]
+    pub status: i32,
+    #[serde(default)]
     pub errno: i32,
     #[serde(default)]
     pub error_info: String,
@@ -213,6 +216,24 @@ pub(super) struct TvDownloadData {
 pub(super) struct TvUserInfoData {
     #[serde(default)]
     pub nickname: String,
+}
+
+pub(super) fn is_tv_qr_expired(error_info: &str) -> bool {
+    let lower = error_info.trim().to_ascii_lowercase();
+    lower.contains("expire") || error_info.contains("过期") || error_info.contains("失效")
+}
+
+pub(super) fn is_tv_qr_waiting(errno: i32, error_info: &str) -> bool {
+    if errno == QUARK_TV_ERRNO_QR_UNCONFIRMED {
+        return true;
+    }
+    let lower = error_info.trim().to_ascii_lowercase();
+    error_info.contains("未确认")
+        || error_info.contains("未扫码")
+        || error_info.contains("已扫码")
+        || error_info.contains("等待")
+        || lower.contains("waiting")
+        || lower.contains("unconfirmed")
 }
 
 pub(super) fn is_tv_token_invalid(status: i32, errno: i32, error_info: &str) -> bool {

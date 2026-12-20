@@ -785,6 +785,8 @@ a.cell-title:hover {
   border-radius: 8px;
   font-size: 13px;
   font-weight: 500;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .banner-error {

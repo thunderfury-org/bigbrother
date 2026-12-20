@@ -346,8 +346,9 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
     });
     await fireEvent.click(within(createForm).getByRole('button', { name: '创建网盘' }));
 
-    // Seamlessly transitions inside modal to newly created Pan115 edit & auth view
-    await within(createDialog).findByRole('form', { name: '115 网盘 凭据' });
+    // Auto-closes modal after creating Pan115 drive and shows its card in the list
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await screen.findByTestId('drive-card-pan115-main');
     expect(createPayloads[0]).toEqual({
       id: 'pan115-main',
       name: '115 网盘',
@@ -359,8 +360,6 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
       refresh_token: { action: 'set', value: 'rt-secret-token' },
       cookie: { action: 'set', value: 'UID=u1; CID=c1; SEID=s1' },
     });
-    await fireEvent.click(within(createDialog).getByRole('button', { name: '关闭' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     // Create a Quark drive
     await fireEvent.click(screen.getByRole('button', { name: '添加网盘' }));
@@ -377,7 +376,8 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
     });
     await fireEvent.click(within(quarkCreateForm).getByRole('button', { name: '创建网盘' }));
 
-    await within(quarkDialog).findByRole('form', { name: '夸克网盘 凭据' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await screen.findByTestId('drive-card-quark-main');
     expect(createPayloads[1]).toEqual({
       id: 'quark-main',
       name: '夸克网盘',
@@ -390,7 +390,6 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
       device_id: '',
       tv_auth_server_base_url: 'http://api.extscreen.com/quarkdrive',
     });
-    await fireEvent.click(within(quarkDialog).getByRole('button', { name: '关闭' }));
 
     // Reorder pan115-main up (from index 1 to index 0) directly on card
     const pan115Card = await screen.findByTestId('drive-card-pan115-main');
@@ -578,10 +577,8 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
     await fireEvent.click(saveBtn);
     await waitFor(() => {
       expect(authFetchCount).toBe(2);
-      expect(saveBtn.disabled).toBe(true);
+      expect(screen.queryByRole('dialog')).toBeNull();
     });
-    await fireEvent.click(within(pan123Modal).getByRole('button', { name: '关闭' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     // Opening Pan115 modal & closing while dirty triggers inline discard confirmation
     const pan115Card = screen.getByTestId('drive-card-pan115-backup');
