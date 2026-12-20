@@ -1088,3 +1088,195 @@ fn quark_403_classification_distinguishes_business_errors_from_login_errors() {
     );
     assert!(matches!(tv_403, RequestError::Unauthorized));
 }
+
+#[tokio::test]
+async fn tv_playback_url_prefers_raw_streaming_and_falls_back_to_download() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/quarkdrive/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 200,
+            "message": "ok",
+            "data": {
+                "status": 200,
+                "errno": 0,
+                "access_token": "tv-access-play",
+                "refresh_token": "tv-refresh-play",
+                "expires_in": 3600
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    // 1. Streaming returns raw direct stream + transcoded m3u8 + inaccessible raw stream -> picks accessible raw direct URL without calling download
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "streaming"))
+        .and(query_param("fid", "fid_raw"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "data": {
+                "video_info": [
+                    {
+                        "resolution": "4k",
+                        "format": "mov,mp4",
+                        "trans_status": "raw",
+                        "accessable": 0,
+                        "size": 9_000_000,
+                        "url": "https://video-play-p-zb.drive.quark.cn/blocked.mp4"
+                    },
+                    {
+                        "resolution": "super",
+                        "format": "mov,mp4,m4a,3gp,3g2,mj2",
+                        "trans_status": "raw",
+                        "accessable": 1,
+                        "size": 1_316_928_735,
+                        "url": "https://video-play-p-zb.drive.quark.cn/raw.mp4?sp=332&auth_key=1900000000-0-0-abc"
+                    },
+                    {
+                        "resolution": "high",
+                        "format": "m3u8",
+                        "trans_status": "success",
+                        "accessable": 1,
+                        "size": 63_296_000,
+                        "url": "https://video-play-hp-zb.drive.quark.cn/transcoded.m3u8"
+                    }
+                ]
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "download"))
+        .and(query_param("fid", "fid_raw"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    // 2. Streaming returns only transcoded m3u8 (no raw direct stream) -> falls back to method=download
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "streaming"))
+        .and(query_param("fid", "fid_m3u8_only"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "data": {
+                "video_info": [
+                    {
+                        "resolution": "high",
+                        "format": "m3u8",
+                        "trans_status": "raw",
+                        "accessable": 1,
+                        "size": 100,
+                        "url": "https://video-play-hp-zb.drive.quark.cn/fake.m3u8?sp=100"
+                    },
+                    {
+                        "resolution": "low",
+                        "format": "mp4",
+                        "trans_status": "success",
+                        "accessable": 1,
+                        "size": 200,
+                        "url": "https://video-play-p-zb.drive.quark.cn/transcoded.mp4"
+                    }
+                ]
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "download"))
+        .and(query_param("fid", "fid_m3u8_only"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "data": {
+                "download_url": "https://dl-c-zb-u.drive.quark.cn/fallback.mkv?Expires=1900000000"
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // 3. Streaming fails with business error (e.g. non-video file) -> falls back to method=download
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "streaming"))
+        .and(query_param("fid", "fid_non_video"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 400,
+            "errno": 41008,
+            "error_info": "not a video file"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "download"))
+        .and(query_param("fid", "fid_non_video"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 200,
+            "errno": 0,
+            "data": {
+                "download_url": "https://dl-c-zb-u.drive.quark.cn/subtitle.srt?Expires=1900000000"
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = QuarkDriveClient::new("", "tv-refresh-play", "dev-1", "", mock_bases(&server));
+
+    assert_eq!(
+        client.get_tv_playback_url("fid_raw").await.unwrap(),
+        "https://video-play-p-zb.drive.quark.cn/raw.mp4?sp=332&auth_key=1900000000-0-0-abc"
+    );
+    assert_eq!(
+        client.get_tv_playback_url("fid_m3u8_only").await.unwrap(),
+        "https://dl-c-zb-u.drive.quark.cn/fallback.mkv?Expires=1900000000"
+    );
+    assert_eq!(
+        client.get_tv_playback_url("fid_non_video").await.unwrap(),
+        "https://dl-c-zb-u.drive.quark.cn/subtitle.srt?Expires=1900000000"
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn tv_playback_url_does_not_mask_unauthorized_with_download_fallback() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/quarkdrive/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "status": 401,
+            "code": 401,
+            "message": "invalid refresh_token"
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/file"))
+        .and(query_param("method", "download"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let client = QuarkDriveClient::new("", "expired-rt", "dev-1", "", mock_bases(&server));
+    let err = client.get_tv_playback_url("fid_any").await.unwrap_err();
+    assert!(matches!(err, RequestError::Unauthorized));
+    server.verify().await;
+}

@@ -269,6 +269,54 @@ pub(super) struct TvDownloadData {
 }
 
 #[derive(Debug, Deserialize)]
+pub(super) struct TvStreamingData {
+    #[serde(default)]
+    pub video_info: Vec<TvStreamingVideoItem>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct TvStreamingVideoItem {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub trans_status: String,
+    #[serde(default)]
+    pub accessable: Option<i32>,
+    #[serde(default)]
+    pub size: u64,
+}
+
+pub(super) fn select_raw_streaming_url(items: &[TvStreamingVideoItem]) -> Option<String> {
+    let mut best: Option<(&str, u64)> = None;
+    for item in items {
+        let url = item.url.trim();
+        if url.is_empty() {
+            continue;
+        }
+        if !item.trans_status.trim().eq_ignore_ascii_case("raw") {
+            continue;
+        }
+        if item.accessable.unwrap_or(1) != 1 {
+            continue;
+        }
+        if item.format.trim().eq_ignore_ascii_case("m3u8") || is_m3u8_url(url) {
+            continue;
+        }
+        if best.is_none_or(|(_, best_size)| item.size > best_size) {
+            best = Some((url, item.size));
+        }
+    }
+    best.map(|(url, _)| url.to_owned())
+}
+
+fn is_m3u8_url(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.to_ascii_lowercase().ends_with(".m3u8")
+}
+
+#[derive(Debug, Deserialize)]
 pub(super) struct TvUserInfoData {
     #[serde(default)]
     pub nickname: String,

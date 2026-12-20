@@ -27,10 +27,11 @@ use auth::{
 };
 use models::{
     MkdirData, QUARK_CODE_SHARE_TOKEN_INVALID, ShareDetailData, ShareTokenData, SortListData,
-    TaskStartData, TaskStatusData, TvDownloadData, TvEnvelope, TvFilesData, TvUserInfoData,
-    WebDownloadItem, WebEnvelope, decode_valid_md5, extract_set_cookie_value, is_tv_token_invalid,
-    map_http_status_error, map_reqwest_error, map_tv_api_error, map_web_api_error,
-    map_web_http_status_error, unescape_basic_html_entities,
+    TaskStartData, TaskStatusData, TvDownloadData, TvEnvelope, TvFilesData, TvStreamingData,
+    TvUserInfoData, WebDownloadItem, WebEnvelope, decode_valid_md5, extract_set_cookie_value,
+    is_tv_token_invalid, map_http_status_error, map_reqwest_error, map_tv_api_error,
+    map_web_api_error, map_web_http_status_error, select_raw_streaming_url,
+    unescape_basic_html_entities,
 };
 
 use super::{RequestError, RequestResult};
@@ -976,6 +977,50 @@ impl QuarkDriveClient {
             )));
         }
         Ok(data.download_url)
+    }
+
+    pub async fn get_tv_raw_streaming_url(&self, fid: &str) -> RequestResult<Option<String>> {
+        let data: TvStreamingData = self
+            .tv_request(
+                reqwest::Method::GET,
+                "/file",
+                &[
+                    ("method", "streaming"),
+                    ("group_by", "source"),
+                    ("fid", fid),
+                    ("resolution", "low,normal,high,super,2k,4k"),
+                    ("support", "dolby_vision"),
+                ],
+            )
+            .await?;
+        Ok(select_raw_streaming_url(&data.video_info))
+    }
+
+    pub async fn get_tv_playback_url(&self, fid: &str) -> RequestResult<String> {
+        match self.get_tv_raw_streaming_url(fid).await {
+            Ok(Some(url)) => Ok(url),
+            Ok(None) => {
+                tracing::debug!(
+                    fid = %fid,
+                    "quark tv streaming returned no accessible raw direct url; falling back to download"
+                );
+                self.get_tv_download_url(fid).await
+            }
+            Err(
+                err @ (RequestError::Unauthorized
+                | RequestError::TooManyRequests
+                | RequestError::Timeout(_)
+                | RequestError::ConnectError(_)),
+            ) => Err(err),
+            Err(err) => {
+                tracing::debug!(
+                    fid = %fid,
+                    error = %err,
+                    "quark tv streaming failed; falling back to download"
+                );
+                self.get_tv_download_url(fid).await
+            }
+        }
     }
 
     pub async fn get_web_download_url(&self, fid: &str) -> RequestResult<String> {
