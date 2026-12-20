@@ -13,6 +13,7 @@ pub(crate) struct QuarkShareParts {
     pub pwd_id: String,
     pub passcode: String,
     pub start_pdir_fid: String,
+    pub start_pdir_path: String,
 }
 
 pub(crate) fn parse_share_parts(url: &Url) -> Option<QuarkShareParts> {
@@ -41,32 +42,96 @@ pub(crate) fn parse_share_parts(url: &Url) -> Option<QuarkShareParts> {
         .map(|(_, value)| value.trim().to_owned())
         .unwrap_or_default();
 
-    let start_pdir_fid =
-        extract_fragment_pdir_fid(url.fragment()).unwrap_or_else(|| "0".to_owned());
+    let (start_pdir_fid, start_pdir_path) =
+        extract_fragment_pdir(url.fragment()).unwrap_or_else(|| ("0".to_owned(), String::new()));
 
     Some(QuarkShareParts {
         pwd_id,
         passcode,
         start_pdir_fid,
+        start_pdir_path,
     })
 }
 
-fn extract_fragment_pdir_fid(fragment: Option<&str>) -> Option<String> {
-    let frag = fragment?.trim();
-    let rest = frag
-        .strip_prefix("/list/share/")
-        .or_else(|| frag.strip_prefix("list/share/"))?;
-    let last_segment = rest.split('/').rev().find(|seg| !seg.trim().is_empty())?;
-    let candidate = last_segment
-        .split('-')
-        .next()
-        .unwrap_or(last_segment)
-        .trim();
-    if candidate.len() == 32 && candidate.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Some(candidate.to_owned())
-    } else {
-        None
+fn is_valid_quark_fid(candidate: &str) -> bool {
+    candidate.len() == 32 && candidate.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn parse_fragment_segment(segment: &str) -> Option<(String, Option<String>)> {
+    let trimmed = segment.trim();
+    if trimmed.is_empty() {
+        return None;
     }
+    let (fid_raw, name_raw) = match trimmed.split_once('-') {
+        Some((fid, name)) => (fid.trim(), Some(name)),
+        None => (trimmed, None),
+    };
+    if !is_valid_quark_fid(fid_raw) {
+        return None;
+    }
+    let name = name_raw.and_then(|raw| {
+        let decoded = decode_percent(raw);
+        let trimmed_name = decoded.trim();
+        (!trimmed_name.is_empty()).then(|| trimmed_name.to_owned())
+    });
+    Some((fid_raw.to_owned(), name))
+}
+
+fn decode_percent(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn extract_fragment_pdir(fragment: Option<&str>) -> Option<(String, String)> {
+    let frag = fragment?.trim();
+    let frag_path = frag.split('?').next().unwrap_or(frag);
+    let rest = frag_path
+        .strip_prefix("/list/share/")
+        .or_else(|| frag_path.strip_prefix("list/share/"))?;
+    let segments: Vec<&str> = rest
+        .split('/')
+        .map(str::trim)
+        .filter(|seg| !seg.is_empty())
+        .collect();
+    let last = *segments.last()?;
+    let (target_fid, _) = parse_fragment_segment(last)?;
+
+    let mut path_parts = Vec::new();
+    for segment in segments {
+        if let Some((_, Some(name))) = parse_fragment_segment(segment) {
+            path_parts.push(name);
+        }
+    }
+    let start_path = if path_parts.is_empty() {
+        String::new()
+    } else {
+        format!("/{}", path_parts.join("/"))
+    };
+    Some((target_fid, start_path))
 }
 
 #[derive(Clone)]
@@ -125,7 +190,8 @@ impl<S: QuarkShareSource> QuarkShareService<S> {
             .get_share_stoken(&parts.pwd_id, &parts.passcode)
             .await?;
 
-        let mut traversal = ShareTraversal::new((parts.start_pdir_fid.clone(), String::new()));
+        let mut traversal =
+            ShareTraversal::new((parts.start_pdir_fid.clone(), parts.start_pdir_path.clone()));
 
         while let Some((pdir_fid, parent_path)) = traversal.next_dir() {
             let entries = self
@@ -185,6 +251,7 @@ mod tests {
                 pwd_id: "abc12345".into(),
                 passcode: String::new(),
                 start_pdir_fid: "0".into(),
+                start_pdir_path: String::new(),
             })
         );
 
@@ -195,11 +262,12 @@ mod tests {
                 pwd_id: "abc12345".into(),
                 passcode: "9876".into(),
                 start_pdir_fid: "0".into(),
+                start_pdir_path: String::new(),
             })
         );
 
         let sub = Url::parse(
-            "https://pan.quark.cn/s/abc12345?pwd=1111#/list/share/0123456789abcdef0123456789abcdef-Root/fedcba9876543210fedcba9876543210-Season%2001",
+            "https://pan.quark.cn/s/abc12345?pwd=1111#/list/share/0123456789abcdef0123456789abcdef-Breaking-Bad%20(2008)/fedcba9876543210fedcba9876543210-Season%2001/",
         )
         .unwrap();
         assert_eq!(
@@ -208,6 +276,21 @@ mod tests {
                 pwd_id: "abc12345".into(),
                 passcode: "1111".into(),
                 start_pdir_fid: "fedcba9876543210fedcba9876543210".into(),
+                start_pdir_path: "/Breaking-Bad (2008)/Season 01".into(),
+            })
+        );
+
+        let fid_only = Url::parse(
+            "https://pan.quark.cn/s/abc12345#/list/share/0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
+        assert_eq!(
+            parse_share_parts(&fid_only),
+            Some(QuarkShareParts {
+                pwd_id: "abc12345".into(),
+                passcode: String::new(),
+                start_pdir_fid: "0123456789abcdef0123456789abcdef".into(),
+                start_pdir_path: String::new(),
             })
         );
 
@@ -287,6 +370,7 @@ mod tests {
                 pwd_id: "pwd1".into(),
                 passcode: String::new(),
                 start_pdir_fid: "0".into(),
+                start_pdir_path: String::new(),
             })
             .await
             .unwrap();
@@ -300,5 +384,66 @@ mod tests {
         assert_eq!(files[1].id.as_deref(), Some("fid_with_md5"));
         assert_eq!(files[1].source_file_token.as_deref(), Some("tok_b"));
         assert!(files[1].hash.has_value());
+    }
+
+    #[tokio::test]
+    async fn deep_linked_fragment_seeds_raw_file_paths_with_folder_hierarchy() {
+        let season_fid = "fedcba9876543210fedcba9876543210";
+        let source = FakeQuarkShareSource {
+            by_dir: HashMap::from([
+                (
+                    season_fid.to_owned(),
+                    vec![
+                        QuarkShareEntry {
+                            fid: "ep1_fid".into(),
+                            file_name: "E01.mkv".into(),
+                            size: 4096,
+                            share_fid_token: "tok_ep1".into(),
+                            is_dir: false,
+                            md5: None,
+                        },
+                        QuarkShareEntry {
+                            fid: "extras_fid".into(),
+                            file_name: "Extras".into(),
+                            size: 0,
+                            share_fid_token: String::new(),
+                            is_dir: true,
+                            md5: None,
+                        },
+                    ],
+                ),
+                (
+                    "extras_fid".to_owned(),
+                    vec![QuarkShareEntry {
+                        fid: "sp1_fid".into(),
+                        file_name: "BehindTheScenes.mkv".into(),
+                        size: 1024,
+                        share_fid_token: "tok_sp1".into(),
+                        is_dir: false,
+                        md5: None,
+                    }],
+                ),
+            ]),
+        };
+
+        let url = Url::parse(&format!(
+            "https://pan.quark.cn/s/tv123?pwd=8888#/list/share/0123456789abcdef0123456789abcdef-Breaking%20Bad/{season_fid}-Season%2001"
+        ))
+        .unwrap();
+        let parts = parse_share_parts(&url).unwrap();
+        let files = QuarkShareService::new(source)
+            .raw_files_from_share(&parts)
+            .await
+            .unwrap();
+
+        assert_eq!(files.len(), 2);
+        let ep1 = files.iter().find(|f| f.name == "E01.mkv").unwrap();
+        assert_eq!(ep1.path, "/Breaking Bad/Season 01");
+
+        let extra = files
+            .iter()
+            .find(|f| f.name == "BehindTheScenes.mkv")
+            .unwrap();
+        assert_eq!(extra.path, "/Breaking Bad/Season 01/Extras");
     }
 }
