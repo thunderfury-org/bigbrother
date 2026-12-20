@@ -69,7 +69,9 @@ impl TransferWorkflow {
                     .gateway
                     .save_from_share_with_meta(&ShareSaveFileRequest {
                         share_url: route.share_url.clone().unwrap_or_default(),
-                        source_file_id: raw_file.id.map(|id| id.to_string()),
+                        source_file_id: raw_file.id.clone(),
+                        source_file_token: raw_file.source_file_token.clone(),
+                        source_file_name: Some(raw_file.name.clone()),
                         target_parent_dir_id: parent_dir_id.to_owned(),
                         target_file_name: file_name.to_owned(),
                         hash: raw_file.hash.clone(),

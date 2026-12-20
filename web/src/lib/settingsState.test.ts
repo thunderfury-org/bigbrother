@@ -84,6 +84,9 @@ function makeConfigResponse(overrides?: Partial<ConfigResponse>): ConfigResponse
           priority: 50,
           remote_path: '/Quark',
           cookie: { configured: false, preview: null },
+          refresh_token: { configured: false, preview: null },
+          device_id: '',
+          tv_auth_server_base_url: 'http://api.extscreen.com/quarkdrive',
         },
       ],
       pan115: { request_interval_ms: 1500 },
@@ -338,6 +341,9 @@ describe('multi-drive draft helpers, sorting, ordering, and patch building', () 
         priority: 10,
         remote_path: '/Q',
         cookie: { configured: false, preview: null },
+        refresh_token: { configured: false, preview: null },
+        device_id: '',
+        tv_auth_server_base_url: 'http://api.extscreen.com/quarkdrive',
       },
       {
         id: 'pan123-high',
@@ -418,6 +424,9 @@ describe('multi-drive draft helpers, sorting, ordering, and patch building', () 
       priority: 100,
       remote_path: '/Quark',
       cookie: { action: 'clear' },
+      refresh_token: { action: 'keep' },
+      device_id: '',
+      tv_auth_server_base_url: 'http://api.extscreen.com/quarkdrive',
     });
   });
 
@@ -559,7 +568,7 @@ describe('multi-drive readiness bar, banners, and sidebar indicators', () => {
       statusLabel: '未启用',
     });
 
-    // Quark drives with saved credentials remain pending adapter (#222) and are never marked green ready
+    // Quark drives with saved credentials participate in standard readiness aggregation (#222)
     const quarkOnlyConfig = makeConfigResponse();
     quarkOnlyConfig.sections.drives = [
       {
@@ -570,11 +579,14 @@ describe('multi-drive readiness bar, banners, and sidebar indicators', () => {
         priority: 80,
         remote_path: '/Quark',
         cookie: { configured: true, preview: '••••1234' },
+        refresh_token: { configured: false, preview: null },
+        device_id: '',
+        tv_auth_server_base_url: 'http://api.extscreen.com/quarkdrive',
       },
     ];
     expect(computeReadinessItems(quarkOnlyConfig, {}).find((i) => i.id === 'drives')).toMatchObject({
-      tone: 'warn',
-      statusLabel: '待接入',
+      tone: 'ok',
+      statusLabel: '已就绪',
     });
   });
 

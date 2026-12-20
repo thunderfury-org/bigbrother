@@ -19,6 +19,8 @@ pub struct TransferSavedFile {
 pub struct ShareSaveFileRequest {
     pub share_url: String,
     pub source_file_id: Option<String>,
+    pub source_file_token: Option<String>,
+    pub source_file_name: Option<String>,
     pub target_parent_dir_id: String,
     pub target_file_name: String,
     pub hash: FileHash,

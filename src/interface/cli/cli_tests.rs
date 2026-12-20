@@ -309,7 +309,9 @@ fn parses_auth_pan123_command() {
                 assert_eq!(args.drive.as_deref(), Some("pan123-main"));
                 assert!(args.force);
             }
-            AuthCommands::Pan115(_) => panic!("expected pan123 subcommand"),
+            AuthCommands::Pan115(_) | AuthCommands::Quark(_) => {
+                panic!("expected pan123 subcommand")
+            }
         },
         _ => panic!("expected auth pan123 command"),
     }
@@ -335,9 +337,37 @@ fn parses_auth_pan115_command() {
                 assert_eq!(args.drive.as_deref(), Some("pan115-main"));
                 assert!(args.openapi_only);
             }
-            AuthCommands::Pan123(_) => panic!("expected pan115 subcommand"),
+            AuthCommands::Pan123(_) | AuthCommands::Quark(_) => {
+                panic!("expected pan115 subcommand")
+            }
         },
         _ => panic!("expected auth pan115 command"),
+    }
+}
+
+#[test]
+fn parses_auth_quark_command() {
+    let cli = Cli::parse_from([
+        "bigbrother",
+        "auth",
+        "quark",
+        "--data-dir",
+        "./custom-data",
+        "--drive",
+        "quark-main",
+    ]);
+
+    match cli.command {
+        Commands::Auth(args) => match args.command {
+            AuthCommands::Quark(args) => {
+                assert_eq!(args.data_dir.data_dir, "./custom-data");
+                assert_eq!(args.drive.as_deref(), Some("quark-main"));
+            }
+            AuthCommands::Pan123(_) | AuthCommands::Pan115(_) => {
+                panic!("expected quark subcommand")
+            }
+        },
+        _ => panic!("expected auth quark command"),
     }
 }
 

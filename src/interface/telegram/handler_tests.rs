@@ -151,6 +151,7 @@ fn telegram_context(channel_post: bool, reply_to: Option<i32>) -> SourceContext 
 fn sample_raw_file() -> RawFile {
     RawFile {
         id: None,
+        source_file_token: None,
         name: "Inception.2010.1080p.mkv".into(),
         hash: crate::domain::share::FileHash::Md5("a".repeat(32)),
         size: 1000,
@@ -422,6 +423,9 @@ where
     let share_resolver = ShareResolverService::new(
         Pan123ShareService::new(pan123::Client::default()),
         Pan115ShareService::new(pan115_client),
+        crate::infrastructure::share::quark::QuarkShareService::new(
+            crate::infrastructure::client::quark::QuarkShareClient::default(),
+        ),
     );
     let handler = ProcessMediaSourcesHandler {
         processor_factory,

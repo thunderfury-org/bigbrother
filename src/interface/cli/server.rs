@@ -84,7 +84,7 @@ impl ConfigReloadHandler for DriveAuthReloadHandler {
         }
         for curr in &current.drives {
             if let Some(prev) = previous.drives.iter().find(|d| d.id == curr.id)
-                && (prev.provider != curr.provider || prev.pan123() != curr.pan123())
+                && (prev.provider != curr.provider || prev.settings != curr.settings)
             {
                 self.0.invalidate_drive_status_feedback(&curr.id);
             }
@@ -436,3 +436,7 @@ mod tests;
 #[cfg(test)]
 #[path = "pan115_server_tests.rs"]
 mod pan115_tests;
+
+#[cfg(test)]
+#[path = "quark_server_tests.rs"]
+mod quark_tests;

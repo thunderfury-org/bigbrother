@@ -25,6 +25,7 @@ impl ImportRouteContext {
         match source.kind {
             ImportSourceKind::Pan123 => Self::for_share(DriveProviderKind::Pan123, &source.raw),
             ImportSourceKind::Pan115 => Self::for_share(DriveProviderKind::Pan115, &source.raw),
+            ImportSourceKind::Quark => Self::for_share(DriveProviderKind::Quark, &source.raw),
             ImportSourceKind::FileIndex | ImportSourceKind::Telegram | ImportSourceKind::Other => {
                 Self::hash_only()
             }

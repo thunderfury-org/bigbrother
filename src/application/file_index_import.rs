@@ -217,7 +217,7 @@ pub(crate) async fn identify_files_with_fallback(
             let mut unmatched = Vec::new();
             let mut failed = Vec::new();
             for file in files {
-                let Some(file_id) = file.video.id else {
+                let Some(file_id) = parse_file_index_id(&file.video) else {
                     continue;
                 };
                 match identifier.identify(vec![file]).await {
@@ -260,13 +260,17 @@ fn merge_media_groups(groups: Vec<Media>) -> Vec<Media> {
     by_id.into_values().collect()
 }
 
+fn parse_file_index_id(raw: &crate::domain::share::RawFile) -> Option<i64> {
+    raw.id.as_deref().and_then(|id| id.parse::<i64>().ok())
+}
+
 pub(crate) fn media_file_ids(groups: &[Media]) -> HashSet<i64> {
     let mut ids = HashSet::new();
     for group in groups {
         match group {
             Media::Movie { files, .. } => {
                 for file in files {
-                    if let Some(id) = file.video.id {
+                    if let Some(id) = parse_file_index_id(&file.video) {
                         ids.insert(id);
                     }
                 }
@@ -275,7 +279,7 @@ pub(crate) fn media_file_ids(groups: &[Media]) -> HashSet<i64> {
                 for episodes in files.values() {
                     for media_files in episodes.values() {
                         for file in media_files {
-                            if let Some(id) = file.video.id {
+                            if let Some(id) = parse_file_index_id(&file.video) {
                                 ids.insert(id);
                             }
                         }
@@ -417,7 +421,12 @@ mod tests {
                 groups: files
                     .into_iter()
                     .map(|file| {
-                        let id = file.video.id.unwrap_or(0);
+                        let id = file
+                            .video
+                            .id
+                            .as_deref()
+                            .and_then(|id| id.parse::<i64>().ok())
+                            .unwrap_or(0);
                         let (tmdb_id, title) = match id {
                             1 => (10, "Alpha"),
                             2 => (20, "Beta"),

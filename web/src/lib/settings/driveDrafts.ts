@@ -16,6 +16,7 @@ import {
 } from './secrets';
 
 export const DEFAULT_AUTH_SERVER_BASE_URL = 'https://api.oplist.org';
+export const DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL = 'http://api.extscreen.com/quarkdrive';
 
 export function driveProviderLabel(provider: DriveProviderKind): string {
   switch (provider) {
@@ -123,6 +124,8 @@ export interface DriveDraft {
   client_id: string;
   refresh_token: SecretFieldState;
   cookie: SecretFieldState;
+  device_id: string;
+  tv_auth_server_base_url: string;
 }
 
 export function driveDraftFromView(drive: DriveConfigView): DriveDraft {
@@ -145,6 +148,8 @@ export function driveDraftFromView(drive: DriveConfigView): DriveDraft {
         client_id: '',
         refresh_token: createSecretFieldState(UNCONFIGURED_SECRET),
         cookie: createSecretFieldState(UNCONFIGURED_SECRET),
+        device_id: '',
+        tv_auth_server_base_url: '',
       };
     case 'pan115':
       return {
@@ -155,6 +160,8 @@ export function driveDraftFromView(drive: DriveConfigView): DriveDraft {
         client_id: drive.client_id,
         refresh_token: createSecretFieldState(drive.refresh_token),
         cookie: createSecretFieldState(drive.cookie),
+        device_id: '',
+        tv_auth_server_base_url: '',
       };
     case 'quark':
       return {
@@ -163,8 +170,10 @@ export function driveDraftFromView(drive: DriveConfigView): DriveDraft {
         password: createSecretFieldState(UNCONFIGURED_SECRET),
         auth_server_base_url: '',
         client_id: '',
-        refresh_token: createSecretFieldState(UNCONFIGURED_SECRET),
+        refresh_token: createSecretFieldState(drive.refresh_token),
         cookie: createSecretFieldState(drive.cookie),
+        device_id: drive.device_id,
+        tv_auth_server_base_url: drive.tv_auth_server_base_url,
       };
   }
 }
@@ -190,6 +199,8 @@ export function createEmptyDriveDraft(
     client_id: '',
     refresh_token: createSecretFieldState(UNCONFIGURED_SECRET),
     cookie: createSecretFieldState(UNCONFIGURED_SECRET),
+    device_id: '',
+    tv_auth_server_base_url: provider === 'quark' ? DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL : '',
   };
 }
 
@@ -198,6 +209,7 @@ export function isCreateDriveDraftDirty(draft: DriveDraft): boolean {
     draft.remote_path.trim().length > 0 ||
     draft.username.trim().length > 0 ||
     draft.client_id.trim().length > 0 ||
+    draft.device_id.trim().length > 0 ||
     isSecretFieldDirty(draft.password, false) ||
     isSecretFieldDirty(draft.refresh_token, true) ||
     isSecretFieldDirty(draft.cookie, true)
@@ -240,6 +252,9 @@ export function buildDrivePatchFromDraft(
       return {
         ...base,
         cookie: toSecretUpdate(draft.cookie, true),
+        refresh_token: toSecretUpdate(draft.refresh_token, true),
+        device_id: draft.device_id,
+        tv_auth_server_base_url: draft.tv_auth_server_base_url,
       };
   }
 }
@@ -268,7 +283,12 @@ export function isDriveDraftDirty(drive: DriveConfigView, draft: DriveDraft): bo
         isSecretFieldDirty(draft.cookie, true)
       );
     case 'quark':
-      return isSecretFieldDirty(draft.cookie, true);
+      return (
+        draft.device_id !== drive.device_id ||
+        draft.tv_auth_server_base_url !== drive.tv_auth_server_base_url ||
+        isSecretFieldDirty(draft.refresh_token, true) ||
+        isSecretFieldDirty(draft.cookie, true)
+      );
   }
 }
 
@@ -327,7 +347,7 @@ export function hasDriveCredentialsConfigured(drive: DriveConfigView): boolean {
     case 'pan115':
       return drive.refresh_token.configured || drive.cookie.configured;
     case 'quark':
-      return drive.cookie.configured;
+      return drive.cookie.configured || drive.refresh_token.configured;
   }
 }
 

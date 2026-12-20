@@ -25,13 +25,18 @@ use crate::{
     error::{AppError, AppResult},
     infrastructure::{
         cache::Cache,
-        client::{self, pan115_drive::Pan115DriveClient},
+        client::{
+            self,
+            pan115_drive::Pan115DriveClient,
+            quark::{QuarkBaseUrls, QuarkDriveClient, QuarkShareClient},
+        },
         community::Pan1CommunityCatalog,
-        drive_auth::{Pan115DriveAuthSession, Pan123DriveAuthSession},
+        drive_auth::{Pan115DriveAuthSession, Pan123DriveAuthSession, QuarkDriveAuthSession},
         fs::tokio_file_store::TokioFileStore,
         import::{
             gateway::{PanLibraryGateway, TmdbMetadataGateway},
             pan115_gateway::Pan115LibraryGateway,
+            quark_gateway::QuarkLibraryGateway,
         },
         library_update::EmbyLibraryUpdateNotifier,
         repo::{
@@ -40,7 +45,7 @@ use crate::{
             subscription::SeaOrmSubscriptionRepository,
             telegram_export_state::SeaOrmTelegramExportStateRepository,
         },
-        share::{pan115::Pan115ShareService, pan123::Pan123ShareService},
+        share::{pan115::Pan115ShareService, pan123::Pan123ShareService, quark::QuarkShareService},
         title_extractor::TitleExtractorService,
     },
     interface::{
@@ -56,6 +61,7 @@ use super::{
     config::{
         self, AppConfig, DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL, DriveConfig, DriveProviderSettings,
         EmbyConfig, LibraryConfig, OpenaiConfig, Pan115DriveConfig, Pan123DriveConfig,
+        QuarkDriveConfig,
     },
     connect_db,
 };
@@ -67,6 +73,9 @@ pub(crate) struct TestEndpointOverrides {
     pub tmdb_base_url: Option<String>,
     pub pan115_api_url: Option<String>,
     pub pan115_drive_base_url: Option<String>,
+    pub quark_web_api_base: Option<String>,
+    pub quark_tv_api_base: Option<String>,
+    pub quark_tv_auth_server_base: Option<String>,
 }
 
 #[derive(Clone)]
@@ -74,6 +83,7 @@ struct DriveRuntimeEntry {
     config: DriveConfig,
     pan123_gateway: Option<PanLibraryGateway>,
     pan115_gateway: Option<Pan115LibraryGateway>,
+    quark_gateway: Option<QuarkLibraryGateway>,
 }
 
 #[derive(Clone)]
@@ -123,16 +133,23 @@ struct LibrarySnapshot {
     cache_dir_root: String,
     pan123_base_url_override: Option<String>,
     pan115_drive_base_url_override: Option<String>,
+    quark_web_api_base_override: Option<String>,
+    quark_tv_api_base_override: Option<String>,
+    quark_tv_auth_server_base_override: Option<String>,
     pan115_request_interval: Duration,
 }
 
 impl LibrarySnapshot {
     fn to_registered_drive(&self, entry: &DriveRuntimeEntry) -> RegisteredDrive {
-        // Interim ADR-0006 (#222): Quark LibraryGateway adapter lands in #222.
-        let gateway: LibraryGatewayHandle = match (&entry.pan123_gateway, &entry.pan115_gateway) {
-            (Some(gw), _) => Arc::new(gw.clone()),
-            (_, Some(gw)) => Arc::new(gw.clone()),
-            (None, None) => Arc::new(UnimplementedLibraryGateway {
+        let gateway: LibraryGatewayHandle = match (
+            &entry.pan123_gateway,
+            &entry.pan115_gateway,
+            &entry.quark_gateway,
+        ) {
+            (Some(gw), _, _) => Arc::new(gw.clone()),
+            (_, Some(gw), _) => Arc::new(gw.clone()),
+            (_, _, Some(gw)) => Arc::new(gw.clone()),
+            (None, None, None) => Arc::new(UnimplementedLibraryGateway {
                 message: format!(
                     "drive '{}' provider '{}' adapter not implemented yet",
                     entry.config.id, entry.config.provider
@@ -226,6 +243,7 @@ impl DownloadUrlSource for DynamicLibraryGateway {
         enum DownloadGateway {
             Pan123(PanLibraryGateway),
             Pan115(Pan115LibraryGateway),
+            Quark(QuarkLibraryGateway),
         }
 
         let gateway = {
@@ -243,6 +261,8 @@ impl DownloadUrlSource for DynamicLibraryGateway {
                 DownloadGateway::Pan123(gw.clone())
             } else if let Some(gw) = &entry.pan115_gateway {
                 DownloadGateway::Pan115(gw.clone())
+            } else if let Some(gw) = &entry.quark_gateway {
+                DownloadGateway::Quark(gw.clone())
             } else {
                 return Err(AppError::InvalidParameter(format!(
                     "drive '{}' provider '{}' does not support download url resolution yet",
@@ -253,6 +273,7 @@ impl DownloadUrlSource for DynamicLibraryGateway {
         match gateway {
             DownloadGateway::Pan123(gw) => gw.get_download_url(request).await,
             DownloadGateway::Pan115(gw) => gw.get_download_url(request).await,
+            DownloadGateway::Quark(gw) => gw.get_download_url(request).await,
         }
     }
 }
@@ -325,6 +346,9 @@ impl BusinessRuntime {
                 }
                 if let Some(gw) = &entry.pan115_gateway {
                     entry.pan115_gateway = Some(Pan115LibraryGateway::new(gw.pan115_client()));
+                }
+                if let Some(gw) = &entry.quark_gateway {
+                    entry.quark_gateway = Some(QuarkLibraryGateway::new(gw.quark_client()));
                 }
             }
         });
@@ -444,6 +468,8 @@ impl ConfigReloadHandler for BusinessRuntime {
                 let mut pan123_to_detach = Vec::new();
                 let mut pan115_to_detach_tokens = Vec::new();
                 let mut pan115_to_detach_all = Vec::new();
+                let mut quark_to_detach_tv = Vec::new();
+                let mut quark_to_detach_all = Vec::new();
                 let current_by_id: HashMap<&str, &DriveConfig> = current
                     .drives
                     .iter()
@@ -489,6 +515,28 @@ impl ConfigReloadHandler for BusinessRuntime {
                                 },
                             }
                         }
+                        if let Some(old_gw) = &entry.quark_gateway {
+                            let old_client = old_gw.quark_client();
+                            match current_by_id.get(drive_id.as_str()).copied() {
+                                None => quark_to_detach_all.push(old_client),
+                                Some(next_drive) => match next_drive.quark() {
+                                    None => quark_to_detach_all.push(old_client),
+                                    Some(next_quark) => {
+                                        let effective_tv_auth = snap
+                                            .quark_tv_auth_server_base_override
+                                            .as_deref()
+                                            .unwrap_or(&next_quark.tv_auth_server_base_url);
+                                        if old_client.tv_identity_differs(
+                                            &next_quark.refresh_token,
+                                            &next_quark.device_id,
+                                            effective_tv_auth,
+                                        ) {
+                                            quark_to_detach_tv.push(old_client);
+                                        }
+                                    }
+                                },
+                            }
+                        }
                     }
                 }
 
@@ -501,11 +549,18 @@ impl ConfigReloadHandler for BusinessRuntime {
                 for old_client in pan115_to_detach_all {
                     old_client.detach_drive_caches().await;
                 }
+                for old_client in quark_to_detach_tv {
+                    old_client.detach_tv_token_cache().await;
+                }
+                for old_client in quark_to_detach_all {
+                    old_client.detach_drive_caches().await;
+                }
 
                 self.write_library_snapshot(|snap| {
                     let mut next_entries = HashMap::with_capacity(current.drives.len());
                     for drive in &current.drives {
-                        let (pan123_gateway, pan115_gateway) = match &drive.settings {
+                        let (pan123_gateway, pan115_gateway, quark_gateway) = match &drive.settings
+                        {
                             DriveProviderSettings::Pan123(cfg) => {
                                 let gw = match snap
                                     .drives_by_id
@@ -539,7 +594,7 @@ impl ConfigReloadHandler for BusinessRuntime {
                                         snap.pan123_base_url_override.as_deref(),
                                     )),
                                 };
-                                (Some(gw), None)
+                                (Some(gw), None, None)
                             }
                             DriveProviderSettings::Pan115(cfg) => {
                                 let gw = match snap
@@ -582,9 +637,40 @@ impl ConfigReloadHandler for BusinessRuntime {
                                         snap.pan115_request_interval,
                                     )),
                                 };
-                                (None, Some(gw))
+                                (None, Some(gw), None)
                             }
-                            DriveProviderSettings::Quark(_) => (None, None),
+                            DriveProviderSettings::Quark(cfg) => {
+                                let effective_tv_auth = snap
+                                    .quark_tv_auth_server_base_override
+                                    .as_deref()
+                                    .unwrap_or(&cfg.tv_auth_server_base_url);
+                                let gw = match snap
+                                    .drives_by_id
+                                    .get(&drive.id)
+                                    .and_then(|old| old.quark_gateway.as_ref())
+                                {
+                                    Some(old_gw)
+                                        if !old_gw.quark_client().tv_identity_differs(
+                                            &cfg.refresh_token,
+                                            &cfg.device_id,
+                                            effective_tv_auth,
+                                        ) =>
+                                    {
+                                        let new_client =
+                                            old_gw.quark_client().clone_with_cookie(&cfg.cookie);
+                                        old_gw.clone_with_client(new_client)
+                                    }
+                                    _ => QuarkLibraryGateway::new(build_quark_client(
+                                        &drive.id,
+                                        cfg,
+                                        &snap.cache_dir_root,
+                                        snap.quark_web_api_base_override.as_deref(),
+                                        snap.quark_tv_api_base_override.as_deref(),
+                                        snap.quark_tv_auth_server_base_override.as_deref(),
+                                    )),
+                                };
+                                (None, None, Some(gw))
+                            }
                         };
                         next_entries.insert(
                             drive.id.clone(),
@@ -592,6 +678,7 @@ impl ConfigReloadHandler for BusinessRuntime {
                                 config: drive.clone(),
                                 pan123_gateway,
                                 pan115_gateway,
+                                quark_gateway,
                             },
                         );
                     }
@@ -655,6 +742,7 @@ pub(super) struct CliContext {
     db: OnceCell<DatabaseConnection>,
     business_runtime: BusinessRuntime,
     share_pan123: client::pan123::Client,
+    share_quark: QuarkShareClient,
 }
 
 impl CliContext {
@@ -663,10 +751,19 @@ impl CliContext {
         let interval = Duration::from_millis(config.get_pan115_config().get_request_interval_ms());
         let pan115 = client::pan115::Client::with_request_interval(interval);
         let cache_dir_root = config.get_cache_dir();
-        let drives_by_id =
-            build_drive_entries(config.get_drives(), &cache_dir_root, None, None, interval);
+        let drives_by_id = build_drive_entries(
+            config.get_drives(),
+            &cache_dir_root,
+            None,
+            None,
+            None,
+            None,
+            None,
+            interval,
+        );
         let share_auth_base = first_pan123_auth_base(config.get_drives());
         let share_pan123 = client::pan123::Client::new("", "", share_auth_base, "");
+        let share_quark = QuarkShareClient::default();
         let tmdb = client::tmdb::Client::new(&config.get_tmdb_config().api_key);
         Ok(Self::from_clients(
             config,
@@ -675,8 +772,12 @@ impl CliContext {
             cache_dir_root,
             None,
             None,
+            None,
+            None,
+            None,
             interval,
             share_pan123,
+            share_quark,
             tmdb,
         ))
     }
@@ -698,6 +799,9 @@ impl CliContext {
             &cache_dir_root,
             overrides.pan123_base_url.as_deref(),
             overrides.pan115_drive_base_url.as_deref(),
+            overrides.quark_web_api_base.as_deref(),
+            overrides.quark_tv_api_base.as_deref(),
+            overrides.quark_tv_auth_server_base.as_deref(),
             interval,
         );
         let share_auth_base = first_pan123_auth_base(config.get_drives());
@@ -706,6 +810,10 @@ impl CliContext {
                 client::pan123::Client::with_open_api_base("", "", share_auth_base, "", base_url)
             }
             None => client::pan123::Client::new("", "", share_auth_base, ""),
+        };
+        let share_quark = match overrides.quark_web_api_base.as_deref() {
+            Some(base_url) => QuarkShareClient::new(base_url),
+            None => QuarkShareClient::default(),
         };
         let tmdb = match overrides.tmdb_base_url.as_deref() {
             Some(base_url) => {
@@ -720,8 +828,12 @@ impl CliContext {
             cache_dir_root,
             overrides.pan123_base_url,
             overrides.pan115_drive_base_url,
+            overrides.quark_web_api_base,
+            overrides.quark_tv_api_base,
+            overrides.quark_tv_auth_server_base,
             interval,
             share_pan123,
+            share_quark,
             tmdb,
         ))
     }
@@ -734,8 +846,12 @@ impl CliContext {
         cache_dir_root: String,
         pan123_base_url_override: Option<String>,
         pan115_drive_base_url_override: Option<String>,
+        quark_web_api_base_override: Option<String>,
+        quark_tv_api_base_override: Option<String>,
+        quark_tv_auth_server_base_override: Option<String>,
         pan115_request_interval: Duration,
         share_pan123: client::pan123::Client,
+        share_quark: QuarkShareClient,
         tmdb: client::tmdb::Client,
     ) -> Self {
         let pan1_config = config.get_pan1_config();
@@ -761,6 +877,9 @@ impl CliContext {
             cache_dir_root,
             pan123_base_url_override,
             pan115_drive_base_url_override,
+            quark_web_api_base_override,
+            quark_tv_api_base_override,
+            quark_tv_auth_server_base_override,
             pan115_request_interval,
         }));
         let strm_download_url = config.get_media_server_config().get_strm_download_url();
@@ -779,6 +898,7 @@ impl CliContext {
             db: OnceCell::new(),
             business_runtime,
             share_pan123,
+            share_quark,
         }
     }
 
@@ -814,6 +934,7 @@ impl CliContext {
         ShareResolverRuntimeService::new(
             Pan123ShareService::new(self.share_pan123.clone()),
             Pan115ShareService::new(self.pan115()),
+            QuarkShareService::new(self.share_quark.clone()),
         )
     }
 
@@ -907,8 +1028,12 @@ impl DriveAuthGateway for RuntimeDriveAuthGateway {
             .drives_by_id
             .get(drive_id)
             .ok_or_else(|| AppError::NotFound(format!("drive '{drive_id}' not found")))?;
-        match (&entry.pan123_gateway, &entry.pan115_gateway) {
-            (Some(gw), _) => {
+        match (
+            &entry.pan123_gateway,
+            &entry.pan115_gateway,
+            &entry.quark_gateway,
+        ) {
+            (Some(gw), _, _) => {
                 let client = gw.pan123_client();
                 let runtime = self.runtime.clone();
                 let owned_drive_id = drive_id.to_owned();
@@ -917,7 +1042,7 @@ impl DriveAuthGateway for RuntimeDriveAuthGateway {
                     Arc::new(move || runtime.clear_drive_dir_cache(&owned_drive_id)),
                 )))
             }
-            (_, Some(gw)) => {
+            (_, Some(gw), _) => {
                 let client = gw.pan115_client();
                 let runtime = self.runtime.clone();
                 let owned_drive_id = drive_id.to_owned();
@@ -926,8 +1051,16 @@ impl DriveAuthGateway for RuntimeDriveAuthGateway {
                     Arc::new(move || runtime.clear_drive_dir_cache(&owned_drive_id)),
                 )))
             }
-            // Interim ADR-0006 (#222): Quark DriveAuthSession probe lands in #222.
-            (None, None) => Err(AppError::InvalidParameter(format!(
+            (_, _, Some(gw)) => {
+                let client = gw.quark_client();
+                let runtime = self.runtime.clone();
+                let owned_drive_id = drive_id.to_owned();
+                Ok(Arc::new(QuarkDriveAuthSession::new(
+                    client,
+                    Arc::new(move || runtime.clear_drive_dir_cache(&owned_drive_id)),
+                )))
+            }
+            (None, None, None) => Err(AppError::InvalidParameter(format!(
                 "drive '{drive_id}' provider '{}' does not support OAuth auth session",
                 entry.config.provider
             ))),
@@ -994,16 +1127,63 @@ fn build_pan115_client(
         .with_web_request_interval(request_interval)
 }
 
+fn build_quark_client(
+    drive_id: &str,
+    cfg: &QuarkDriveConfig,
+    cache_dir_root: &str,
+    quark_web_api_base: Option<&str>,
+    quark_tv_api_base: Option<&str>,
+    quark_tv_auth_server_base: Option<&str>,
+) -> QuarkDriveClient {
+    let cache_dir = drive_cache_dir(cache_dir_root, drive_id);
+    #[cfg_attr(not(test), allow(unused_mut))]
+    let mut bases = QuarkBaseUrls {
+        tv_auth_server_base: cfg.tv_auth_server_base_url.clone(),
+        ..QuarkBaseUrls::default()
+    };
+    #[cfg(test)]
+    {
+        if let Some(url) = quark_web_api_base {
+            bases.web_api_base = url.to_owned();
+        }
+        if let Some(url) = quark_tv_api_base {
+            bases.tv_api_base = url.to_owned();
+        }
+        if let Some(url) = quark_tv_auth_server_base {
+            bases.tv_auth_server_base = url.to_owned();
+        }
+    }
+    let _ = (
+        quark_web_api_base,
+        quark_tv_api_base,
+        quark_tv_auth_server_base,
+    );
+    let client = QuarkDriveClient::new(
+        &cfg.cookie,
+        &cfg.refresh_token,
+        &cfg.device_id,
+        &cache_dir,
+        bases,
+    );
+    #[cfg(test)]
+    let client = client.with_task_poll_interval(Duration::from_millis(5));
+    client
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_drive_entries(
     drives: &[DriveConfig],
     cache_dir_root: &str,
     open_api_base: Option<&str>,
     pan115_drive_base_url: Option<&str>,
+    quark_web_api_base: Option<&str>,
+    quark_tv_api_base: Option<&str>,
+    quark_tv_auth_server_base: Option<&str>,
     pan115_request_interval: Duration,
 ) -> HashMap<String, DriveRuntimeEntry> {
     let mut entries = HashMap::with_capacity(drives.len());
     for drive in drives {
-        let (pan123_gateway, pan115_gateway) = match &drive.settings {
+        let (pan123_gateway, pan115_gateway, quark_gateway) = match &drive.settings {
             DriveProviderSettings::Pan123(cfg) => (
                 Some(PanLibraryGateway::new(build_pan123_client(
                     &drive.id,
@@ -1011,6 +1191,7 @@ fn build_drive_entries(
                     cache_dir_root,
                     open_api_base,
                 ))),
+                None,
                 None,
             ),
             DriveProviderSettings::Pan115(cfg) => (
@@ -1022,8 +1203,20 @@ fn build_drive_entries(
                     pan115_drive_base_url,
                     pan115_request_interval,
                 ))),
+                None,
             ),
-            DriveProviderSettings::Quark(_) => (None, None),
+            DriveProviderSettings::Quark(cfg) => (
+                None,
+                None,
+                Some(QuarkLibraryGateway::new(build_quark_client(
+                    &drive.id,
+                    cfg,
+                    cache_dir_root,
+                    quark_web_api_base,
+                    quark_tv_api_base,
+                    quark_tv_auth_server_base,
+                ))),
+            ),
         };
         entries.insert(
             drive.id.clone(),
@@ -1031,6 +1224,7 @@ fn build_drive_entries(
                 config: drive.clone(),
                 pan123_gateway,
                 pan115_gateway,
+                quark_gateway,
             },
         );
     }

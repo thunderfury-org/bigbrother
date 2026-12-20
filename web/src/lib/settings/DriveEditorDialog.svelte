@@ -159,7 +159,9 @@
           editingDraft.refresh_token.status.configured || editingDraft.cookie.status.configured
         );
       case 'quark':
-        return editingDraft.cookie.status.configured;
+        return (
+          editingDraft.refresh_token.status.configured || editingDraft.cookie.status.configured
+        );
     }
   });
 
@@ -170,7 +172,9 @@
         fieldErrors.auth_server_base_url ||
         fieldErrors.client_id ||
         fieldErrors.cookie ||
-        fieldErrors.refresh_token,
+        fieldErrors.refresh_token ||
+        fieldErrors.device_id ||
+        fieldErrors.tv_auth_server_base_url,
     ),
   );
 
@@ -185,7 +189,10 @@
           isSecretFieldDirty(editingDraft.cookie, true)
         );
       case 'quark':
-        return isSecretFieldDirty(editingDraft.cookie, true);
+        return (
+          isSecretFieldDirty(editingDraft.refresh_token, true) ||
+          isSecretFieldDirty(editingDraft.cookie, true)
+        );
     }
   });
 
@@ -210,6 +217,9 @@
       );
       parts.push(editingDraft.cookie.status.configured ? 'Cookie 已保存' : 'Cookie 未配置');
     } else {
+      parts.push(
+        editingDraft.refresh_token.status.configured ? 'TV Token 已保存' : 'TV Token 待扫码',
+      );
       parts.push(editingDraft.cookie.status.configured ? 'Cookie 已保存' : 'Cookie 未配置');
     }
     return parts;

@@ -50,6 +50,8 @@ pub enum AuthCommands {
     Pan123(Pan123AuthArgs),
     /// 通过 115 App 扫码完成 115 网盘（pan115）授权并验证连接
     Pan115(Pan115AuthArgs),
+    /// 通过夸克 App 扫码完成夸克网盘（quark）TV OpenAPI 授权并验证连接
+    Quark(QuarkAuthArgs),
 }
 
 #[derive(Args)]
@@ -74,6 +76,15 @@ pub struct Pan115AuthArgs {
     /// 仅授权 OpenAPI Token（不保存网页 Cookie；不用于 115 分享转存）
     #[arg(long)]
     pub openapi_only: bool,
+}
+
+#[derive(Args)]
+pub struct QuarkAuthArgs {
+    #[command(flatten)]
+    pub data_dir: DataDirArgs,
+    /// 指定目标 quark 网盘 ID（存在多个 quark 网盘时必填）
+    #[arg(long)]
+    pub drive: Option<String>,
 }
 
 #[derive(Args)]
@@ -221,6 +232,10 @@ pub async fn run(cli: Cli) -> AppResult<()> {
                     args.openapi_only,
                 )
                 .await
+            }
+            AuthCommands::Quark(args) => {
+                handler::run_auth_quark(args.data_dir.data_dir.as_str(), args.drive.as_deref())
+                    .await
             }
         },
     }

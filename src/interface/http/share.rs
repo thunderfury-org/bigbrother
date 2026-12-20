@@ -203,6 +203,9 @@ mod tests {
         let share_resolver: Arc<ShareResolverRuntimeService> = Arc::new(ShareResolverService::new(
             Pan123ShareService::new(pan123_client),
             Pan115ShareService::new(pan115_client),
+            crate::infrastructure::share::quark::QuarkShareService::new(
+                crate::infrastructure::client::quark::QuarkShareClient::default(),
+            ),
         ));
 
         let router = new_router(ConsoleContext::new_with_share_import(

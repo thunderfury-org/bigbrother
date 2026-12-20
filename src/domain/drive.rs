@@ -35,7 +35,9 @@ impl DriveProviderKind {
             },
             Self::Quark => DriveCapabilities {
                 supports_same_provider_share_save: true,
-                supported_hash_algorithms: &[DriveHashAlgorithm::Md5],
+                // Per ADR-0007 & ADR-0009: Quark hash rapid upload requires dual MD5+SHA1;
+                // blind single-hash Upload routing remains restricted to Pan123.
+                supported_hash_algorithms: &[],
                 download_url_requires_user_agent: false,
             },
         }
@@ -64,6 +66,9 @@ pub struct DriveCapabilities {
 
 impl DriveCapabilities {
     pub fn supports_hash(&self, hash: &FileHash) -> bool {
+        if !hash.has_value() {
+            return false;
+        }
         let alg = match hash {
             FileHash::Md5(_) => DriveHashAlgorithm::Md5,
             FileHash::Sha1(_) => DriveHashAlgorithm::Sha1,
@@ -93,9 +98,12 @@ mod tests {
         assert!(!pan115.supports_hash(&sha1));
         assert!(pan115.download_url_requires_user_agent);
 
+        let empty_md5 = FileHash::Md5(String::new());
+        assert!(!pan123.supports_hash(&empty_md5));
+
         let quark = DriveProviderKind::Quark.capabilities();
         assert!(quark.supports_same_provider_share_save);
-        assert!(quark.supports_hash(&md5));
+        assert!(!quark.supports_hash(&md5));
         assert!(!quark.supports_hash(&sha1));
         assert!(!quark.download_url_requires_user_agent);
     }

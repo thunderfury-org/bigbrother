@@ -4,6 +4,7 @@ pub mod pan1;
 pub mod pan115;
 pub mod pan115_drive;
 pub mod pan123;
+pub mod quark;
 pub mod telegram;
 pub mod tmdb;
 

@@ -63,6 +63,9 @@ pub(crate) enum DriveProviderView {
     },
     Quark {
         cookie: SecretStatus,
+        refresh_token: SecretStatus,
+        device_id: String,
+        tv_auth_server_base_url: String,
     },
 }
 
@@ -215,6 +218,9 @@ pub(super) fn drive_config_view(drive: &DriveConfig) -> DriveConfigView {
         },
         DriveProviderSettings::Quark(cfg) => DriveProviderView::Quark {
             cookie: mask_secret(&cfg.cookie),
+            refresh_token: mask_secret(&cfg.refresh_token),
+            device_id: cfg.device_id.clone(),
+            tv_auth_server_base_url: cfg.tv_auth_server_base_url.clone(),
         },
     };
     DriveConfigView {

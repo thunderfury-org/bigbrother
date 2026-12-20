@@ -89,6 +89,9 @@ function makeMultiDriveConfigResponse(): ConfigResponse {
       priority: 50,
       remote_path: '/Quark',
       cookie: { configured: true, preview: 'qk...1234' },
+      refresh_token: { configured: false, preview: null },
+      device_id: '',
+      tv_auth_server_base_url: 'http://api.extscreen.com/quarkdrive',
     },
   ];
   return base;
@@ -249,6 +252,11 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
                   priority: Number(payload.priority),
                   remote_path: String(payload.remote_path),
                   cookie: { configured: true, preview: 'ck-q...wxyz' },
+                  refresh_token: { configured: false, preview: null },
+                  device_id: String(payload.device_id ?? ''),
+                  tv_auth_server_base_url: String(
+                    payload.tv_auth_server_base_url ?? 'http://api.extscreen.com/quarkdrive',
+                  ),
                 },
               ],
             },
@@ -364,7 +372,7 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
     await fireEvent.input(within(quarkCreateForm).getByLabelText('远端目录路径'), {
       target: { value: '/Quark' },
     });
-    await fireEvent.input(within(quarkCreateForm).getByLabelText('夸克 Cookie'), {
+    await fireEvent.input(within(quarkCreateForm).getByLabelText('网页 Cookie'), {
       target: { value: 'cookie-abc' },
     });
     await fireEvent.click(within(quarkCreateForm).getByRole('button', { name: '创建网盘' }));
@@ -378,6 +386,9 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
       priority: 80,
       remote_path: '/Quark',
       cookie: { action: 'set', value: 'cookie-abc' },
+      refresh_token: { action: 'keep' },
+      device_id: '',
+      tv_auth_server_base_url: 'http://api.extscreen.com/quarkdrive',
     });
     await fireEvent.click(within(quarkDialog).getByRole('button', { name: '关闭' }));
 
@@ -718,6 +729,80 @@ describe('SettingsPage multi-drive management & per-drive auth UI', () => {
       const callsBeforeWait = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length;
       await vi.advanceTimersByTimeAsync(4000);
       expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsBeforeWait);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('Quark QR auth panel renders JPEG data URL image, hides 115-only toggle, and confirms status', async () => {
+    vi.useFakeTimers();
+    try {
+      const cfg = makeMultiDriveConfigResponse();
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url === '/api/config' && method === 'GET') {
+          return jsonResponse(cfg);
+        }
+        if (url.endsWith('/auth') && method === 'GET') {
+          return jsonResponse({
+            credentials_configured: true,
+            status: 'unauthorized',
+            expires_at: null,
+            has_refresh_token: false,
+            has_cookie: true,
+            last_check: null,
+          } satisfies DriveAuthStatus);
+        }
+        if (url === '/api/drives/quark-extra/auth/qrcode' && method === 'POST') {
+          return jsonResponse({
+            session_id: 'quark-qr-1',
+            mode: 'openapi_only',
+            qrcode_url: '',
+            qrcode_svg: '',
+            qrcode_image: 'data:image/jpeg;base64,QUJD',
+            expires_in: 300,
+          });
+        }
+        if (url === '/api/drives/quark-extra/auth/qrcode/quark-qr-1' && method === 'GET') {
+          return jsonResponse({
+            status: 'confirmed',
+            mode: 'openapi_only',
+            has_cookie: true,
+            drive_auth: {
+              credentials_configured: true,
+              status: 'authorized',
+              expires_at: '2027-01-01T00:00:00Z',
+              has_refresh_token: true,
+              has_cookie: true,
+              last_check: null,
+            } satisfies DriveAuthStatus,
+          });
+        }
+        throw new Error(`unexpected fetch: ${method} ${url}`);
+      }) as typeof fetch;
+
+      render(SettingsPage);
+      const card = await screen.findByTestId('drive-card-quark-extra');
+      await fireEvent.click(within(card).getByRole('button', { name: '编辑与授权 夸克盘' }));
+      const modal = await screen.findByRole('dialog');
+      const authCard = within(modal).getByRole('article', { name: '夸克盘 授权状态' });
+
+      await fireEvent.click(within(authCard).getByRole('button', { name: '扫码授权' }));
+      const qrRegion = await within(authCard).findByRole('region', { name: '夸克盘 扫码授权' });
+
+      // Hides Pan115-specific openapi_only checkbox
+      expect(
+        within(qrRegion).queryByRole('checkbox', {
+          name: '仅获取 OpenAPI 授权（不保存 Cookie）',
+        }),
+      ).toBeNull();
+      const img = within(qrRegion).getByRole('img', { name: '夸克 TV 授权二维码' }) as HTMLImageElement;
+      expect(img.src).toBe('data:image/jpeg;base64,QUJD');
+
+      await vi.advanceTimersByTimeAsync(1500);
+      await within(qrRegion).findByText(/夸克 TV 扫码授权完成/);
+      expect(within(authCard).getAllByText('已授权').length).toBeGreaterThanOrEqual(1);
     } finally {
       vi.useRealTimers();
     }

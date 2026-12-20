@@ -1,6 +1,7 @@
 #[derive(Debug, Clone)]
 pub struct RawFile {
-    pub id: Option<i64>,
+    pub id: Option<String>,
+    pub source_file_token: Option<String>,
     pub name: String,
     pub hash: FileHash,
     pub size: u64,
@@ -25,6 +26,10 @@ impl FileHash {
         match self {
             Self::Md5(value) | Self::Sha1(value) => value,
         }
+    }
+
+    pub fn has_value(&self) -> bool {
+        !self.hash_value().trim().is_empty()
     }
 
     // Interim ADR-0006 (#215): consumed by media library DB hydration and #218/#219 workflows.
@@ -70,16 +75,21 @@ mod tests {
     #[test]
     fn raw_file_keeps_import_relevant_fields() {
         let file = RawFile {
-            id: Some(1),
+            id: Some("fid-1".into()),
+            source_file_token: Some("tok-1".into()),
             name: "movie.mkv".into(),
             hash: FileHash::from("hash"),
             size: 42,
             path: "/share".into(),
         };
 
-        assert_eq!(file.id, Some(1));
+        assert_eq!(file.id.as_deref(), Some("fid-1"));
+        assert_eq!(file.source_file_token.as_deref(), Some("tok-1"));
         assert_eq!(file.name, "movie.mkv");
         assert_eq!(file.size, 42);
         assert_eq!(file.path, "/share");
+        assert!(file.hash.has_value());
+        assert!(!FileHash::Md5(String::new()).has_value());
+        assert!(!FileHash::Md5("   ".into()).has_value());
     }
 }

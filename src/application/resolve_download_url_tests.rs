@@ -573,11 +573,32 @@ mod target_resolution_tests {
         let now = 1_700_000_000i64;
         assert_eq!(
             compute_download_url_cache_ttl("https://cdn.example/video.mkv", now),
-            Some(Duration::from_secs(30 * 60))
+            Some(Duration::from_secs(15 * 60))
         );
         assert_eq!(
             compute_download_url_cache_ttl(&format!("https://cdn.example/v?t={}", now + 3600), now),
             Some(Duration::from_secs(30 * 60))
+        );
+        assert_eq!(
+            compute_download_url_cache_ttl(
+                &format!("https://cdn.example/v?Expires={}", now + 1200),
+                now
+            ),
+            Some(Duration::from_secs(900))
+        );
+        assert_eq!(
+            compute_download_url_cache_ttl(
+                &format!("https://cdn.example/v?expires={}", now + 1500),
+                now
+            ),
+            Some(Duration::from_secs(1200))
+        );
+        assert_eq!(
+            compute_download_url_cache_ttl(
+                &format!("https://cdn.example/v?expired_at={}", now + 1200),
+                now
+            ),
+            Some(Duration::from_secs(900))
         );
         assert_eq!(
             compute_download_url_cache_ttl(&format!("https://cdn.example/v?t={}", now + 1200), now),

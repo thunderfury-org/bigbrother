@@ -233,6 +233,8 @@ async fn save_from_share_with_meta_snapshots_saves_renames_and_returns_pickcode(
             target_parent_dir_id: "300".to_owned(),
             target_file_name: "Inception (2010).mkv".to_owned(),
             source_file_id: Some("src_99".to_owned()),
+            source_file_token: None,
+            source_file_name: None,
             hash: FileHash::Sha1("NEWSHA1".to_owned()),
             size: 5000,
         })

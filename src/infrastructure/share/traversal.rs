@@ -56,7 +56,8 @@ mod tests {
         traversal.extend(DirectoryEntries::new(
             vec![(1, "/root/Season 01".into())],
             vec![RawFile {
-                id: Some(2),
+                id: Some("2".into()),
+                source_file_token: None,
                 name: "movie.mkv".into(),
                 hash: FileHash::Md5("hash".into()),
                 size: 100,

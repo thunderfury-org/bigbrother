@@ -2,6 +2,7 @@ mod collect;
 pub mod file_parser;
 pub mod pan115;
 pub mod pan123;
+pub mod quark;
 pub mod resolver;
 mod traversal;
 
@@ -12,6 +13,8 @@ pub fn share_provider_kind(url: &url::Url) -> Option<ImportSourceKind> {
         Some(ImportSourceKind::Pan123)
     } else if pan115::parse_share_parts(url).is_some() {
         Some(ImportSourceKind::Pan115)
+    } else if quark::parse_share_parts(url).is_some() {
+        Some(ImportSourceKind::Quark)
     } else {
         None
     }
@@ -35,6 +38,9 @@ mod tests {
         ));
         assert!(is_supported_share_url(
             &Url::parse("https://www.123684.com/s/share-key?pwd=pass").unwrap()
+        ));
+        assert!(is_supported_share_url(
+            &Url::parse("https://pan.quark.cn/s/abc12345?pwd=1234").unwrap()
         ));
     }
 
@@ -62,6 +68,10 @@ mod tests {
                 &Url::parse("https://www.123684.com/s/share-key?pwd=pass").unwrap()
             ),
             Some(ImportSourceKind::Pan123)
+        );
+        assert_eq!(
+            share_provider_kind(&Url::parse("https://pan.quark.cn/s/abc12345?pwd=1234").unwrap()),
+            Some(ImportSourceKind::Quark)
         );
         assert_eq!(
             share_provider_kind(&Url::parse("https://cloud.189.cn/t/share189").unwrap()),

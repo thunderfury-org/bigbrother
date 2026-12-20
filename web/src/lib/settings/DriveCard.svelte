@@ -115,8 +115,11 @@
         const ckPart = draft.cookie.status.configured ? 'Cookie 已保存' : 'Cookie 未配置';
         return `${rtPart} · ${ckPart}`;
       }
-      case 'quark':
-        return draft.cookie.status.configured ? 'Cookie 已保存' : 'Cookie 未配置';
+      case 'quark': {
+        const rtPart = draft.refresh_token.status.configured ? 'TV Token 已配置' : 'TV Token 待扫码';
+        const ckPart = draft.cookie.status.configured ? 'Cookie 已保存' : 'Cookie 未配置';
+        return `${rtPart} · ${ckPart}`;
+      }
     }
   });
 

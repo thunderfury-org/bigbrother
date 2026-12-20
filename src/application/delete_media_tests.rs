@@ -878,7 +878,8 @@ async fn transfer_workflow_import_and_delete_are_mutually_exclusive_on_media_key
         files: vec![ImportMediaFile {
             metadata: Metadata::parse("Inception (2010).mkv"),
             video: RawFile {
-                id: Some(1),
+                id: Some("1".into()),
+                source_file_token: None,
                 name: "Inception.mkv".to_owned(),
                 hash: FileHash::from_type_and_value("md5", "abc").unwrap(),
                 size: 2048,

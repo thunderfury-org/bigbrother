@@ -350,6 +350,7 @@ mod tests {
     fn sample_raw_file() -> RawFile {
         RawFile {
             id: None,
+            source_file_token: None,
             name: "Inception.2010.1080p.mkv".into(),
             hash: FileHash::Md5("a".repeat(32)),
             size: 1000,

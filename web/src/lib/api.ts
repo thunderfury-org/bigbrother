@@ -795,6 +795,9 @@ export type DriveConfigView =
   | (DriveConfigBase & {
       provider: 'quark';
       cookie: SecretStatus;
+      refresh_token: SecretStatus;
+      device_id: string;
+      tv_auth_server_base_url: string;
     });
 
 export type Pan123DriveConfigView = Extract<DriveConfigView, { provider: 'pan123' }>;
@@ -816,6 +819,8 @@ export interface DrivePatch {
   client_id?: string;
   refresh_token?: SecretUpdate;
   cookie?: SecretUpdate;
+  device_id?: string;
+  tv_auth_server_base_url?: string | null;
 }
 
 export interface Pan115ConfigView {
@@ -1074,6 +1079,7 @@ export interface DriveQrSessionStart {
   mode: DriveQrAuthMode;
   qrcode_url: string;
   qrcode_svg: string;
+  qrcode_image?: string;
   expires_in: number;
 }
 

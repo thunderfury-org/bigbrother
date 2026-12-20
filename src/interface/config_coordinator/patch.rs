@@ -3,9 +3,10 @@ use serde::Deserialize;
 use crate::{
     domain::drive::DriveProviderKind,
     interface::cli::config::{
-        AppConfig, DEFAULT_DRIVE_PRIORITY, DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL, DriveConfig,
-        DriveProviderSettings, EmbyPathMappingConfig, Pan115DriveConfig, Pan123DriveConfig,
-        QuarkDriveConfig, is_valid_drive_id,
+        AppConfig, DEFAULT_DRIVE_PRIORITY, DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL,
+        DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL, DriveConfig, DriveProviderSettings,
+        EmbyPathMappingConfig, Pan115DriveConfig, Pan123DriveConfig, QuarkDriveConfig,
+        is_valid_drive_id,
     },
 };
 
@@ -52,6 +53,10 @@ pub(super) struct DrivePatch {
     refresh_token: SecretUpdate,
     #[serde(default)]
     cookie: SecretUpdate,
+    #[serde(default)]
+    device_id: String,
+    #[serde(default)]
+    tv_auth_server_base_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -461,10 +466,7 @@ pub(super) fn build_drive_from_patch(
             })
         }
         DriveProviderKind::Quark => {
-            let prev = existing.and_then(|d| match &d.settings {
-                DriveProviderSettings::Quark(cfg) => Some(cfg),
-                _ => None,
-            });
+            let prev = existing.and_then(|d| d.quark());
             let mut cookie = prev.map(|p| p.cookie.clone()).unwrap_or_default();
             apply_secret_update(
                 &mut cookie,
@@ -473,7 +475,34 @@ pub(super) fn build_drive_from_patch(
                 true,
                 errors,
             );
-            DriveProviderSettings::Quark(QuarkDriveConfig { cookie })
+            let mut refresh_token = prev.map(|p| p.refresh_token.clone()).unwrap_or_default();
+            apply_secret_update(
+                &mut refresh_token,
+                patch.refresh_token,
+                &format!("{field_prefix}refresh_token"),
+                true,
+                errors,
+            );
+            let tv_auth_field = format!("{field_prefix}tv_auth_server_base_url");
+            let tv_auth_server_base_url = match patch.tv_auth_server_base_url {
+                Some(raw) => match validate_http_url(&raw, &tv_auth_field, false, true) {
+                    Ok(Some(url)) => url,
+                    Ok(None) => DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL.to_owned(),
+                    Err(err) => {
+                        errors.push(err);
+                        String::new()
+                    }
+                },
+                None => prev
+                    .map(|p| p.tv_auth_server_base_url.clone())
+                    .unwrap_or_else(|| DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL.to_owned()),
+            };
+            DriveProviderSettings::Quark(QuarkDriveConfig {
+                cookie,
+                refresh_token,
+                device_id: patch.device_id.trim().to_owned(),
+                tv_auth_server_base_url,
+            })
         }
     };
 

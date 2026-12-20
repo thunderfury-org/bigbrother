@@ -405,13 +405,14 @@ impl ResolveDownloadUrlService {
 }
 
 pub(crate) fn compute_download_url_cache_ttl(url: &str, now_secs: i64) -> Option<Duration> {
-    let default_ttl = Duration::from_mins(30);
+    let max_ttl = Duration::from_mins(30);
+    let fallback_ttl = Duration::from_mins(15);
     let Ok(parsed) = Url::parse(url) else {
-        return Some(default_ttl);
+        return Some(fallback_ttl);
     };
     let expires_at = parsed
         .query_pairs()
-        .find(|(k, _)| k == "t")
+        .find(|(k, _)| matches!(k.as_ref(), "t" | "Expires" | "expires" | "expired_at"))
         .and_then(|(_, v)| v.trim().parse::<i64>().ok());
 
     match expires_at {
@@ -420,10 +421,10 @@ pub(crate) fn compute_download_url_cache_ttl(url: &str, now_secs: i64) -> Option
             if remaining <= 0 {
                 None
             } else {
-                Some(Duration::from_secs(u64::try_from(remaining).unwrap_or(0)).min(default_ttl))
+                Some(Duration::from_secs(u64::try_from(remaining).unwrap_or(0)).min(max_ttl))
             }
         }
-        None => Some(default_ttl),
+        None => Some(fallback_ttl),
     }
 }
 

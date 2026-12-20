@@ -342,6 +342,7 @@ library:
         quark_main.settings,
         DriveProviderSettings::Quark(QuarkDriveConfig {
             cookie: "qk_cookie=abc".to_owned(),
+            ..QuarkDriveConfig::default()
         })
     );
 

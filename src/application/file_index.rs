@@ -94,7 +94,8 @@ fn fingerprint_to_raw_files(record: &FileSearchRecord) -> Option<(RawFile, Vec<S
     };
     let all_descriptions = collect_unique_descriptions(&record.locations);
     let raw = RawFile {
-        id: Some(record.id),
+        id: Some(record.id.to_string()),
+        source_file_token: None,
         name: best.file_name.clone(),
         hash,
         size: record.size,
@@ -247,35 +248,40 @@ mod tests {
             .record_raw_files(
                 vec![
                     RawFile {
-                        id: Some(1),
+                        id: Some("1".into()),
+                        source_file_token: None,
                         name: "zero.mkv".into(),
                         hash: FileHash::Md5("abc".into()),
                         size: 0,
                         path: "/a".into(),
                     },
                     RawFile {
-                        id: Some(2),
+                        id: Some("2".into()),
+                        source_file_token: None,
                         name: "poster.jpg".into(),
                         hash: FileHash::Md5("abc".into()),
                         size: 10,
                         path: "/a".into(),
                     },
                     RawFile {
-                        id: Some(3),
+                        id: Some("3".into()),
+                        source_file_token: None,
                         name: "missing.mkv".into(),
                         hash: FileHash::Md5(" ".into()),
                         size: 10,
                         path: "/a".into(),
                     },
                     RawFile {
-                        id: Some(4),
+                        id: Some("4".into()),
+                        source_file_token: None,
                         name: "movie.mkv".into(),
                         hash: FileHash::Md5(" ABCDEF ".into()),
                         size: 20,
                         path: " / ".into(),
                     },
                     RawFile {
-                        id: Some(5),
+                        id: Some("5".into()),
+                        source_file_token: None,
                         name: "episode.srt".into(),
                         hash: FileHash::Sha1(" 0123456789012345678901234567890123456789 ".into()),
                         size: 30,
@@ -380,7 +386,7 @@ mod tests {
         assert_eq!(raw.name, "Movie.X.2024.1080p.BluRay.mkv");
         assert_eq!(raw.path, "/movies");
         assert_eq!(raw.size, 1000);
-        assert_eq!(raw.id, Some(42));
+        assert_eq!(raw.id.as_deref(), Some("42"));
         assert!(matches!(&raw.hash, FileHash::Md5(v) if v == "abcdef"));
         assert_eq!(descriptions.len(), 2);
         assert!(descriptions.contains(&"some desc".into()));

@@ -393,6 +393,7 @@ fn raw_file(path: &str, hash: &str, size: u64) -> RawFile {
 
     RawFile {
         id: None,
+        source_file_token: None,
         name: name.to_string(),
         hash: FileHash::from(hash),
         size,
@@ -877,6 +878,7 @@ async fn import_from_raw_files_imports_movie() {
     let imported = service
         .import_from_raw_files(vec![RawFile {
             id: None,
+            source_file_token: None,
             name: "Inception.2010.1080p.mkv".into(),
             hash: "fedcba9876543210fedcba9876543210".into(),
             size: 2234,
@@ -1475,7 +1477,8 @@ async fn import_pan115_share_routes_cookie_gated_and_persists_provider_meta_json
         "https://115cdn.com/s/sw123?password=abcd",
     );
     let sha1_raw = vec![RawFile {
-        id: Some(777),
+        id: Some("777".into()),
+        source_file_token: None,
         name: "Inception.2010.1080p.mkv".into(),
         hash: FileHash::Sha1("0123456789abcdef0123456789abcdef01234567".into()),
         size: 1234,

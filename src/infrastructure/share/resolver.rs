@@ -5,27 +5,38 @@ use crate::{
     infrastructure::share::{
         pan115::{self, Pan115ShareService, Pan115ShareSource},
         pan123::{self, Pan123ShareService, Pan123ShareSource},
+        quark::{self, QuarkShareService, QuarkShareSource},
     },
 };
 use tracing::info;
 
 #[derive(Clone)]
-pub struct ShareResolverService<P123, P115> {
+pub struct ShareResolverService<P123, P115, PQ> {
     pan123: Pan123ShareService<P123>,
     pan115: Pan115ShareService<P115>,
+    quark: QuarkShareService<PQ>,
 }
 
-impl<P123, P115> ShareResolverService<P123, P115> {
-    pub fn new(pan123: Pan123ShareService<P123>, pan115: Pan115ShareService<P115>) -> Self {
-        Self { pan123, pan115 }
+impl<P123, P115, PQ> ShareResolverService<P123, P115, PQ> {
+    pub fn new(
+        pan123: Pan123ShareService<P123>,
+        pan115: Pan115ShareService<P115>,
+        quark: QuarkShareService<PQ>,
+    ) -> Self {
+        Self {
+            pan123,
+            pan115,
+            quark,
+        }
     }
 }
 
 #[async_trait::async_trait]
-impl<P123, P115> ShareResolver for ShareResolverService<P123, P115>
+impl<P123, P115, PQ> ShareResolver for ShareResolverService<P123, P115, PQ>
 where
     P123: Pan123ShareSource + Send + Sync,
     P115: Pan115ShareSource + Send + Sync,
+    PQ: QuarkShareSource + Send + Sync,
 {
     async fn raw_files_from_url(&self, url: &str) -> AppResult<Option<Vec<RawFile>>> {
         let url = url::Url::parse(url).map_err(|err| {
@@ -44,6 +55,9 @@ where
                 .raw_files_from_share(&share_code, &receive_code)
                 .await
                 .map(Some)
+        } else if let Some(parts) = quark::parse_share_parts(&url) {
+            info!("Resolving supported share url with provider quark");
+            self.quark.raw_files_from_share(&parts).await.map(Some)
         } else {
             Ok(None)
         }
@@ -58,10 +72,11 @@ mod tests {
     use crate::{
         error::AppResult,
         infrastructure::{
-            client::{pan115, pan123},
+            client::{pan115, pan123, quark},
             share::{
                 pan115::{Pan115ShareService, Pan115ShareSource},
                 pan123::{Pan123ShareService, Pan123ShareSource},
+                quark::{QuarkShareService, QuarkShareSource},
             },
         },
     };
@@ -100,11 +115,33 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Default)]
+    struct FakeQuarkShareSource {
+        entries: Vec<quark::QuarkShareEntry>,
+    }
+
+    impl QuarkShareSource for FakeQuarkShareSource {
+        async fn get_share_stoken(&self, _pwd_id: &str, _passcode: &str) -> AppResult<String> {
+            Ok("stoken".into())
+        }
+
+        async fn list_share_files(
+            &self,
+            _pwd_id: &str,
+            _passcode: &str,
+            _stoken: &str,
+            _pdir_fid: &str,
+        ) -> AppResult<Vec<quark::QuarkShareEntry>> {
+            Ok(self.entries.clone())
+        }
+    }
+
     #[tokio::test]
     async fn returns_none_for_unsupported_url() {
         let resolver = ShareResolverService::new(
             Pan123ShareService::new(FakePan123ShareSource::default()),
             Pan115ShareService::new(FakePan115ShareSource),
+            QuarkShareService::new(FakeQuarkShareSource::default()),
         );
 
         for url in [
@@ -118,7 +155,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn routes_pan123_urls_to_pan123_service() {
+    async fn routes_pan123_and_quark_urls_to_matching_services() {
         let resolver = ShareResolverService::new(
             Pan123ShareService::new(FakePan123ShareSource {
                 files_by_parent: std::collections::HashMap::from([(
@@ -135,6 +172,16 @@ mod tests {
                 )]),
             }),
             Pan115ShareService::new(FakePan115ShareSource),
+            QuarkShareService::new(FakeQuarkShareSource {
+                entries: vec![quark::QuarkShareEntry {
+                    fid: "qfid1".into(),
+                    file_name: "QuarkMovie.mkv".into(),
+                    size: 4096,
+                    share_fid_token: "qtok1".into(),
+                    is_dir: false,
+                    md5: None,
+                }],
+            }),
         );
 
         let result = resolver
@@ -146,6 +193,16 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].name, "Movie.mkv");
         assert_eq!(result[0].size, 99);
+
+        let quark_result = resolver
+            .raw_files_from_url("https://pan.quark.cn/s/abc123?pwd=9999")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(quark_result.len(), 1);
+        assert_eq!(quark_result[0].id.as_deref(), Some("qfid1"));
+        assert_eq!(quark_result[0].source_file_token.as_deref(), Some("qtok1"));
+        assert_eq!(quark_result[0].name, "QuarkMovie.mkv");
     }
 
     #[tokio::test]
@@ -153,6 +210,7 @@ mod tests {
         let resolver = ShareResolverService::new(
             Pan123ShareService::new(FakePan123ShareSource::default()),
             Pan115ShareService::new(FakePan115ShareSource),
+            QuarkShareService::new(FakeQuarkShareSource::default()),
         );
 
         let err = resolver.raw_files_from_url("not a url").await.unwrap_err();

@@ -7,6 +7,8 @@ use crate::domain::drive::DriveProviderKind;
 use crate::error::AppError;
 
 pub(crate) const DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL: &str = "https://api.oplist.org";
+pub(crate) const DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL: &str =
+    "http://api.extscreen.com/quarkdrive";
 pub(crate) const DEFAULT_DRIVE_PRIORITY: i32 = 100;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +71,13 @@ impl DriveConfig {
             _ => None,
         }
     }
+
+    pub fn quark(&self) -> Option<&QuarkDriveConfig> {
+        match &self.settings {
+            DriveProviderSettings::Quark(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,9 +111,23 @@ pub struct Pan115DriveConfig {
     pub cookie: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuarkDriveConfig {
     pub cookie: String,
+    pub refresh_token: String,
+    pub device_id: String,
+    pub tv_auth_server_base_url: String,
+}
+
+impl Default for QuarkDriveConfig {
+    fn default() -> Self {
+        Self {
+            cookie: String::new(),
+            refresh_token: String::new(),
+            device_id: String::new(),
+            tv_auth_server_base_url: DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL.to_owned(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,6 +151,10 @@ struct RawDriveConfig {
     refresh_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cookie: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tv_auth_server_base_url: Option<String>,
 }
 
 impl Default for RawDriveConfig {
@@ -145,6 +172,8 @@ impl Default for RawDriveConfig {
             client_id: None,
             refresh_token: None,
             cookie: None,
+            device_id: None,
+            tv_auth_server_base_url: None,
         }
     }
 }
@@ -167,6 +196,8 @@ impl Serialize for DriveConfig {
             client_id: None,
             refresh_token: None,
             cookie: None,
+            device_id: None,
+            tv_auth_server_base_url: None,
         };
         match &self.settings {
             DriveProviderSettings::Pan123(cfg) => {
@@ -181,6 +212,9 @@ impl Serialize for DriveConfig {
             }
             DriveProviderSettings::Quark(cfg) => {
                 raw.cookie = Some(cfg.cookie.clone());
+                raw.refresh_token = Some(cfg.refresh_token.clone());
+                raw.device_id = Some(cfg.device_id.clone());
+                raw.tv_auth_server_base_url = Some(cfg.tv_auth_server_base_url.clone());
             }
         }
         raw.serialize(serializer)
@@ -217,6 +251,10 @@ impl<'de> Deserialize<'de> for DriveConfig {
             }),
             DriveProviderKind::Quark => DriveProviderSettings::Quark(QuarkDriveConfig {
                 cookie: raw.cookie.unwrap_or_default().trim().to_owned(),
+                refresh_token: raw.refresh_token.unwrap_or_default().trim().to_owned(),
+                device_id: raw.device_id.unwrap_or_default().trim().to_owned(),
+                tv_auth_server_base_url: normalized_url(raw.tv_auth_server_base_url.as_deref())
+                    .unwrap_or_else(|| DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL.to_owned()),
             }),
         };
 

@@ -148,11 +148,10 @@
           <form class="share-form" onsubmit={(event) => { event.preventDefault(); void submit(); }}>
             <label class="field">
               <span class="field-label">分享链接</span>
-              <!-- Interim ADR-0006 (#222): Quark share link recognition lands in #222; keep placeholder honest to currently supported providers. -->
               <input
                 class="input"
                 bind:value={url}
-                placeholder="https://www.123684.com/s/xxxx?pwd= 或 115 分享链接"
+                placeholder="支持 123 云盘、115 网盘或夸克网盘分享链接"
                 disabled={importing}
               />
             </label>
