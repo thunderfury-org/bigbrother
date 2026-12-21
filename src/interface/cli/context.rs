@@ -60,8 +60,7 @@ use crate::{
 use super::{
     config::{
         self, AppConfig, DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL, DriveConfig, DriveProviderSettings,
-        EmbyConfig, LibraryConfig, OpenaiConfig, Pan115DriveConfig, Pan123DriveConfig,
-        QuarkDriveConfig,
+        EmbyConfig, LlmConfig, Pan115DriveConfig, Pan123DriveConfig, QuarkDriveConfig,
     },
     connect_db,
 };
@@ -128,7 +127,7 @@ impl LibraryGateway for UnimplementedLibraryGateway {
 struct LibrarySnapshot {
     drives_by_id: HashMap<String, DriveRuntimeEntry>,
     ordered_enabled_ids: Vec<String>,
-    library: LibraryConfig,
+    local_path: String,
     notifier: LibraryUpdateNotifierHandle,
     cache_dir_root: String,
     pan123_base_url_override: Option<String>,
@@ -302,7 +301,7 @@ pub(crate) struct BusinessRuntime {
     pan115: client::pan115::Client,
     pan1: client::pan1::Client,
     tmdb: client::tmdb::Client,
-    openai: Arc<StdRwLock<Option<client::openai::Client>>>,
+    llm: Arc<StdRwLock<Option<client::openai::Client>>>,
     library_snapshot: Arc<StdRwLock<LibrarySnapshot>>,
     lock_coordinator: LibraryLockCoordinator,
     strm_download_url: String,
@@ -366,12 +365,8 @@ impl BusinessRuntime {
         self.tmdb.snapshot()
     }
 
-    pub(crate) fn pan1_snapshot(&self) -> client::pan1::Client {
-        self.pan1.snapshot()
-    }
-
-    fn openai_snapshot(&self) -> Option<client::openai::Client> {
-        self.openai
+    fn llm_snapshot(&self) -> Option<client::openai::Client> {
+        self.llm
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
@@ -380,7 +375,7 @@ impl BusinessRuntime {
     pub(crate) fn snapshot_identify_service(&self, db: DatabaseConnection) -> IdentifyService {
         let tmdb_gateway =
             TmdbMetadataGateway::new(self.tmdb.snapshot()).with_cache(Cache::new(db.clone()));
-        let title_extractor = TitleExtractorService::new(self.openai_snapshot(), db);
+        let title_extractor = TitleExtractorService::new(self.llm_snapshot(), db);
         IdentifyService::new(tmdb_gateway, title_extractor)
     }
 
@@ -396,7 +391,7 @@ impl BusinessRuntime {
             ImportLocalStore::new(
                 TokioFileStore,
                 fallback_remote_path,
-                snap.library.local_path,
+                snap.local_path,
                 self.strm_download_url.clone(),
             ),
             snap.notifier,
@@ -430,7 +425,7 @@ impl BusinessRuntime {
             Arc::new(TokioFileStore),
             snap.notifier,
             SyncStrmConfig {
-                local_path: snap.library.local_path,
+                local_path: snap.local_path,
                 strm_download_url: self.strm_download_url.clone(),
             },
         )
@@ -447,7 +442,7 @@ impl BusinessRuntime {
             drive_registry,
             self.lock_coordinator.clone(),
             Arc::new(TokioFileStore),
-            snap.library.local_path,
+            snap.local_path,
             snap.notifier,
         )
     }
@@ -690,8 +685,9 @@ impl ConfigReloadHandler for BusinessRuntime {
                         .collect();
                 });
             }
-            EditableSection::Pan115 => {
-                let interval = Duration::from_millis(current.pan115.get_request_interval_ms());
+            EditableSection::SourcesParsers => {
+                let interval =
+                    Duration::from_millis(current.sources.parsers.pan115.get_request_interval_ms());
                 self.pan115.set_request_interval(interval);
                 self.write_library_snapshot(|snap| {
                     snap.pan115_request_interval = interval;
@@ -704,35 +700,38 @@ impl ConfigReloadHandler for BusinessRuntime {
                     }
                 });
             }
-            EditableSection::Pan1 => {
-                self.pan1.update(
-                    &current.pan1.base_url,
-                    &current.pan1.cookie,
-                    &current.pan1.reply_message,
-                );
+            // ADR-0010 interim boundary: `BusinessRuntime` currently holds one live `pan1` client
+            // fed by `active_pan1_site()`; multi-site runtime dispatch stays scoped to follow-up work.
+            EditableSection::SourcesSites => {
+                if let Some(site) = current.active_pan1_site() {
+                    self.pan1
+                        .update(&site.base_url, &site.cookie, &site.reply_message);
+                } else {
+                    self.pan1.update("", "", "");
+                }
             }
-            EditableSection::Tmdb => {
-                self.tmdb.update_api_key(&current.tmdb.api_key);
-            }
-            EditableSection::Openai => {
-                let next = build_openai_client(&current.openai);
+            EditableSection::Metadata => {
+                self.tmdb.update_api_key(&current.metadata.tmdb.api_key);
+                let next = build_llm_client(&current.metadata.llm);
                 let mut guard = self
-                    .openai
+                    .llm
                     .write()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 *guard = next;
             }
-            EditableSection::Emby => {
-                let next = build_library_update_notifier(&current.emby);
+            EditableSection::MediaEmby => {
+                let next = build_library_update_notifier(&current.media.emby);
                 self.write_library_snapshot(|snap| snap.notifier = next);
             }
-            EditableSection::Library => {
-                self.write_library_snapshot(|snap| snap.library = current.library.clone());
+            EditableSection::MediaLocal => {
+                self.write_library_snapshot(|snap| {
+                    snap.local_path = current.media.local_path.clone()
+                });
             }
-            // Telegram runtime hot-reload is handled by TelegramRuntimeHandle registered on ConfigCoordinator.
-            EditableSection::Telegram
-            | EditableSection::MediaServer
-            | EditableSection::EmbyProxy => {}
+            // Telegram inbound, notifications delivery, media server & emby proxy are handled by their dedicated reload handlers / restart checks.
+            EditableSection::SourcesTelegram
+            | EditableSection::Notifications
+            | EditableSection::MediaServer => {}
         }
     }
 }
@@ -748,7 +747,8 @@ pub(super) struct CliContext {
 impl CliContext {
     pub(super) fn new(data_dir: &str) -> AppResult<Self> {
         let config = config::Manager::try_from(data_dir.trim())?;
-        let interval = Duration::from_millis(config.get_pan115_config().get_request_interval_ms());
+        let interval =
+            Duration::from_millis(config.get_pan115_parser_config().get_request_interval_ms());
         let pan115 = client::pan115::Client::with_request_interval(interval);
         let cache_dir_root = config.get_cache_dir();
         let drives_by_id = build_drive_entries(
@@ -788,7 +788,8 @@ impl CliContext {
         overrides: TestEndpointOverrides,
     ) -> AppResult<Self> {
         let config = config::Manager::try_from(data_dir.trim())?;
-        let interval = Duration::from_millis(config.get_pan115_config().get_request_interval_ms());
+        let interval =
+            Duration::from_millis(config.get_pan115_parser_config().get_request_interval_ms());
         let pan115 = match overrides.pan115_api_url.as_deref() {
             Some(url) => client::pan115::Client::new_for_test_with_interval(url, interval),
             None => client::pan115::Client::with_request_interval(interval),
@@ -854,15 +855,17 @@ impl CliContext {
         share_quark: QuarkShareClient,
         tmdb: client::tmdb::Client,
     ) -> Self {
-        let pan1_config = config.get_pan1_config();
-        let pan1 = client::pan1::Client::new(
-            &pan1_config.base_url,
-            &pan1_config.cookie,
-            &pan1_config.reply_message,
-        );
-        let openai = Arc::new(StdRwLock::new(build_openai_client(
-            config.get_openai_config(),
-        )));
+        // ADR-0010 interim boundary: seed single runtime `pan1` client from `active_pan1_site()`.
+        let pan1 = if let Some(pan1_config) = config.app_config().active_pan1_site() {
+            client::pan1::Client::new(
+                &pan1_config.base_url,
+                &pan1_config.cookie,
+                &pan1_config.reply_message,
+            )
+        } else {
+            client::pan1::Client::new("", "", "")
+        };
+        let llm = Arc::new(StdRwLock::new(build_llm_client(config.get_llm_config())));
         let ordered_enabled_ids = config
             .app_config()
             .sorted_enabled_drives()
@@ -872,7 +875,7 @@ impl CliContext {
         let library_snapshot = Arc::new(StdRwLock::new(LibrarySnapshot {
             drives_by_id,
             ordered_enabled_ids,
-            library: config.get_library_config().clone(),
+            local_path: config.get_media_config().local_path.clone(),
             notifier: build_library_update_notifier(config.get_emby_config()),
             cache_dir_root,
             pan123_base_url_override,
@@ -887,7 +890,7 @@ impl CliContext {
             pan115,
             pan1,
             tmdb,
-            openai,
+            llm,
             library_snapshot,
             lock_coordinator: LibraryLockCoordinator::new(),
             strm_download_url,
@@ -955,7 +958,7 @@ impl CliContext {
     pub(super) async fn parse_service(&self) -> AppResult<ParseRuntimeService> {
         let db = self.db().await?.clone();
         let title_extractor =
-            TitleExtractorService::new(self.business_runtime.openai_snapshot(), db.clone());
+            TitleExtractorService::new(self.business_runtime.llm_snapshot(), db.clone());
 
         Ok(ParseRuntimeService::new(
             self.tmdb_metadata_gateway(db),
@@ -1238,12 +1241,12 @@ fn first_pan123_auth_base(drives: &[DriveConfig]) -> &str {
         .unwrap_or(DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL)
 }
 
-fn build_openai_client(openai_config: &OpenaiConfig) -> Option<client::openai::Client> {
-    if openai_config.is_configured() {
+fn build_llm_client(llm_config: &LlmConfig) -> Option<client::openai::Client> {
+    if llm_config.is_configured() {
         Some(client::openai::Client::new(
-            &openai_config.api_key,
-            &openai_config.base_url,
-            &openai_config.model,
+            &llm_config.api_key,
+            &llm_config.base_url,
+            &llm_config.model,
         ))
     } else {
         None
@@ -1251,13 +1254,13 @@ fn build_openai_client(openai_config: &OpenaiConfig) -> Option<client::openai::C
 }
 
 fn build_library_update_notifier(emby: &EmbyConfig) -> LibraryUpdateNotifierHandle {
-    if !emby.is_enabled() {
+    if !emby.is_notify_enabled() {
         return Arc::new(NoopLibraryUpdateNotifier);
     }
 
     let (Some(server_url), Some(api_key)) = (emby.get_server_url(), emby.get_api_key()) else {
         tracing::warn!(
-            "emby.enable is true but server_url or api_key is missing; library update notify disabled"
+            "media.emby.notify.enable is true but server_url or api_key is missing; library update notify disabled"
         );
         return Arc::new(NoopLibraryUpdateNotifier);
     };

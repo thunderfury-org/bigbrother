@@ -1,39 +1,47 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::error::AppResult;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum IntegrationTarget {
-    Pan1,
+    SourceTelegram,
+    SourceSite { site_id: String },
+    NotificationChannel { channel_id: String },
     Tmdb,
-    Openai,
+    Llm,
     Emby,
-    Telegram,
 }
 
 impl IntegrationTarget {
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim() {
-            "pan1" => Ok(Self::Pan1),
+            "sources.telegram" => Ok(Self::SourceTelegram),
             "tmdb" => Ok(Self::Tmdb),
-            "openai" => Ok(Self::Openai),
+            "llm" => Ok(Self::Llm),
             "emby" => Ok(Self::Emby),
-            "telegram" => Ok(Self::Telegram),
             other => Err(format!("unknown integration target: {other}")),
         }
     }
 
-    pub const fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> Cow<'static, str> {
         match self {
-            Self::Pan1 => "pan1",
-            Self::Tmdb => "tmdb",
-            Self::Openai => "openai",
-            Self::Emby => "emby",
-            Self::Telegram => "telegram",
+            Self::SourceTelegram => Cow::Borrowed("sources.telegram"),
+            Self::SourceSite { site_id } => Cow::Owned(format!("site:{site_id}")),
+            Self::NotificationChannel { channel_id } => {
+                Cow::Owned(format!("notification:{channel_id}"))
+            }
+            Self::Tmdb => Cow::Borrowed("tmdb"),
+            Self::Llm => Cow::Borrowed("llm"),
+            Self::Emby => Cow::Borrowed("emby"),
         }
+    }
+}
+
+impl Serialize for IntegrationTarget {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.as_str())
     }
 }
 
@@ -43,7 +51,7 @@ pub enum IntegrationProbeDetails {
     Pan1 {
         uid: i64,
     },
-    Openai {
+    Llm {
         model: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         listed_models_count: Option<usize>,

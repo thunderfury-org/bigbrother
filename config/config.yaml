@@ -1,6 +1,4 @@
-pan115:
-  request_interval_ms: 1500
-
+# 1. 媒体网盘（多网盘实例、优先级与目录映射）
 drives:
   - id: pan123-main
     name: "123 云盘"
@@ -13,54 +11,66 @@ drives:
     # 第三方鉴权服务地址（OpenList 提供，用于 OpenAPI token 换票与续期）
     auth_server_base_url: "https://api.oplist.org"
 
-pan1:
-  # 123分享社区（123panfx.com）登录 Cookie，用于搜索帖子并在导入时解锁隐藏分享链接
-  base_url: "https://123panfx.com"
-  cookie: ""
-  reply_message: "感谢分享,太棒了！"
+# 2. 分享来源与解析（入站来源与限流策略）
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
+  sites:
+    - id: pan1-main
+      name: "123 分享社区"
+      provider: pan1
+      enabled: true
+      base_url: "https://123panfx.com"
+      cookie: ""
+      reply_message: "感谢分享,太棒了！"
+  parsers:
+    pan115:
+      request_interval_ms: 1500
 
-tmdb:
-  api_key: ""
+# 3. 通知渠道（多渠道异步推送）
+notifications:
+  - id: telegram-main
+    name: "Telegram 通知"
+    provider: telegram
+    enabled: false
+    use_source_bot: true
+    bot_token: ""
+    chat_id: 0
 
-# OpenAI-compatible API for LLM title extraction（可选；配置后用于正则解析失败时的标题提取）
-openai:
-  api_key: ""
-  base_url: "" # 例如 https://api.openai.com/v1
-  model: ""    # 例如 gpt-4o-mini
+# 4. 识别与元数据
+metadata:
+  tmdb:
+    api_key: ""
+  # 兼容 OpenAI 协议的 LLM 标题解析（可选；配置后用于正则解析失败时的标题提取）
+  llm:
+    api_key: ""
+    base_url: "" # 例如 https://api.openai.com/v1
+    model: ""    # 例如 gpt-4o-mini
 
-telegram:
-  bot_token: ""
-  user_id: 0
-
-library:
+# 5. 媒体库与播放（本地 STRM 根目录、重定向服务与 Emby 联动）
+media:
   local_path: ""
+  server:
+    host: 0.0.0.0
+    port: 3100
+    advertise_base_url: ""
+    strm_path_prefix: "/d"
+  emby:
+    server_url: http://127.0.0.1:8096
+    api_key: ""
+    notify:
+      enable: false
+      path_mapping:
+        local_prefix: ""
+        emby_prefix: ""
+    proxy:
+      enable: false
+      host: 0.0.0.0
+      port: 8097
 
-# 本地 STRM/字幕变更后主动通知 Emby 做增量扫描。默认关闭。
-# server_url 填 Emby 源站（不含 /emby 路径）。path_mapping 用于本机路径与 Emby 容器路径不一致的场景。
-emby:
-  enable: false
-  server_url: http://127.0.0.1:8096
-  api_key: ""
-  path_mapping:
-    local_prefix: ""
-    emby_prefix: ""
-
-emby_proxy:
-  enable: false
-  host: 0.0.0.0
-  port: 8097
-  upstream_base_url: http://127.0.0.1:8096
-  api_key: ""
-
-# 本地 STRM 重定向服务监听配置（修改后需重启服务生效）。
-# advertise_base_url 留空时默认使用 http://<host>:<port>，远程访问时建议填写外部可达基地址。
-media_server:
-  host: 0.0.0.0
-  port: 3100
-  advertise_base_url: ""
-  strm_path_prefix: "/d"
-
-# Web 控制台监听配置（默认启用；为防自锁在 Web 中只读，如需更改或关闭请直接编辑本文件并重启服务）。
+# 6. Web 控制台监听配置（默认启用；为防自锁在 Web 中只读，如需更改或关闭请直接编辑本文件并重启服务）
 console:
   enable: true
   host: 0.0.0.0

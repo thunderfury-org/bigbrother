@@ -153,20 +153,20 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-  strm_download_url: "http://127.0.0.1:{media_port}/d"
-  strm_path_prefix: "/d"
-telegram:
-  bot_token: ""
-  user_id: 0
-tmdb:
-  api_key: "tmdb-e2e-key"
-library:
+sources:
+  parsers:
+    pan115:
+      request_interval_ms: 0
+metadata:
+  tmdb:
+    api_key: "tmdb-e2e-key"
+media:
   local_path: "{}"
-pan115:
-  request_interval_ms: 0
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+    advertise_base_url: "http://127.0.0.1:{media_port}"
+    strm_path_prefix: "/d"
 drives:
   - id: "pan115-main"
     name: "主 115 网盘"
@@ -617,16 +617,14 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: ""
-  user_id: 0
-tmdb:
-  api_key: "tmdb-e2e-key"
-library:
+metadata:
+  tmdb:
+    api_key: "tmdb-e2e-key"
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
 drives:
   - id: "pan115-nocookie"
     name: "115 无 Cookie"

@@ -36,7 +36,7 @@ impl IntegrationCheckService {
         target: IntegrationTarget,
     ) -> Result<IntegrationCheckOutcome, Box<IntegrationCheckFailure>> {
         let checked_at = Utc::now();
-        match self.probe.probe(target).await {
+        match self.probe.probe(target.clone()).await {
             Ok(success) => Ok(IntegrationCheckOutcome {
                 target,
                 ok: true,
@@ -48,6 +48,7 @@ impl IntegrationCheckService {
             Err(error) => {
                 let message = match &error {
                     AppError::InvalidParameter(_) => "配置未完成".to_owned(),
+                    AppError::NotFound(_) => "未找到对应配置".to_owned(),
                     AppError::Unauthorized(_) => "鉴权失败".to_owned(),
                     _ => "连接测试失败".to_owned(),
                 };
@@ -105,25 +106,23 @@ mod tests {
     #[test]
     fn target_parse_handles_supported_and_unknown_values() {
         assert_eq!(
-            IntegrationTarget::parse("pan1").unwrap(),
-            IntegrationTarget::Pan1
+            IntegrationTarget::parse("sources.telegram").unwrap(),
+            IntegrationTarget::SourceTelegram
         );
         assert_eq!(
             IntegrationTarget::parse("tmdb").unwrap(),
             IntegrationTarget::Tmdb
         );
         assert_eq!(
-            IntegrationTarget::parse("openai").unwrap(),
-            IntegrationTarget::Openai
+            IntegrationTarget::parse("llm").unwrap(),
+            IntegrationTarget::Llm
         );
         assert_eq!(
             IntegrationTarget::parse("emby").unwrap(),
             IntegrationTarget::Emby
         );
-        assert_eq!(
-            IntegrationTarget::parse("telegram").unwrap(),
-            IntegrationTarget::Telegram
-        );
+        assert!(IntegrationTarget::parse("openai").is_err());
+        assert!(IntegrationTarget::parse("pan1").is_err());
         assert!(IntegrationTarget::parse("pan123").is_err());
         assert!(IntegrationTarget::parse("unknown").is_err());
     }
@@ -141,16 +140,16 @@ mod tests {
         let service = IntegrationCheckService::new(probe.clone());
 
         let outcome = service
-            .test_connection(IntegrationTarget::Telegram)
+            .test_connection(IntegrationTarget::SourceTelegram)
             .await
             .unwrap();
 
         assert_eq!(
             *probe.last_target.lock().unwrap(),
-            Some(IntegrationTarget::Telegram)
+            Some(IntegrationTarget::SourceTelegram)
         );
         assert!(outcome.ok);
-        assert_eq!(outcome.target, IntegrationTarget::Telegram);
+        assert_eq!(outcome.target, IntegrationTarget::SourceTelegram);
         assert!(outcome.error.is_none());
         assert!(matches!(
             outcome.details,
@@ -165,6 +164,10 @@ mod tests {
                 AppError::InvalidParameter("missing key".to_owned()),
                 "配置未完成",
             ),
+            (
+                AppError::NotFound("missing site".to_owned()),
+                "未找到对应配置",
+            ),
             (AppError::Unauthorized("bad token".to_owned()), "鉴权失败"),
             (
                 AppError::ExternalService("timeout".to_owned(), true),
@@ -174,7 +177,7 @@ mod tests {
             let probe = StubProbe::new(Err(error));
             let service = IntegrationCheckService::new(probe);
             let failure = service
-                .test_connection(IntegrationTarget::Openai)
+                .test_connection(IntegrationTarget::Llm)
                 .await
                 .unwrap_err();
             assert!(!failure.outcome.ok);

@@ -95,8 +95,8 @@ async fn reload_handler_receives_previous_and_current_and_read_view_does_not_ove
         ) {
             self.events.lock().unwrap().push((
                 section,
-                previous.pan115.get_request_interval_ms(),
-                current.pan115.get_request_interval_ms(),
+                previous.sources.parsers.pan115.get_request_interval_ms(),
+                current.sources.parsers.pan115.get_request_interval_ms(),
             ));
         }
     }
@@ -109,14 +109,14 @@ async fn reload_handler_receives_previous_and_current_and_read_view_does_not_ove
     ));
     fs::create_dir_all(dir.join("config")).unwrap();
     let config_path = dir.join("config/config.yaml");
-    fs::write(&config_path, "pan115:\n  request_interval_ms: 1500\n").unwrap();
+    fs::write(
+        &config_path,
+        "sources:\n  parsers:\n    pan115:\n      request_interval_ms: 1500\n",
+    )
+    .unwrap();
 
-    let startup = AppConfig {
-        pan115: crate::interface::cli::config::Pan115Config {
-            request_interval_ms: 1500,
-        },
-        ..AppConfig::default()
-    };
+    let mut startup = AppConfig::default();
+    startup.sources.parsers.pan115.request_interval_ms = 1500;
     let handler = Arc::new(RecordingHandler {
         events: std::sync::Mutex::new(Vec::new()),
     });
@@ -124,12 +124,21 @@ async fn reload_handler_receives_previous_and_current_and_read_view_does_not_ove
         ConfigCoordinator::new(config_path.clone(), startup).with_reload_handler(handler.clone());
 
     // External file edit should be visible in read_view without overwriting current_config()
-    fs::write(&config_path, "pan115:\n  request_interval_ms: 900\n").unwrap();
+    fs::write(
+        &config_path,
+        "sources:\n  parsers:\n    pan115:\n      request_interval_ms: 900\n",
+    )
+    .unwrap();
     let view = coordinator.read_view().unwrap();
-    assert_eq!(view.sections.pan115.request_interval_ms, 900);
+    assert_eq!(
+        view.sections.sources.parsers.pan115.request_interval_ms,
+        900
+    );
     assert_eq!(
         coordinator
             .current_config()
+            .sources
+            .parsers
             .pan115
             .get_request_interval_ms(),
         1500
@@ -137,20 +146,25 @@ async fn reload_handler_receives_previous_and_current_and_read_view_does_not_ove
 
     // Saving via update_section invokes reload handler with previous runtime (1500) -> new (2200)
     coordinator
-        .update_section("pan115", serde_json::json!({ "request_interval_ms": 2200 }))
+        .update_section(
+            "sources.parsers",
+            serde_json::json!({ "pan115": { "request_interval_ms": 2200 } }),
+        )
         .await
         .unwrap();
 
     assert_eq!(
         coordinator
             .current_config()
+            .sources
+            .parsers
             .pan115
             .get_request_interval_ms(),
         2200
     );
     assert_eq!(
         *handler.events.lock().unwrap(),
-        vec![(EditableSection::Pan115, 1500, 2200)]
+        vec![(EditableSection::SourcesParsers, 1500, 2200)]
     );
 
     let _ = fs::remove_dir_all(dir);

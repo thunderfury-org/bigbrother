@@ -24,31 +24,61 @@ function makeConfigResponse(overrides?: Partial<ConfigResponse>): ConfigResponse
           auth_server_base_url: 'https://api.oplist.org',
         },
       ],
-      pan115: { request_interval_ms: 1500 },
-      pan1: { base_url: 'https://123panfx.com', cookie: unconfiguredSecret, reply_message: '' },
-      tmdb: { api_key: unconfiguredSecret },
-      openai: { api_key: unconfiguredSecret, base_url: '', model: '' },
-      telegram: { bot_token: unconfiguredSecret, user_id: 0, api_url: null },
-      library: { local_path: '/tmp/media' },
-      emby: {
-        enable: false,
-        server_url: null,
-        api_key: unconfiguredSecret,
-        path_mapping: { local_prefix: '', emby_prefix: '' },
+      sources: {
+        telegram: { enabled: false, bot_token: unconfiguredSecret, user_id: 0, api_url: null },
+        sites: [
+          {
+            id: 'pan1-main',
+            name: '123 分享社区',
+            provider: 'pan1',
+            enabled: true,
+            base_url: 'https://123panfx.com',
+            cookie: unconfiguredSecret,
+            reply_message: '',
+          },
+        ],
+        parsers: {
+          pan115: { request_interval_ms: 1500 },
+        },
       },
-      media_server: {
-        host: '127.0.0.1',
-        port: 3100,
-        advertise_base_url: null,
-        effective_advertise_base_url: 'http://127.0.0.1:3100',
-        strm_path_prefix: '/d',
+      notifications: [
+        {
+          id: 'tg-main',
+          name: 'Telegram 通知',
+          provider: 'telegram',
+          enabled: false,
+          use_source_bot: true,
+          bot_token: unconfiguredSecret,
+          chat_id: 0,
+          api_url: null,
+        },
+      ],
+      metadata: {
+        tmdb: { api_key: unconfiguredSecret },
+        llm: { api_key: unconfiguredSecret, base_url: '', model: '' },
       },
-      emby_proxy: {
-        enable: false,
-        host: '127.0.0.1',
-        port: 8097,
-        upstream_base_url: null,
-        api_key: unconfiguredSecret,
+      media: {
+        local_path: '/tmp/media',
+        server: {
+          host: '127.0.0.1',
+          port: 3100,
+          advertise_base_url: null,
+          effective_advertise_base_url: 'http://127.0.0.1:3100',
+          strm_path_prefix: '/d',
+        },
+        emby: {
+          server_url: null,
+          api_key: unconfiguredSecret,
+          notify: {
+            enable: false,
+            path_mapping: { local_prefix: '', emby_prefix: '' },
+          },
+          proxy: {
+            enable: false,
+            host: '127.0.0.1',
+            port: 8097,
+          },
+        },
       },
       console: { enable: true, host: '127.0.0.1', port: 3200, readonly: true },
     },
@@ -819,9 +849,9 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
     window.history.replaceState(null, '', '/settings');
   });
 
-  test('tests all 5 integrations with pending lock, dirty lock, save reset, and secret draft reveal', async () => {
-    let resolvePan1Test: ((value: Response) => void) | undefined;
-    let pan1CallCount = 0;
+  test('tests builtin and scoped integrations with pending lock, dirty lock, save reset, and secret draft reveal', async () => {
+    let resolveSiteTest: ((value: Response) => void) | undefined;
+    let siteTestCallCount = 0;
 
     globalThis.fetch = vi.fn(async (input, init) => {
       const url = String(input);
@@ -830,9 +860,9 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
       if (url === '/api/config' && method === 'GET') {
         return jsonResponse(makeConfigResponse());
       }
-      if (url === '/api/config/pan1' && method === 'PUT') {
+      if (url === '/api/sources/sites/pan1-main' && method === 'PUT') {
         const updated = makeConfigResponse();
-        updated.sections.pan1.reply_message = '感谢分享';
+        updated.sections.sources.sites[0].reply_message = '感谢分享';
         return jsonResponse(updated);
       }
       if (url === '/api/drives/pan123-main/auth' && method === 'GET') {
@@ -845,11 +875,43 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
           last_check: null,
         } satisfies DriveAuthStatus);
       }
-      if (url === '/api/integrations/pan1/test' && method === 'POST') {
-        pan1CallCount += 1;
+      if (url === '/api/sources/sites/pan1-main/test' && method === 'POST') {
+        siteTestCallCount += 1;
         return await new Promise<Response>((resolve) => {
-          resolvePan1Test = resolve;
+          resolveSiteTest = resolve;
         });
+      }
+      if (url === '/api/integrations/sources.telegram/test' && method === 'POST') {
+        const res: IntegrationCheckResult = {
+          target: 'sources.telegram',
+          ok: true,
+          checked_at: '2026-12-14T08:00:00Z',
+          message: 'Telegram 消息源机器人连接正常（@demo_bot）',
+          details: {
+            kind: 'telegram',
+            bot_id: 99,
+            username: 'demo_bot',
+            first_name: 'Demo',
+          },
+          error: null,
+        };
+        return jsonResponse(res);
+      }
+      if (url === '/api/notifications/tg-main/test' && method === 'POST') {
+        const res: IntegrationCheckResult = {
+          target: 'notification:tg-main',
+          ok: true,
+          checked_at: '2026-12-14T08:00:00Z',
+          message: 'Telegram 通知渠道连接正常（@notify_bot）',
+          details: {
+            kind: 'telegram',
+            bot_id: 100,
+            username: 'notify_bot',
+            first_name: 'Notify',
+          },
+          error: null,
+        };
+        return jsonResponse(res);
       }
       if (url === '/api/integrations/tmdb/test' && method === 'POST') {
         const res: IntegrationCheckResult = {
@@ -862,33 +924,17 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
         };
         return jsonResponse(res, 400);
       }
-      if (url === '/api/integrations/openai/test' && method === 'POST') {
+      if (url === '/api/integrations/llm/test' && method === 'POST') {
         const res: IntegrationCheckResult = {
-          target: 'openai',
+          target: 'llm',
           ok: true,
           checked_at: '2026-12-14T08:00:00Z',
-          message: 'OpenAI 连接正常，模型「gpt-4o-mini」可用',
+          message: 'LLM 接口连接正常，模型「gpt-4o-mini」可用',
           details: {
-            kind: 'openai',
+            kind: 'llm',
             model: 'gpt-4o-mini',
             listed_models_count: 5,
             model_listed: true,
-          },
-          error: null,
-        };
-        return jsonResponse(res);
-      }
-      if (url === '/api/integrations/telegram/test' && method === 'POST') {
-        const res: IntegrationCheckResult = {
-          target: 'telegram',
-          ok: true,
-          checked_at: '2026-12-14T08:00:00Z',
-          message: 'Telegram 机器人连接正常（@demo_bot）',
-          details: {
-            kind: 'telegram',
-            bot_id: 99,
-            username: 'demo_bot',
-            first_name: 'Demo',
           },
           error: null,
         };
@@ -909,7 +955,7 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
     }) as typeof fetch;
 
     render(SettingsPage);
-    await fireEvent.click(await screen.findByRole('tab', { name: /分享来源与解析/ }));
+    await fireEvent.click(await screen.findByRole('tab', { name: /来源与解析/ }));
     expect(window.location.search).toBe('?section=sources');
     const pan1Form = await screen.findByRole('form', { name: '123 分享社区' });
 
@@ -925,12 +971,12 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
       expect(pan1TestBtn.disabled).toBe(true);
     });
     await fireEvent.click(pan1TestBtn);
-    expect(pan1CallCount).toBe(1);
+    expect(siteTestCallCount).toBe(1);
     await within(pan1Form).findByText('正在测试已保存配置的连通性…');
 
-    resolvePan1Test!(
+    resolveSiteTest!(
       jsonResponse({
-        target: 'pan1',
+        target: 'site:pan1-main',
         ok: true,
         checked_at: '2026-12-14T08:00:00Z',
         message: '123 分享社区连接正常，Cookie 已登录（uid=25729）',
@@ -969,34 +1015,256 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
       expect(pan1TestBtn.disabled).toBe(false);
     });
 
-    await fireEvent.click(screen.getByRole('tab', { name: /媒体库与识别/ }));
-    expect(window.location.search).toBe('?section=library');
-
-    const tmdbForm = screen.getByRole('form', { name: 'TMDB 元数据' });
-    await fireEvent.click(within(tmdbForm).getByRole('button', { name: '测试连接' }));
-    await within(tmdbForm).findByText('配置未完成');
-    await within(tmdbForm).findByText('invalid parameter: 未配置 TMDB API Key');
-
-    const openaiForm = screen.getByRole('form', { name: 'OpenAI 标题解析' });
-    await fireEvent.click(within(openaiForm).getByRole('button', { name: '测试连接' }));
-    await within(openaiForm).findByText('模型: gpt-4o-mini');
-    await within(openaiForm).findByText('模型在列');
-
-    await fireEvent.click(screen.getByRole('tab', { name: /消息与推送/ }));
-    expect(window.location.search).toBe('?section=messaging');
-
-    const telegramForm = screen.getByRole('form', { name: 'Telegram 机器人' });
+    const telegramForm = screen.getByRole('form', { name: 'Telegram 消息源' });
     await fireEvent.click(within(telegramForm).getByRole('button', { name: '测试连接' }));
     await within(telegramForm).findByText('@demo_bot');
     await within(telegramForm).findByText('Bot ID: 99');
 
-    await fireEvent.click(screen.getByRole('tab', { name: /Emby 与本地服务/ }));
-    expect(window.location.search).toBe('?section=playback');
+    await fireEvent.click(screen.getByRole('tab', { name: /通知渠道/ }));
+    expect(window.location.search).toBe('?section=notifications');
 
-    const embyForm = screen.getByRole('form', { name: 'Emby 增量通知' });
+    const notifyForm = await screen.findByRole('form', { name: 'Telegram 通知' });
+    await fireEvent.click(within(notifyForm).getByRole('button', { name: '测试连接' }));
+    await within(notifyForm).findByText('@notify_bot');
+    await within(notifyForm).findByText('Bot ID: 100');
+
+    await fireEvent.click(screen.getByRole('tab', { name: /识别与元数据/ }));
+    expect(window.location.search).toBe('?section=metadata');
+
+    const metadataForm = await screen.findByRole('form', { name: '识别与元数据' });
+    await fireEvent.click(within(metadataForm).getByRole('button', { name: '测试 TMDB 连接' }));
+    await within(metadataForm).findByText('配置未完成');
+    await within(metadataForm).findByText('invalid parameter: 未配置 TMDB API Key');
+
+    await fireEvent.click(within(metadataForm).getByRole('button', { name: '测试模型连接' }));
+    await within(metadataForm).findByText('模型: gpt-4o-mini');
+    await within(metadataForm).findByText('模型在列');
+
+    await fireEvent.click(screen.getByRole('tab', { name: /媒体库与播放/ }));
+    expect(window.location.search).toBe('?section=media');
+
+    const embyForm = await screen.findByRole('form', { name: 'Emby 联动与代理' });
     await fireEvent.click(within(embyForm).getByRole('button', { name: '测试连接' }));
     await within(embyForm).findByText('鉴权失败');
     await within(embyForm).findByText('unauthorized: Emby 认证失败或凭据无效 (401/403)');
+  });
+
+  test('supports source sites CRUD, notification channels CRUD with use_source_bot toggle, shared Emby proxy partial restart notice, and compact console info', async () => {
+    let currentConfig = makeConfigResponse();
+    const createdSitePayloads: unknown[] = [];
+    const deletedSiteIds: string[] = [];
+    const createdNotifyPayloads: unknown[] = [];
+    const deletedNotifyIds: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url === '/api/config' && method === 'GET') {
+        return jsonResponse(currentConfig);
+      }
+      if (url === '/api/drives/pan123-main/auth' && method === 'GET') {
+        return jsonResponse({
+          credentials_configured: true,
+          status: 'authorized',
+          expires_at: '2027-01-01T00:00:00Z',
+          has_refresh_token: true,
+          has_cookie: false,
+          last_check: null,
+        } satisfies DriveAuthStatus);
+      }
+      if (url === '/api/sources/sites' && method === 'POST') {
+        const payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        createdSitePayloads.push(payload);
+        currentConfig = {
+          ...currentConfig,
+          sections: {
+            ...currentConfig.sections,
+            sources: {
+              ...currentConfig.sections.sources,
+              sites: [
+                ...currentConfig.sections.sources.sites,
+                {
+                  id: String(payload.id),
+                  name: String(payload.name),
+                  provider: 'pan1',
+                  enabled: Boolean(payload.enabled),
+                  base_url: String(payload.base_url ?? 'https://123panfx.com'),
+                  cookie: { configured: false, preview: null },
+                  reply_message: String(payload.reply_message ?? ''),
+                },
+              ],
+            },
+          },
+        };
+        return jsonResponse(currentConfig, 201);
+      }
+      if (url === '/api/sources/sites/pan1-2' && method === 'DELETE') {
+        deletedSiteIds.push('pan1-2');
+        currentConfig = {
+          ...currentConfig,
+          sections: {
+            ...currentConfig.sections,
+            sources: {
+              ...currentConfig.sections.sources,
+              sites: currentConfig.sections.sources.sites.filter((s) => s.id !== 'pan1-2'),
+            },
+          },
+        };
+        return jsonResponse(currentConfig);
+      }
+      if (url === '/api/notifications' && method === 'POST') {
+        const payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        createdNotifyPayloads.push(payload);
+        currentConfig = {
+          ...currentConfig,
+          sections: {
+            ...currentConfig.sections,
+            notifications: [
+              ...currentConfig.sections.notifications,
+              {
+                id: String(payload.id),
+                name: String(payload.name),
+                provider: 'telegram',
+                enabled: Boolean(payload.enabled),
+                use_source_bot: Boolean(payload.use_source_bot),
+                bot_token: {
+                  configured:
+                    !payload.use_source_bot &&
+                    Boolean(payload.bot_token && (payload.bot_token as { action?: string }).action === 'set'),
+                  preview: null,
+                },
+                chat_id: Number(payload.chat_id ?? 0),
+                api_url: (payload.api_url as string | null) ?? null,
+              },
+            ],
+          },
+        };
+        return jsonResponse(currentConfig, 201);
+      }
+      if (url === '/api/notifications/tg-2' && method === 'DELETE') {
+        deletedNotifyIds.push('tg-2');
+        currentConfig = {
+          ...currentConfig,
+          sections: {
+            ...currentConfig.sections,
+            notifications: currentConfig.sections.notifications.filter((c) => c.id !== 'tg-2'),
+          },
+        };
+        return jsonResponse(currentConfig);
+      }
+      if (url === '/api/config/media.emby' && method === 'PUT') {
+        const payload = JSON.parse(String(init?.body)) as {
+          proxy: { enable: boolean; host: string; port: number };
+          notify: { enable: boolean; path_mapping: { local_prefix: string; emby_prefix: string } };
+          server_url: string | null;
+        };
+        currentConfig = {
+          ...currentConfig,
+          pending_restart_sections: payload.proxy.enable ? ['media.emby.proxy'] : [],
+          sections: {
+            ...currentConfig.sections,
+            media: {
+              ...currentConfig.sections.media,
+              emby: {
+                ...currentConfig.sections.media.emby,
+                server_url: payload.server_url,
+                notify: payload.notify,
+                proxy: payload.proxy,
+              },
+            },
+          },
+        };
+        return jsonResponse(currentConfig);
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    }) as typeof fetch;
+
+    render(SettingsPage);
+    const consoleRegion = await screen.findByLabelText('Web 控制台状态');
+    expect(consoleRegion.textContent).toContain('127.0.0.1:3200');
+    expect(consoleRegion.textContent).toContain('已启用');
+    expect(consoleRegion.textContent).toContain('只读');
+
+    // Sources sites CRUD
+    await fireEvent.click(screen.getByRole('tab', { name: /来源与解析/ }));
+    await fireEvent.click(screen.getByRole('button', { name: '添加分享站点' }));
+    const createSiteForm = await screen.findByRole('form', { name: '添加分享站点' });
+    expect((within(createSiteForm).getByLabelText('站点 ID') as HTMLInputElement).value).toBe('pan1-2');
+    await fireEvent.input(within(createSiteForm).getByLabelText('站点名称'), {
+      target: { value: '备用分享站' },
+    });
+    await fireEvent.input(within(createSiteForm).getByLabelText('社区地址'), {
+      target: { value: 'https://mirror.pan1.example' },
+    });
+    await fireEvent.click(within(createSiteForm).getByRole('button', { name: '确认添加' }));
+
+    const backupSiteForm = await screen.findByRole('form', { name: '备用分享站' });
+    expect(createdSitePayloads[0]).toMatchObject({
+      id: 'pan1-2',
+      name: '备用分享站',
+      provider: 'pan1',
+      base_url: 'https://mirror.pan1.example',
+    });
+
+    await fireEvent.click(within(backupSiteForm).getByRole('button', { name: '删除' }));
+    const siteDeleteDialog = await screen.findByRole('alertdialog');
+    await fireEvent.click(within(siteDeleteDialog).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(deletedSiteIds).toEqual(['pan1-2']);
+      expect(screen.queryByRole('form', { name: '备用分享站' })).toBeNull();
+    });
+
+    // Notifications CRUD & use_source_bot toggle
+    await fireEvent.click(screen.getByRole('tab', { name: /通知渠道/ }));
+    await fireEvent.click(screen.getByRole('button', { name: '添加通知渠道' }));
+    const createNotifyForm = await screen.findByRole('form', { name: '添加通知渠道' });
+    expect((within(createNotifyForm).getByLabelText('渠道 ID') as HTMLInputElement).value).toBe('tg-2');
+    expect(within(createNotifyForm).queryByLabelText('独立 Bot Token')).toBeNull();
+
+    await fireEvent.click(within(createNotifyForm).getByLabelText('复用消息源机器人凭据'));
+    const independentTokenInput = await within(createNotifyForm).findByLabelText('独立 Bot Token');
+    await fireEvent.input(independentTokenInput, { target: { value: '123456:standalone-token' } });
+    await fireEvent.input(within(createNotifyForm).getByLabelText('目标 Chat ID'), {
+      target: { value: '-1007788' },
+    });
+    await fireEvent.input(within(createNotifyForm).getByLabelText('渠道名称'), {
+      target: { value: '独立通知群' },
+    });
+    await fireEvent.click(within(createNotifyForm).getByRole('button', { name: '确认添加' }));
+
+    const createdNotifyForm = await screen.findByRole('form', { name: '独立通知群' });
+    expect(createdNotifyPayloads[0]).toMatchObject({
+      id: 'tg-2',
+      name: '独立通知群',
+      provider: 'telegram',
+      use_source_bot: false,
+      chat_id: -1007788,
+      bot_token: { action: 'set', value: '123456:standalone-token' },
+    });
+
+    await fireEvent.click(within(createdNotifyForm).getByRole('button', { name: '删除' }));
+    const notifyDeleteDialog = await screen.findByRole('alertdialog');
+    await fireEvent.click(within(notifyDeleteDialog).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(deletedNotifyIds).toEqual(['tg-2']);
+      expect(screen.queryByRole('form', { name: '独立通知群' })).toBeNull();
+    });
+
+    // Media Emby shared credentials + proxy partial restart status
+    await fireEvent.click(screen.getByRole('tab', { name: /媒体库与播放/ }));
+    const embyForm = await screen.findByRole('form', { name: 'Emby 联动与代理' });
+    await fireEvent.input(within(embyForm).getByLabelText('Emby 服务地址'), {
+      target: { value: 'http://127.0.0.1:8096' },
+    });
+    await fireEvent.click(within(embyForm).getByLabelText('启用播放代理'));
+    await fireEvent.click(within(embyForm).getByRole('button', { name: '保存更改' }));
+
+    await waitFor(() => {
+      expect(within(embyForm).getByText('待重启生效')).toBeTruthy();
+    });
+    const restartBanner = await screen.findByRole('status');
+    expect(restartBanner.textContent).toContain('需重启 BigBrother 服务后生效：Emby 播放代理');
   });
 
   test('readiness bar navigation, pending restart notice, non-blocking group switching, and dirty refresh confirm', async () => {
@@ -1008,7 +1276,7 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
         configFetchCount += 1;
         return jsonResponse(
           makeConfigResponse({
-            pending_restart_sections: ['media_server'],
+            pending_restart_sections: ['media.server'],
           }),
         );
       }
@@ -1034,13 +1302,13 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
     const restartBanner = await screen.findByRole('status');
     expect(restartBanner.textContent).toContain('需重启 BigBrother 服务后生效：Media Server');
 
-    await fireEvent.click(screen.getByRole('tab', { name: /分享来源与解析/ }));
+    await fireEvent.click(screen.getByRole('tab', { name: /来源与解析/ }));
     const pan115Form = await screen.findByRole('form', { name: '115 分享解析' });
     const intervalInput = within(pan115Form).getByLabelText('请求最小间隔（毫秒）') as HTMLInputElement;
     await fireEvent.input(intervalInput, { target: { value: '2500' } });
 
     await fireEvent.click(within(readiness).getByRole('button', { name: /TMDB/ }));
-    await screen.findByRole('form', { name: 'TMDB 元数据' });
+    await screen.findByRole('form', { name: '识别与元数据' });
 
     await fireEvent.click(screen.getByRole('button', { name: '刷新配置' }));
     const confirmBox = await screen.findByRole('alert');
@@ -1048,7 +1316,7 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
     expect(configFetchCount).toBe(1);
 
     await fireEvent.click(within(confirmBox).getByRole('button', { name: '取消' }));
-    await fireEvent.click(screen.getByRole('tab', { name: /分享来源与解析/ }));
+    await fireEvent.click(screen.getByRole('tab', { name: /来源与解析/ }));
     const restoredIntervalInput = within(
       await screen.findByRole('form', { name: '115 分享解析' }),
     ).getByLabelText('请求最小间隔（毫秒）') as HTMLInputElement;
@@ -1160,7 +1428,7 @@ describe('SettingsPage refresh concurrency locking', () => {
         .disabled,
     ).toBe(true);
 
-    await fireEvent.click(screen.getByRole('tab', { name: /分享来源与解析/ }));
+    await fireEvent.click(screen.getByRole('tab', { name: /来源与解析/ }));
     const pan1Form = await screen.findByRole('form', { name: '123 分享社区' });
     expect((within(pan1Form).getByLabelText('社区地址') as HTMLInputElement).disabled).toBe(true);
     expect((within(pan1Form).getByLabelText('会话 Cookie') as HTMLInputElement).disabled).toBe(
@@ -1184,11 +1452,11 @@ describe('SettingsPage refresh concurrency locking', () => {
     await fireEvent.submit(pan115Form);
     expect(putCallCount).toBe(0);
 
-    await fireEvent.click(screen.getByRole('tab', { name: /Emby 与本地服务/ }));
-    const embyForm = await screen.findByRole('form', { name: 'Emby 增量通知' });
+    await fireEvent.click(screen.getByRole('tab', { name: /媒体库与播放/ }));
+    const embyForm = await screen.findByRole('form', { name: 'Emby 联动与代理' });
     const embyEnableCheckbox = within(embyForm).getByLabelText('启用增量通知') as HTMLInputElement;
     expect(embyEnableCheckbox.disabled).toBe(true);
-    expect((within(embyForm).getByLabelText('服务地址') as HTMLInputElement).disabled).toBe(true);
+    expect((within(embyForm).getByLabelText('Emby 服务地址') as HTMLInputElement).disabled).toBe(true);
     expect((within(embyForm).getByLabelText('Emby API Key') as HTMLInputElement).disabled).toBe(
       true,
     );
@@ -1197,8 +1465,8 @@ describe('SettingsPage refresh concurrency locking', () => {
     ).toBe(true);
 
     const freshConfig = makeConfigResponse();
-    freshConfig.sections.pan115.request_interval_ms = 2200;
-    freshConfig.sections.emby.enable = true;
+    freshConfig.sections.sources.parsers.pan115.request_interval_ms = 2200;
+    freshConfig.sections.media.emby.notify.enable = true;
     resolveSecondConfig!(jsonResponse(freshConfig));
 
     await waitFor(() => {
@@ -1209,7 +1477,7 @@ describe('SettingsPage refresh concurrency locking', () => {
     expect(embyEnableCheckbox.disabled).toBe(false);
     expect(embyEnableCheckbox.checked).toBe(true);
 
-    await fireEvent.click(screen.getByRole('tab', { name: /分享来源与解析/ }));
+    await fireEvent.click(screen.getByRole('tab', { name: /来源与解析/ }));
     const refreshedIntervalInput = within(
       await screen.findByRole('form', { name: '115 分享解析' }),
     ).getByLabelText('请求最小间隔（毫秒）') as HTMLInputElement;
@@ -1220,7 +1488,7 @@ describe('SettingsPage refresh concurrency locking', () => {
   test('disables editing during dirty-confirmed refresh and disables refresh while a save is in flight', async () => {
     let configFetchCount = 0;
     let resolveSecondConfig: ((value: Response) => void) | undefined;
-    let resolvePutPan115: ((value: Response) => void) | undefined;
+    let resolvePutParsers: ((value: Response) => void) | undefined;
 
     globalThis.fetch = vi.fn(async (input, init) => {
       const url = String(input);
@@ -1245,16 +1513,16 @@ describe('SettingsPage refresh concurrency locking', () => {
           last_check: null,
         } satisfies DriveAuthStatus);
       }
-      if (url === '/api/config/pan115' && method === 'PUT') {
+      if (url === '/api/config/sources.parsers' && method === 'PUT') {
         return await new Promise<Response>((resolve) => {
-          resolvePutPan115 = resolve;
+          resolvePutParsers = resolve;
         });
       }
       throw new Error(`unexpected fetch: ${method} ${url}`);
     }) as typeof fetch;
 
     render(SettingsPage);
-    await fireEvent.click(await screen.findByRole('tab', { name: /分享来源与解析/ }));
+    await fireEvent.click(await screen.findByRole('tab', { name: /来源与解析/ }));
     const pan115Form = await screen.findByRole('form', { name: '115 分享解析' });
     const intervalInput = within(pan115Form).getByLabelText(
       '请求最小间隔（毫秒）',
@@ -1295,8 +1563,8 @@ describe('SettingsPage refresh concurrency locking', () => {
     expect(configFetchCount).toBe(2);
 
     const savedConfig = makeConfigResponse();
-    savedConfig.sections.pan115.request_interval_ms = 3000;
-    resolvePutPan115!(jsonResponse(savedConfig));
+    savedConfig.sections.sources.parsers.pan115.request_interval_ms = 3000;
+    resolvePutParsers!(jsonResponse(savedConfig));
 
     await waitFor(() => {
       expect(refreshBtn.disabled).toBe(false);

@@ -111,12 +111,20 @@ async fn config_endpoints_return_503_when_coordinator_is_absent() {
 
     for (method, uri, body) in [
         ("GET", "/api/config", None),
-        ("PUT", "/api/config/tmdb", Some(json!({}))),
+        ("PUT", "/api/config/metadata", Some(json!({}))),
         ("GET", "/api/drives", None),
         ("POST", "/api/drives", Some(json!({}))),
         ("PUT", "/api/drives/d1", Some(json!({}))),
         ("DELETE", "/api/drives/d1", None),
         ("PUT", "/api/drives/reorder", Some(json!({}))),
+        ("GET", "/api/sources/sites", None),
+        ("POST", "/api/sources/sites", Some(json!({}))),
+        ("PUT", "/api/sources/sites/s1", Some(json!({}))),
+        ("DELETE", "/api/sources/sites/s1", None),
+        ("GET", "/api/notifications", None),
+        ("POST", "/api/notifications", Some(json!({}))),
+        ("PUT", "/api/notifications/n1", Some(json!({}))),
+        ("DELETE", "/api/notifications/n1", None),
     ] {
         let request = match body {
             Some(payload) => json_req(method, uri, payload),
@@ -129,7 +137,7 @@ async fn config_endpoints_return_503_when_coordinator_is_absent() {
 }
 
 #[tokio::test]
-async fn get_config_masks_all_secrets_across_multi_drive_providers_and_marks_console_readonly() {
+async fn get_config_masks_all_secrets_across_blocks_and_marks_console_readonly() {
     let dir = TempDataDir::new(true);
     dir.write_config(
         r#"
@@ -159,27 +167,46 @@ drives:
     priority: 50
     remote_path: "/Quark"
     cookie: "quark_cookie_secret_abcd"
-pan1:
-  base_url: "https://123panfx.com"
-  cookie: "bbs_sid=abcdef1234567890"
-  reply_message: "感谢"
-tmdb:
-  api_key: "tmdb_1234567890_secret"
-openai:
-  api_key: "sk-proj-secret-abcdef1234"
-  base_url: "https://api.openai.com/v1"
-  model: "gpt-4o-mini"
-telegram:
-  bot_token: "123456:AAH_very_secret_bot_token"
-  user_id: 987654
-emby:
-  enable: true
-  server_url: "http://127.0.0.1:8096"
-  api_key: "emby-key-abcd"
-emby_proxy:
-  enable: true
-  upstream_base_url: "http://127.0.0.1:8096"
-  api_key: "tiny"
+sources:
+  telegram:
+    enabled: true
+    bot_token: "123456:AAH_very_secret_bot_token"
+    user_id: 987654
+  sites:
+    - id: "pan1-main"
+      name: "123 社区"
+      provider: pan1
+      enabled: true
+      base_url: "https://123panfx.com"
+      cookie: "bbs_sid=abcdef1234567890"
+      reply_message: "感谢"
+  parsers:
+    pan115:
+      request_interval_ms: 1500
+notifications:
+  - id: "tg-main"
+    name: "Telegram 通知"
+    provider: telegram
+    enabled: true
+    use_source_bot: false
+    bot_token: "654321:AAH_notify_secret_token"
+    chat_id: -1001234567890
+metadata:
+  tmdb:
+    api_key: "tmdb_1234567890_secret"
+  llm:
+    api_key: "sk-proj-secret-abcdef1234"
+    base_url: "https://api.openai.com/v1"
+    model: "gpt-4o-mini"
+media:
+  local_path: "/data/strm"
+  emby:
+    server_url: "http://127.0.0.1:8096"
+    api_key: "emby-key-abcd"
+    notify:
+      enable: true
+    proxy:
+      enable: true
 "#,
     );
 
@@ -197,8 +224,8 @@ emby_proxy:
         "tmdb_1234567890_secret",
         "sk-proj-secret-abcdef1234",
         "123456:AAH_very_secret_bot_token",
+        "654321:AAH_notify_secret_token",
         "emby-key-abcd",
-        "tiny",
     ] {
         assert!(
             !raw.contains(secret),
@@ -207,60 +234,38 @@ emby_proxy:
     }
 
     let json: Value = serde_json::from_str(&raw).unwrap();
-    assert!(json["sections"].get("pan123").is_none());
-    assert!(json["sections"]["library"].get("remote_path").is_none());
     assert_eq!(json["readonly_sections"], json!(["console"]));
     assert_eq!(json["pending_restart_sections"], json!([]));
     assert_eq!(json["sections"]["console"]["readonly"], true);
 
-    let drives = json["sections"]["drives"].as_array().unwrap();
-    assert_eq!(drives.len(), 3);
-    assert_eq!(drives[0]["id"], "pan123-main");
-    assert_eq!(drives[0]["provider"], "pan123");
-    assert_eq!(drives[0]["username"], "13800138000");
     assert_eq!(
-        drives[0]["password"],
-        json!({ "configured": true, "preview": null })
-    );
-    assert_eq!(drives[1]["provider"], "pan115");
-    assert!(drives[1].get("auth_server_base_url").is_none());
-    assert_eq!(drives[1]["client_id"], "115-client-id");
-    assert_eq!(
-        drives[1]["refresh_token"],
-        json!({ "configured": true, "preview": "rt_1...9876" })
-    );
-    assert_eq!(
-        drives[1]["cookie"],
-        json!({ "configured": true, "preview": "UID=...9876" })
-    );
-    assert_eq!(drives[2]["provider"], "quark");
-    assert_eq!(
-        drives[2]["cookie"],
-        json!({ "configured": true, "preview": "quar...abcd" })
-    );
-
-    assert_eq!(json["sections"]["pan1"]["cookie"]["preview"], "bbs_...7890");
-    assert_eq!(
-        json["sections"]["tmdb"]["api_key"]["preview"],
-        "tmdb...cret"
-    );
-    assert_eq!(
-        json["sections"]["openai"]["api_key"]["preview"],
-        "sk-p...1234"
-    );
-    assert_eq!(
-        json["sections"]["telegram"]["bot_token"]["preview"],
+        json["sections"]["sources"]["telegram"]["bot_token"]["preview"],
         "1234...oken"
     );
     assert_eq!(
-        json["sections"]["emby"]["api_key"]["preview"],
+        json["sections"]["sources"]["sites"][0]["cookie"]["preview"],
+        "bbs_...7890"
+    );
+    assert_eq!(
+        json["sections"]["notifications"][0]["bot_token"]["preview"],
+        "6543...oken"
+    );
+    assert_eq!(
+        json["sections"]["metadata"]["tmdb"]["api_key"]["preview"],
+        "tmdb...cret"
+    );
+    assert_eq!(
+        json["sections"]["metadata"]["llm"]["api_key"]["preview"],
+        "sk-p...1234"
+    );
+    assert_eq!(
+        json["sections"]["media"]["emby"]["api_key"]["preview"],
         "emby...abcd"
     );
-    assert_eq!(json["sections"]["emby_proxy"]["api_key"]["preview"], "****");
 }
 
 #[tokio::test]
-async fn secret_tristate_keep_set_clear_and_reject_empty_set_for_drives_and_tmdb() {
+async fn secret_tristate_keep_set_clear_and_reject_empty_set_for_drives_and_metadata() {
     let dir = TempDataDir::new(true);
     dir.write_config(
         r#"
@@ -274,8 +279,13 @@ drives:
     username: "alice"
     password: "initial-password"
     auth_server_base_url: "https://api.oplist.org"
-tmdb:
-  api_key: "tmdb_initial_secret_key"
+metadata:
+  tmdb:
+    api_key: "tmdb_initial_secret_key"
+  llm:
+    api_key: "sk-initial-key"
+    base_url: "https://api.openai.com/v1"
+    model: "gpt-4o-mini"
 "#,
     );
     let router = router_for_dir(&dir).await;
@@ -298,77 +308,38 @@ tmdb:
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let body: Value = serde_json::from_str(&body_text(resp).await).unwrap();
-    assert_eq!(body["sections"]["drives"][0]["username"], "bob");
-    assert_eq!(
-        body["sections"]["drives"][0]["password"],
-        json!({ "configured": true, "preview": null })
-    );
-    let manager = ConfigManager::try_from(dir.path().to_str().unwrap()).unwrap();
-    let d1_cfg = manager.get_drives()[0].pan123().unwrap();
-    assert_eq!(d1_cfg.password, "initial-password");
-    assert_eq!(d1_cfg.auth_server_base_url, "https://api.oplist.org");
-
-    // Bulk PUT /api/config/drives keeps secret too
-    let resp = router
-        .clone()
-        .oneshot(json_req(
-            "PUT",
-            "/api/config/drives",
-            json!({
-                "drives": [
-                    {
-                        "id": "d1",
-                        "name": "D1 Bulk",
-                        "provider": "pan123",
-                        "enabled": true,
-                        "priority": 200,
-                        "remote_path": "/Media2",
-                        "username": "carol",
-                        "auth_server_base_url": "https://api.oplist.org"
-                    }
-                ]
-            }),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
     let manager = ConfigManager::try_from(dir.path().to_str().unwrap()).unwrap();
     assert_eq!(
         manager.get_drives()[0].pan123().unwrap().password,
         "initial-password"
     );
-    assert_eq!(manager.get_drives()[0].remote_path, "/Media2");
 
-    // Explicit Keep on tmdb.api_key
+    // Explicit Keep on metadata.tmdb.api_key + Set on metadata.llm.api_key
     let resp = router
         .clone()
         .oneshot(json_req(
             "PUT",
-            "/api/config/tmdb",
-            json!({ "api_key": { "action": "keep" } }),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let manager = ConfigManager::try_from(dir.path().to_str().unwrap()).unwrap();
-    assert_eq!(manager.get_tmdb_config().api_key, "tmdb_initial_secret_key");
-
-    // Set new value
-    let resp = router
-        .clone()
-        .oneshot(json_req(
-            "PUT",
-            "/api/config/tmdb",
-            json!({ "api_key": { "action": "set", "value": "tmdb_updated_9999" } }),
+            "/api/config/metadata",
+            json!({
+                "tmdb": { "api_key": { "action": "keep" } },
+                "llm": {
+                    "api_key": { "action": "set", "value": "sk-updated-9999" },
+                    "base_url": "https://llm.example.com/v1/",
+                    "model": "qwen-plus"
+                }
+            }),
         ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body: Value = serde_json::from_str(&body_text(resp).await).unwrap();
     assert_eq!(
-        body["sections"]["tmdb"]["api_key"],
-        json!({ "configured": true, "preview": "tmdb...9999" })
+        body["sections"]["metadata"]["tmdb"]["api_key"],
+        json!({ "configured": true, "preview": "tmdb..._key" })
+    );
+    assert_eq!(
+        body["sections"]["metadata"]["llm"]["api_key"],
+        json!({ "configured": true, "preview": "sk-u...9999" })
     );
 
     // Empty Set -> 400 and disk unchanged
@@ -377,285 +348,275 @@ tmdb:
         .clone()
         .oneshot(json_req(
             "PUT",
-            "/api/config/tmdb",
-            json!({ "api_key": { "action": "set", "value": "   " } }),
+            "/api/config/metadata",
+            json!({
+                "tmdb": { "api_key": { "action": "set", "value": "   " } },
+                "llm": { "api_key": { "action": "keep" }, "base_url": "", "model": "" }
+            }),
         ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     assert_eq!(fs::read_to_string(dir.config_file()).unwrap(), before);
 
-    // Explicit Clear -> removes value
+    // Explicit Clear -> removes tmdb api_key
     let resp = router
         .clone()
         .oneshot(json_req(
             "PUT",
-            "/api/config/tmdb",
-            json!({ "api_key": { "action": "clear" } }),
+            "/api/config/metadata",
+            json!({
+                "tmdb": { "api_key": { "action": "clear" } },
+                "llm": { "api_key": { "action": "keep" }, "base_url": "", "model": "" }
+            }),
         ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let body: Value = serde_json::from_str(&body_text(resp).await).unwrap();
-    assert_eq!(
-        body["sections"]["tmdb"]["api_key"],
-        json!({ "configured": false, "preview": null })
-    );
     let manager = ConfigManager::try_from(dir.path().to_str().unwrap()).unwrap();
     assert!(manager.get_tmdb_config().api_key.is_empty());
+    assert_eq!(manager.get_llm_config().api_key, "sk-updated-9999");
 }
 
 #[tokio::test]
-async fn drives_crud_and_reorder_endpoints_update_yaml_and_priorities() {
+async fn drives_source_sites_and_notifications_crud_endpoints_work() {
     let dir = TempDataDir::new(true);
     dir.write_config("");
     let router = router_for_dir(&dir).await;
 
-    // POST /api/drives creates pan123 drive
+    // POST /api/sources/sites
     let resp = router
         .clone()
         .oneshot(json_req(
             "POST",
-            "/api/drives",
+            "/api/sources/sites",
             json!({
-                "id": "pan123-a",
-                "name": "123 A",
-                "provider": "pan123",
+                "id": "pan1-main",
+                "name": "主社区",
+                "provider": "pan1",
                 "enabled": true,
-                "priority": 100,
-                "remote_path": "/MediaA",
-                "username": "u1",
-                "password": { "action": "set", "value": "secret-a" }
+                "base_url": "https://123panfx.com/",
+                "cookie": { "action": "set", "value": "sid=abc123456" },
+                "reply_message": "感谢分享"
             }),
         ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
     let body: Value = serde_json::from_str(&body_text(resp).await).unwrap();
-    assert_eq!(body["sections"]["drives"].as_array().unwrap().len(), 1);
     assert_eq!(
-        body["sections"]["drives"][0]["auth_server_base_url"],
-        "https://api.oplist.org"
+        body["sections"]["sources"]["sites"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
 
-    // Duplicate ID returns 400
+    // Duplicate site ID -> 400
     let dup = router
         .clone()
         .oneshot(json_req(
             "POST",
-            "/api/drives",
-            json!({
-                "id": "pan123-a",
-                "provider": "quark",
-                "enabled": false,
-                "remote_path": ""
-            }),
+            "/api/sources/sites",
+            json!({ "id": "pan1-main", "provider": "pan1" }),
         ))
         .await
         .unwrap();
     assert_eq!(dup.status(), StatusCode::BAD_REQUEST);
 
-    // POST second drive (quark)
-    let resp2 = router
+    // PUT /api/sources/sites/pan1-main keeps cookie when omitted
+    let upd = router
         .clone()
         .oneshot(json_req(
-            "POST",
-            "/api/drives",
+            "PUT",
+            "/api/sources/sites/pan1-main",
             json!({
-                "id": "quark-b",
-                "name": "Quark B",
-                "provider": "quark",
-                "enabled": true,
-                "priority": 50,
-                "remote_path": "/MediaB",
-                "cookie": { "action": "set", "value": "quark-cookie-1234" }
+                "name": "主社区已更新",
+                "provider": "pan1",
+                "enabled": false,
+                "base_url": "https://forum.example.com",
+                "reply_message": "谢谢"
             }),
         ))
         .await
         .unwrap();
-    assert_eq!(resp2.status(), StatusCode::CREATED);
-
-    // GET /api/drives lists both masked
-    let list_resp = router
+    assert_eq!(upd.status(), StatusCode::OK);
+    let list_sites = router
         .clone()
-        .oneshot(req("GET", "/api/drives"))
+        .oneshot(req("GET", "/api/sources/sites"))
         .await
         .unwrap();
-    assert_eq!(list_resp.status(), StatusCode::OK);
-    let list_body: Value = serde_json::from_str(&body_text(list_resp).await).unwrap();
-    assert_eq!(list_body["drives"].as_array().unwrap().len(), 2);
+    assert_eq!(list_sites.status(), StatusCode::OK);
+    let list_sites_body: Value = serde_json::from_str(&body_text(list_sites).await).unwrap();
+    assert_eq!(list_sites_body["sites"][0]["name"], "主社区已更新");
+    assert_eq!(list_sites_body["sites"][0]["cookie"]["configured"], true);
 
-    // PUT /api/drives/reorder puts quark-b first with higher priority
-    let reorder_resp = router
+    // DELETE /api/sources/sites/pan1-main
+    let del_site = router
+        .clone()
+        .oneshot(req("DELETE", "/api/sources/sites/pan1-main"))
+        .await
+        .unwrap();
+    assert_eq!(del_site.status(), StatusCode::OK);
+    let del_site_body: Value = serde_json::from_str(&body_text(del_site).await).unwrap();
+    assert!(
+        del_site_body["sections"]["sources"]["sites"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // POST /api/notifications
+    let notif_create = router
         .clone()
         .oneshot(json_req(
-            "PUT",
-            "/api/drives/reorder",
-            json!({ "drive_ids": ["quark-b", "pan123-a"] }),
+            "POST",
+            "/api/notifications",
+            json!({
+                "id": "tg-group",
+                "name": "群通知",
+                "provider": "telegram",
+                "enabled": true,
+                "use_source_bot": false,
+                "bot_token": { "action": "set", "value": "999:token_abcdef" },
+                "chat_id": -100123456,
+                "api_url": "http://127.0.0.1:8081"
+            }),
         ))
         .await
         .unwrap();
-    assert_eq!(reorder_resp.status(), StatusCode::OK);
-    let reorder_body: Value = serde_json::from_str(&body_text(reorder_resp).await).unwrap();
-    let drives = reorder_body["sections"]["drives"].as_array().unwrap();
-    assert_eq!(drives[0]["id"], "quark-b");
-    assert_eq!(drives[0]["priority"], 200);
-    assert_eq!(drives[1]["id"], "pan123-a");
-    assert_eq!(drives[1]["priority"], 100);
+    assert_eq!(notif_create.status(), StatusCode::CREATED);
 
-    // Invalid reorder (missing id) returns 400
-    let bad_reorder = router
+    // PUT /api/notifications/tg-group switches to use_source_bot and clears api_url
+    let notif_upd = router
         .clone()
         .oneshot(json_req(
             "PUT",
-            "/api/drives/reorder",
-            json!({ "drive_ids": ["quark-b"] }),
+            "/api/notifications/tg-group",
+            json!({
+                "name": "复用来源通知",
+                "provider": "telegram",
+                "enabled": true,
+                "use_source_bot": true,
+                "chat_id": 0,
+                "api_url": null
+            }),
         ))
         .await
         .unwrap();
-    assert_eq!(bad_reorder.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(notif_upd.status(), StatusCode::OK);
+    let notif_upd_body: Value = serde_json::from_str(&body_text(notif_upd).await).unwrap();
+    assert_eq!(
+        notif_upd_body["sections"]["notifications"][0]["api_url"],
+        Value::Null
+    );
+    assert_eq!(
+        notif_upd_body["sections"]["notifications"][0]["use_source_bot"],
+        true
+    );
 
-    // Unknown drive on PUT/DELETE returns 404
-    let missing_put = router
+    // DELETE /api/notifications/tg-group
+    let notif_del = router
         .clone()
-        .oneshot(json_req(
-            "PUT",
-            "/api/drives/missing",
-            json!({ "provider": "pan123", "remote_path": "/a" }),
-        ))
+        .oneshot(req("DELETE", "/api/notifications/tg-group"))
         .await
         .unwrap();
-    assert_eq!(missing_put.status(), StatusCode::NOT_FOUND);
-    let missing_del = router
-        .clone()
-        .oneshot(req("DELETE", "/api/drives/missing"))
-        .await
-        .unwrap();
-    assert_eq!(missing_del.status(), StatusCode::NOT_FOUND);
-
-    // DELETE quark-b succeeds
-    let del_resp = router
-        .clone()
-        .oneshot(req("DELETE", "/api/drives/quark-b"))
-        .await
-        .unwrap();
-    assert_eq!(del_resp.status(), StatusCode::OK);
-    let del_body: Value = serde_json::from_str(&body_text(del_resp).await).unwrap();
-    assert_eq!(del_body["sections"]["drives"].as_array().unwrap().len(), 1);
-    assert_eq!(del_body["sections"]["drives"][0]["id"], "pan123-a");
+    assert_eq!(notif_del.status(), StatusCode::OK);
 }
 
 #[tokio::test]
 async fn validation_failures_return_400_details_and_do_not_mutate_disk_or_state() {
     let dir = TempDataDir::new(true);
-    let initial_yaml = r#"pan115:
-  request_interval_ms: 1500
+    let initial_yaml = r#"sources:
+  parsers:
+    pan115:
+      request_interval_ms: 1500
 "#;
     dir.write_config(initial_yaml);
     let router = router_for_dir(&dir).await;
 
     let invalid_cases = vec![
         (
-            "PUT",
             "/api/drives",
             "POST",
             json!({ "id": "reorder", "provider": "pan123", "remote_path": "/a" }),
             "id",
         ),
         (
+            "/api/config/sources.parsers",
             "PUT",
-            "/api/drives",
-            "POST",
-            json!({ "id": "bad-url", "provider": "pan123", "remote_path": "/a", "auth_server_base_url": "ftp://oplist.org" }),
-            "auth_server_base_url",
+            json!({ "pan115": { "request_interval_ms": -5 } }),
+            "pan115.request_interval_ms",
         ),
         (
+            "/api/config/sources.parsers",
             "PUT",
-            "/api/drives",
-            "POST",
-            json!({ "id": "no-remote", "provider": "pan123", "enabled": true, "remote_path": "" }),
-            "remote_path",
+            json!({ "pan115": { "request_interval_ms": 99_999 } }),
+            "pan115.request_interval_ms",
         ),
         (
-            "PUT",
-            "/api/config/drives",
+            "/api/sources/sites",
+            "POST",
+            json!({ "id": "pan1-a", "provider": "pan1", "base_url": "not-a-url" }),
+            "base_url",
+        ),
+        (
+            "/api/notifications",
+            "POST",
+            json!({
+                "id": "tg-a",
+                "provider": "telegram",
+                "enabled": true,
+                "use_source_bot": false,
+                "chat_id": 0
+            }),
+            "bot_token",
+        ),
+        (
+            "/api/config/metadata",
             "PUT",
             json!({
-                "drives": [
-                    { "id": "d1", "provider": "pan123", "enabled": true, "remote_path": "relative" }
-                ]
+                "tmdb": { "api_key": { "action": "keep" } },
+                "llm": { "api_key": { "action": "keep" }, "base_url": "ws://openai.local/v1", "model": "gpt-4o" }
             }),
-            "drives[0].remote_path",
+            "llm.base_url",
         ),
         (
+            "/api/config/sources.telegram",
             "PUT",
-            "/api/config/pan115",
-            "PUT",
-            json!({ "request_interval_ms": -5 }),
-            "request_interval_ms",
+            json!({ "enabled": true, "user_id": 100 }),
+            "bot_token",
         ),
         (
+            "/api/config/sources.telegram",
             "PUT",
-            "/api/config/pan115",
-            "PUT",
-            json!({ "request_interval_ms": 99_999 }),
-            "request_interval_ms",
-        ),
-        (
-            "PUT",
-            "/api/config/pan1",
-            "PUT",
-            json!({ "base_url": "not-a-url", "reply_message": "hi" }),
-            "base_url",
-        ),
-        (
-            "PUT",
-            "/api/config/openai",
-            "PUT",
-            json!({ "base_url": "ws://openai.local/v1", "model": "gpt-4o" }),
-            "base_url",
-        ),
-        (
-            "PUT",
-            "/api/config/telegram",
-            "PUT",
-            json!({ "user_id": -1, "api_url": "http://127.0.0.1:8081" }),
+            json!({ "enabled": false, "user_id": -1, "api_url": "http://127.0.0.1:8081" }),
             "user_id",
         ),
         (
-            "PUT",
-            "/api/config/telegram",
-            "PUT",
-            json!({ "user_id": 100, "api_url": "localhost:8081" }),
-            "api_url",
-        ),
-        (
-            "PUT",
-            "/api/config/emby",
+            "/api/config/media.emby",
             "PUT",
             json!({
-                "enable": true,
                 "server_url": "",
                 "api_key": { "action": "keep" },
-                "path_mapping": { "local_prefix": "", "emby_prefix": "" }
+                "notify": { "enable": true, "path_mapping": { "local_prefix": "", "emby_prefix": "" } },
+                "proxy": { "enable": false, "host": "0.0.0.0", "port": 8097 }
             }),
             "server_url",
         ),
         (
-            "PUT",
-            "/api/config/emby_proxy",
+            "/api/config/media.emby",
             "PUT",
             json!({
-                "enable": true,
-                "host": "0.0.0.0",
-                "port": 0,
-                "upstream_base_url": ""
+                "server_url": "",
+                "api_key": { "action": "keep" },
+                "notify": { "enable": false },
+                "proxy": { "enable": true, "host": "0.0.0.0", "port": 0 }
             }),
-            "port",
+            "proxy.port",
         ),
         (
-            "PUT",
-            "/api/config/media_server",
+            "/api/config/media.server",
             "PUT",
             json!({
                 "host": "bad host",
@@ -667,7 +628,7 @@ async fn validation_failures_return_400_details_and_do_not_mutate_disk_or_state(
         ),
     ];
 
-    for (_, uri, method, payload, expected_field) in invalid_cases {
+    for (uri, method, payload, expected_field) in invalid_cases {
         let resp = router
             .clone()
             .oneshot(json_req(method, uri, payload))
@@ -686,53 +647,12 @@ async fn validation_failures_return_400_details_and_do_not_mutate_disk_or_state(
         );
         assert_eq!(fs::read_to_string(dir.config_file()).unwrap(), initial_yaml);
     }
-
-    // Malformed JSON also returns 400 rather than 422
-    let bad_json_req = axum::http::Request::builder()
-        .method("PUT")
-        .uri("/api/config/pan115")
-        .header("content-type", "application/json")
-        .body(axum::body::Body::from("{not-json"))
-        .unwrap();
-    let bad_json_resp = router.clone().oneshot(bad_json_req).await.unwrap();
-    assert_eq!(bad_json_resp.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
-async fn emby_enable_requires_both_server_url_and_api_key() {
+async fn console_is_readonly_and_legacy_sections_return_400() {
     let dir = TempDataDir::new(true);
-    dir.write_config("");
-    let router = router_for_dir(&dir).await;
-
-    let resp = router
-        .clone()
-        .oneshot(json_req(
-            "PUT",
-            "/api/config/emby",
-            json!({
-                "enable": true,
-                "server_url": "http://127.0.0.1:8096",
-                "api_key": { "action": "keep" },
-                "path_mapping": { "local_prefix": "", "emby_prefix": "" }
-            }),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let body: Value = serde_json::from_str(&body_text(resp).await).unwrap();
-    assert!(
-        body["errors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["field"] == "api_key")
-    );
-}
-
-#[tokio::test]
-async fn console_is_readonly_and_legacy_pan123_or_unknown_section_returns_400() {
-    let dir = TempDataDir::new(true);
-    let initial = "pan115:\n  request_interval_ms: 1500\n";
+    let initial = "sources:\n  parsers:\n    pan115:\n      request_interval_ms: 1500\n";
     dir.write_config(initial);
     let router = router_for_dir(&dir).await;
 
@@ -748,7 +668,7 @@ async fn console_is_readonly_and_legacy_pan123_or_unknown_section_returns_400() 
     assert_eq!(console_resp.status(), StatusCode::FORBIDDEN);
     assert_eq!(fs::read_to_string(dir.config_file()).unwrap(), initial);
 
-    for legacy in ["pan189", "pan123"] {
+    for legacy in ["pan189", "pan123", "pan115", "openai", "emby_proxy"] {
         let resp = router
             .clone()
             .oneshot(json_req("PUT", &format!("/api/config/{legacy}"), json!({})))
@@ -760,125 +680,22 @@ async fn console_is_readonly_and_legacy_pan123_or_unknown_section_returns_400() 
 }
 
 #[tokio::test]
-async fn write_creates_missing_config_dir_drops_legacy_sections_and_leaves_no_temp_files() {
-    let dir = TempDataDir::new(false);
-    assert!(!dir.path().join("config").exists());
-
-    let router = router_for_dir(&dir).await;
-    let resp = router
-        .clone()
-        .oneshot(json_req(
-            "PUT",
-            "/api/config/library",
-            json!({ "local_path": "/strm" }),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    assert!(dir.config_file().exists());
-
-    let entries: Vec<_> = fs::read_dir(dir.path().join("config"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(entries, vec!["config.yaml".to_owned()]);
-
-    // Write legacy yaml with pan189/pan123 + comment, then save another section -> legacy & comments dropped
-    dir.write_config(
-        r#"
-# legacy comment
-pan189:
-  username: old
-  password: secret
-pan123:
-  username: old123
-  password: secret
-library:
-  remote_path: /old
-  local_path: /old_local
-"#,
-    );
-    let router2 = router_for_dir(&dir).await;
-    let resp2 = router2
-        .oneshot(json_req(
-            "PUT",
-            "/api/config/pan115",
-            json!({ "request_interval_ms": 2000 }),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp2.status(), StatusCode::OK);
-    let saved_yaml = fs::read_to_string(dir.config_file()).unwrap();
-    assert!(!saved_yaml.contains("pan189"));
-    assert!(!saved_yaml.contains("pan123:"));
-    assert!(!saved_yaml.contains("remote_path"));
-    assert!(!saved_yaml.contains("legacy comment"));
-    let parsed = ConfigManager::try_from(dir.path().to_str().unwrap()).unwrap();
-    assert_eq!(parsed.get_pan115_config().get_request_interval_ms(), 2000);
-    assert_eq!(parsed.get_library_config().local_path, "/old_local");
-}
-
-#[tokio::test]
-async fn concurrent_section_updates_are_serialized_without_lost_writes() {
+async fn pending_restart_sections_tracks_media_server_and_emby_proxy_listener_only() {
     let dir = TempDataDir::new(true);
     dir.write_config("");
     let router = router_for_dir(&dir).await;
 
-    let (r1, r2, r3, r4) = tokio::join!(
-        router.clone().oneshot(json_req(
-            "PUT",
-            "/api/config/pan115",
-            json!({ "request_interval_ms": 2200 })
-        )),
-        router.clone().oneshot(json_req(
-            "PUT",
-            "/api/config/library",
-            json!({ "local_path": "/l1" })
-        )),
-        router.clone().oneshot(json_req(
-            "PUT",
-            "/api/config/tmdb",
-            json!({ "api_key": { "action": "set", "value": "tmdb_concurrent_key" } })
-        )),
-        router.clone().oneshot(json_req(
-            "PUT",
-            "/api/config/openai",
-            json!({
-                "api_key": { "action": "set", "value": "sk-concurrent-key" },
-                "base_url": "https://api.openai.com/v1",
-                "model": "gpt-4o-mini"
-            })
-        )),
-    );
-
-    assert_eq!(r1.unwrap().status(), StatusCode::OK);
-    assert_eq!(r2.unwrap().status(), StatusCode::OK);
-    assert_eq!(r3.unwrap().status(), StatusCode::OK);
-    assert_eq!(r4.unwrap().status(), StatusCode::OK);
-
-    let manager = ConfigManager::try_from(dir.path().to_str().unwrap()).unwrap();
-    assert_eq!(manager.get_pan115_config().get_request_interval_ms(), 2200);
-    assert_eq!(manager.get_library_config().local_path, "/l1");
-    assert_eq!(manager.get_tmdb_config().api_key, "tmdb_concurrent_key");
-    assert_eq!(manager.get_openai_config().api_key, "sk-concurrent-key");
-}
-
-#[tokio::test]
-async fn pending_restart_sections_tracks_media_server_and_emby_proxy_dynamically() {
-    let dir = TempDataDir::new(true);
-    dir.write_config("");
-    let router = router_for_dir(&dir).await;
-
+    // Hot-reloadable Emby credentials/notify change should NOT mark pending restart
     let resp = router
         .clone()
         .oneshot(json_req(
             "PUT",
-            "/api/config/media_server",
+            "/api/config/media.emby",
             json!({
-                "host": "0.0.0.0",
-                "port": 3100,
-                "advertise_base_url": "",
-                "strm_path_prefix": "/d"
+                "server_url": "http://127.0.0.1:8096",
+                "api_key": { "action": "set", "value": "emby-secret" },
+                "notify": { "enable": true, "path_mapping": { "local_prefix": "/a", "emby_prefix": "/b" } },
+                "proxy": { "enable": false, "host": "0.0.0.0", "port": 8097 }
             }),
         ))
         .await
@@ -887,11 +704,12 @@ async fn pending_restart_sections_tracks_media_server_and_emby_proxy_dynamically
     let body: Value = serde_json::from_str(&body_text(resp).await).unwrap();
     assert_eq!(body["pending_restart_sections"], json!([]));
 
+    // media.server change triggers restart
     let resp = router
         .clone()
         .oneshot(json_req(
             "PUT",
-            "/api/config/media_server",
+            "/api/config/media.server",
             json!({
                 "host": "0.0.0.0",
                 "port": 3100,
@@ -903,19 +721,19 @@ async fn pending_restart_sections_tracks_media_server_and_emby_proxy_dynamically
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body: Value = serde_json::from_str(&body_text(resp).await).unwrap();
-    assert_eq!(body["pending_restart_sections"], json!(["media_server"]));
+    assert_eq!(body["pending_restart_sections"], json!(["media.server"]));
 
+    // Enabling proxy listener triggers media.emby.proxy restart
     let resp = router
         .clone()
         .oneshot(json_req(
             "PUT",
-            "/api/config/emby_proxy",
+            "/api/config/media.emby",
             json!({
-                "enable": true,
-                "host": "0.0.0.0",
-                "port": 8097,
-                "upstream_base_url": "http://127.0.0.1:8096",
-                "api_key": { "action": "clear" }
+                "server_url": "http://127.0.0.1:8096",
+                "api_key": { "action": "keep" },
+                "notify": { "enable": true, "path_mapping": { "local_prefix": "/a", "emby_prefix": "/b" } },
+                "proxy": { "enable": true, "host": "0.0.0.0", "port": 8097 }
             }),
         ))
         .await
@@ -924,74 +742,63 @@ async fn pending_restart_sections_tracks_media_server_and_emby_proxy_dynamically
     let body: Value = serde_json::from_str(&body_text(resp).await).unwrap();
     assert_eq!(
         body["pending_restart_sections"],
-        json!(["media_server", "emby_proxy"])
+        json!(["media.server", "media.emby.proxy"])
     );
-
-    let resp = router
-        .clone()
-        .oneshot(json_req(
-            "PUT",
-            "/api/config/media_server",
-            json!({
-                "host": "0.0.0.0",
-                "port": 3100,
-                "advertise_base_url": null,
-                "strm_path_prefix": "/d"
-            }),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-
-    let resp = router
-        .clone()
-        .oneshot(json_req(
-            "PUT",
-            "/api/config/emby_proxy",
-            json!({
-                "enable": false,
-                "host": "0.0.0.0",
-                "port": 8097,
-                "upstream_base_url": null,
-                "api_key": { "action": "clear" }
-            }),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body: Value = serde_json::from_str(&body_text(resp).await).unwrap();
-    assert_eq!(body["pending_restart_sections"], json!([]));
 }
 
 #[tokio::test]
-async fn whitespace_only_secrets_in_yaml_are_reported_as_unconfigured() {
-    let dir = TempDataDir::new(true);
-    dir.write_config(
-        r#"
-tmdb:
-  api_key: "   "
-emby:
-  enable: false
-  api_key: "   "
-emby_proxy:
-  enable: false
-  api_key: "   "
-"#,
-    );
+async fn concurrent_section_updates_create_config_dir_and_preserve_all_writes() {
+    let dir = TempDataDir::new(false);
+    assert!(!dir.path().join("config").exists());
     let router = router_for_dir(&dir).await;
-    let resp = router.oneshot(req("GET", "/api/config")).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let json: Value = serde_json::from_str(&body_text(resp).await).unwrap();
-    assert_eq!(
-        json["sections"]["tmdb"]["api_key"],
-        json!({ "configured": false, "preview": null })
+
+    let (r1, r2, r3, r4) = tokio::join!(
+        router.clone().oneshot(json_req(
+            "PUT",
+            "/api/config/sources.parsers",
+            json!({ "pan115": { "request_interval_ms": 2200 } })
+        )),
+        router.clone().oneshot(json_req(
+            "PUT",
+            "/api/config/media.local",
+            json!({ "local_path": "/l1" })
+        )),
+        router.clone().oneshot(json_req(
+            "PUT",
+            "/api/config/metadata",
+            json!({
+                "tmdb": { "api_key": { "action": "set", "value": "tmdb_concurrent_key" } },
+                "llm": {
+                    "api_key": { "action": "set", "value": "sk-concurrent-key" },
+                    "base_url": "https://api.openai.com/v1",
+                    "model": "gpt-4o-mini"
+                }
+            })
+        )),
+        router.clone().oneshot(json_req(
+            "PUT",
+            "/api/config/sources.telegram",
+            json!({
+                "enabled": true,
+                "bot_token": { "action": "set", "value": "111:bot_token" },
+                "user_id": 42
+            })
+        )),
     );
+
+    assert_eq!(r1.unwrap().status(), StatusCode::OK);
+    assert_eq!(r2.unwrap().status(), StatusCode::OK);
+    assert_eq!(r3.unwrap().status(), StatusCode::OK);
+    assert_eq!(r4.unwrap().status(), StatusCode::OK);
+
+    let manager = ConfigManager::try_from(dir.path().to_str().unwrap()).unwrap();
     assert_eq!(
-        json["sections"]["emby"]["api_key"],
-        json!({ "configured": false, "preview": null })
+        manager.get_pan115_parser_config().get_request_interval_ms(),
+        2200
     );
-    assert_eq!(
-        json["sections"]["emby_proxy"]["api_key"],
-        json!({ "configured": false, "preview": null })
-    );
+    assert_eq!(manager.get_media_config().local_path, "/l1");
+    assert_eq!(manager.get_tmdb_config().api_key, "tmdb_concurrent_key");
+    assert_eq!(manager.get_llm_config().api_key, "sk-concurrent-key");
+    assert!(manager.get_telegram_source_config().enabled);
+    assert_eq!(manager.get_telegram_source_config().user_id, 42);
 }

@@ -6,7 +6,8 @@ use axum::{
 use serde::Serialize;
 
 use crate::interface::config_coordinator::{
-    ConfigUpdateError, DriveConfigView, FieldValidationError,
+    ConfigUpdateError, DriveConfigView, FieldValidationError, NotificationChannelView,
+    SourceSiteView,
 };
 
 use super::console::{ConsoleContext, app_error_to_response, json_response};
@@ -20,6 +21,16 @@ struct ConfigErrorResponse {
 #[derive(Debug, Serialize)]
 struct DriveListResponse {
     drives: Vec<DriveConfigView>,
+}
+
+#[derive(Debug, Serialize)]
+struct SourceSiteListResponse {
+    sites: Vec<SourceSiteView>,
+}
+
+#[derive(Debug, Serialize)]
+struct NotificationListResponse {
+    notifications: Vec<NotificationChannelView>,
 }
 
 pub(super) async fn get_config(State(ctx): State<ConsoleContext>) -> Response {
@@ -119,6 +130,130 @@ pub(super) async fn reorder_drives(
     };
 
     map_config_update_result(StatusCode::OK, coordinator.reorder_drives(payload).await)
+}
+
+pub(super) async fn list_source_sites(State(ctx): State<ConsoleContext>) -> Response {
+    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+        return unavailable();
+    };
+    match coordinator.list_source_sites() {
+        Ok(sites) => json_response(StatusCode::OK, &SourceSiteListResponse { sites }),
+        Err(err) => app_error_to_response(err),
+    }
+}
+
+pub(super) async fn create_source_site(
+    State(ctx): State<ConsoleContext>,
+    body: Result<axum::Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+        return unavailable();
+    };
+    let payload = match extract_json_payload(body) {
+        Ok(payload) => payload,
+        Err(resp) => return *resp,
+    };
+
+    map_config_update_result(
+        StatusCode::CREATED,
+        coordinator.create_source_site(payload).await,
+    )
+}
+
+pub(super) async fn update_source_site(
+    State(ctx): State<ConsoleContext>,
+    Path(site_id): Path<String>,
+    body: Result<axum::Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+        return unavailable();
+    };
+    let payload = match extract_json_payload(body) {
+        Ok(payload) => payload,
+        Err(resp) => return *resp,
+    };
+
+    map_config_update_result(
+        StatusCode::OK,
+        coordinator.update_source_site(&site_id, payload).await,
+    )
+}
+
+pub(super) async fn delete_source_site(
+    State(ctx): State<ConsoleContext>,
+    Path(site_id): Path<String>,
+) -> Response {
+    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+        return unavailable();
+    };
+
+    map_config_update_result(
+        StatusCode::OK,
+        coordinator.delete_source_site(&site_id).await,
+    )
+}
+
+pub(super) async fn list_notifications(State(ctx): State<ConsoleContext>) -> Response {
+    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+        return unavailable();
+    };
+    match coordinator.list_notifications() {
+        Ok(notifications) => {
+            json_response(StatusCode::OK, &NotificationListResponse { notifications })
+        }
+        Err(err) => app_error_to_response(err),
+    }
+}
+
+pub(super) async fn create_notification(
+    State(ctx): State<ConsoleContext>,
+    body: Result<axum::Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+        return unavailable();
+    };
+    let payload = match extract_json_payload(body) {
+        Ok(payload) => payload,
+        Err(resp) => return *resp,
+    };
+
+    map_config_update_result(
+        StatusCode::CREATED,
+        coordinator.create_notification(payload).await,
+    )
+}
+
+pub(super) async fn update_notification(
+    State(ctx): State<ConsoleContext>,
+    Path(channel_id): Path<String>,
+    body: Result<axum::Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+        return unavailable();
+    };
+    let payload = match extract_json_payload(body) {
+        Ok(payload) => payload,
+        Err(resp) => return *resp,
+    };
+
+    map_config_update_result(
+        StatusCode::OK,
+        coordinator.update_notification(&channel_id, payload).await,
+    )
+}
+
+pub(super) async fn delete_notification(
+    State(ctx): State<ConsoleContext>,
+    Path(channel_id): Path<String>,
+) -> Response {
+    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+        return unavailable();
+    };
+
+    map_config_update_result(
+        StatusCode::OK,
+        coordinator.delete_notification(&channel_id).await,
+    )
 }
 
 fn extract_json_payload(

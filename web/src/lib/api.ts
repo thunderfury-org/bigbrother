@@ -823,34 +823,98 @@ export interface DrivePatch {
   tv_auth_server_base_url?: string | null;
 }
 
-export interface Pan115ConfigView {
+export interface Pan115ParserConfigView {
   request_interval_ms: number;
 }
 
-export interface Pan1ConfigView {
+export interface SourceParsersConfigView {
+  pan115: Pan115ParserConfigView;
+}
+
+export interface TelegramSourceConfigView {
+  enabled: boolean;
+  bot_token: SecretStatus;
+  user_id: number;
+  api_url: string | null;
+}
+
+export type SourceSiteProviderKind = 'pan1';
+
+export interface Pan1SiteConfigView {
+  id: string;
+  name: string;
+  enabled: boolean;
+  provider: 'pan1';
   base_url: string;
   cookie: SecretStatus;
   reply_message: string;
+}
+
+export type SourceSiteView = Pan1SiteConfigView;
+
+export interface SourceSiteListResponse {
+  sites: SourceSiteView[];
+}
+
+export interface SourceSitePatch {
+  id?: string;
+  name: string;
+  provider: SourceSiteProviderKind;
+  enabled?: boolean;
+  base_url?: string;
+  cookie?: SecretUpdate;
+  reply_message?: string;
+}
+
+export interface SourcesConfigView {
+  telegram: TelegramSourceConfigView;
+  sites: SourceSiteView[];
+  parsers: SourceParsersConfigView;
+}
+
+export type NotificationProviderKind = 'telegram';
+
+export interface TelegramNotificationChannelView {
+  id: string;
+  name: string;
+  enabled: boolean;
+  provider: 'telegram';
+  use_source_bot: boolean;
+  bot_token: SecretStatus;
+  chat_id: number;
+  api_url: string | null;
+}
+
+export type NotificationChannelView = TelegramNotificationChannelView;
+
+export interface NotificationListResponse {
+  notifications: NotificationChannelView[];
+}
+
+export interface NotificationChannelPatch {
+  id?: string;
+  name: string;
+  provider: NotificationProviderKind;
+  enabled?: boolean;
+  use_source_bot?: boolean;
+  bot_token?: SecretUpdate;
+  chat_id?: number;
+  api_url?: string | null;
 }
 
 export interface TmdbConfigView {
   api_key: SecretStatus;
 }
 
-export interface OpenaiConfigView {
+export interface LlmConfigView {
   api_key: SecretStatus;
   base_url: string;
   model: string;
 }
 
-export interface TelegramConfigView {
-  bot_token: SecretStatus;
-  user_id: number;
-  api_url: string | null;
-}
-
-export interface LibraryConfigView {
-  local_path: string;
+export interface MetadataConfigView {
+  tmdb: TmdbConfigView;
+  llm: LlmConfigView;
 }
 
 export interface EmbyPathMapping {
@@ -858,11 +922,22 @@ export interface EmbyPathMapping {
   emby_prefix: string;
 }
 
-export interface EmbyConfigView {
+export interface EmbyNotifyConfigView {
   enable: boolean;
+  path_mapping: EmbyPathMapping;
+}
+
+export interface EmbyProxyConfigView {
+  enable: boolean;
+  host: string;
+  port: number;
+}
+
+export interface EmbyConfigView {
   server_url: string | null;
   api_key: SecretStatus;
-  path_mapping: EmbyPathMapping;
+  notify: EmbyNotifyConfigView;
+  proxy: EmbyProxyConfigView;
 }
 
 export interface MediaServerConfigView {
@@ -873,12 +948,10 @@ export interface MediaServerConfigView {
   strm_path_prefix: string;
 }
 
-export interface EmbyProxyConfigView {
-  enable: boolean;
-  host: string;
-  port: number;
-  upstream_base_url: string | null;
-  api_key: SecretStatus;
+export interface MediaConfigView {
+  local_path: string;
+  server: MediaServerConfigView;
+  emby: EmbyConfigView;
 }
 
 export interface ConsoleConfigView {
@@ -890,15 +963,10 @@ export interface ConsoleConfigView {
 
 export interface ConfigSectionsView {
   drives: DriveConfigView[];
-  pan115: Pan115ConfigView;
-  pan1: Pan1ConfigView;
-  tmdb: TmdbConfigView;
-  openai: OpenaiConfigView;
-  telegram: TelegramConfigView;
-  library: LibraryConfigView;
-  emby: EmbyConfigView;
-  media_server: MediaServerConfigView;
-  emby_proxy: EmbyProxyConfigView;
+  sources: SourcesConfigView;
+  notifications: NotificationChannelView[];
+  metadata: MetadataConfigView;
+  media: MediaConfigView;
   console: ConsoleConfigView;
 }
 
@@ -911,62 +979,67 @@ export interface ConfigResponse {
 
 export type EditableConfigSection =
   | 'drives'
-  | 'pan115'
-  | 'pan1'
-  | 'tmdb'
-  | 'openai'
-  | 'telegram'
-  | 'library'
-  | 'emby'
-  | 'media_server'
-  | 'emby_proxy';
+  | 'sources.telegram'
+  | 'sources.sites'
+  | 'sources.parsers'
+  | 'notifications'
+  | 'metadata'
+  | 'media.local'
+  | 'media.server'
+  | 'media.emby';
 
 export interface ConfigSectionUpdateMap {
   drives: {
     drives: DrivePatch[];
   };
-  pan115: {
-    request_interval_ms: number;
-  };
-  pan1: {
-    base_url: string;
-    cookie: SecretUpdate;
-    reply_message: string;
-  };
-  tmdb: {
-    api_key: SecretUpdate;
-  };
-  openai: {
-    api_key: SecretUpdate;
-    base_url: string;
-    model: string;
-  };
-  telegram: {
+  'sources.telegram': {
+    enabled: boolean;
     bot_token: SecretUpdate;
     user_id: number;
     api_url: string | null;
   };
-  library: {
+  'sources.sites': {
+    sites: SourceSitePatch[];
+  };
+  'sources.parsers': {
+    pan115: {
+      request_interval_ms: number;
+    };
+  };
+  notifications: {
+    notifications: NotificationChannelPatch[];
+  };
+  metadata: {
+    tmdb: {
+      api_key: SecretUpdate;
+    };
+    llm: {
+      api_key: SecretUpdate;
+      base_url: string;
+      model: string;
+    };
+  };
+  'media.local': {
     local_path: string;
   };
-  emby: {
-    enable: boolean;
-    server_url: string | null;
-    api_key: SecretUpdate;
-    path_mapping: EmbyPathMapping;
-  };
-  media_server: {
+  'media.server': {
     host: string;
     port: number;
     advertise_base_url: string | null;
     strm_path_prefix: string;
   };
-  emby_proxy: {
-    enable: boolean;
-    host: string;
-    port: number;
-    upstream_base_url: string | null;
+  'media.emby': {
+    server_url: string | null;
     api_key: SecretUpdate;
+    notify: {
+      enable: boolean;
+      path_mapping: EmbyPathMapping;
+    };
+    proxy: {
+      enable: boolean;
+      host: string;
+      port: number;
+    };
   };
 }
 
@@ -1036,6 +1109,98 @@ export async function reorderDrives(driveIds: string[]): Promise<ConfigResponse>
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ drive_ids: driveIds }),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as ConfigResponse;
+}
+
+// ── Source Sites & Notification Channels CRUD ──
+
+export async function listSourceSites(): Promise<SourceSiteListResponse> {
+  return fetchJson<SourceSiteListResponse>('/api/sources/sites');
+}
+
+export async function createSourceSite(payload: SourceSitePatch): Promise<ConfigResponse> {
+  const res = await fetch('/api/sources/sites', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as ConfigResponse;
+}
+
+export async function updateSourceSite(
+  siteId: string,
+  payload: SourceSitePatch,
+): Promise<ConfigResponse> {
+  const res = await fetch(`/api/sources/sites/${encodeURIComponent(siteId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as ConfigResponse;
+}
+
+export async function deleteSourceSite(siteId: string): Promise<ConfigResponse> {
+  const res = await fetch(`/api/sources/sites/${encodeURIComponent(siteId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as ConfigResponse;
+}
+
+export async function listNotifications(): Promise<NotificationListResponse> {
+  return fetchJson<NotificationListResponse>('/api/notifications');
+}
+
+export async function createNotification(
+  payload: NotificationChannelPatch,
+): Promise<ConfigResponse> {
+  const res = await fetch('/api/notifications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as ConfigResponse;
+}
+
+export async function updateNotification(
+  channelId: string,
+  payload: NotificationChannelPatch,
+): Promise<ConfigResponse> {
+  const res = await fetch(`/api/notifications/${encodeURIComponent(channelId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new ApiError(res.status, body);
+  }
+  return (await res.json()) as ConfigResponse;
+}
+
+export async function deleteNotification(channelId: string): Promise<ConfigResponse> {
+  const res = await fetch(`/api/notifications/${encodeURIComponent(channelId)}`, {
+    method: 'DELETE',
   });
   if (!res.ok) {
     const body = await res.text();
@@ -1161,7 +1326,12 @@ export async function pollDriveQrAuth(
 
 // ── Integration Connectivity Tests ──
 
-export type IntegrationTestTarget = 'pan1' | 'tmdb' | 'openai' | 'emby' | 'telegram';
+export type BuiltinIntegrationTestTarget = 'sources.telegram' | 'tmdb' | 'llm' | 'emby';
+
+export type IntegrationTestTarget =
+  | BuiltinIntegrationTestTarget
+  | `site:${string}`
+  | `notification:${string}`;
 
 export type IntegrationProbeDetails =
   | {
@@ -1169,7 +1339,7 @@ export type IntegrationProbeDetails =
       uid: number;
     }
   | {
-      kind: 'openai';
+      kind: 'llm';
       model: string;
       listed_models_count?: number;
       model_listed?: boolean;
@@ -1198,10 +1368,24 @@ export interface IntegrationCheckResult {
 }
 
 export async function testIntegrationConnection(
-  target: IntegrationTestTarget,
+  target: BuiltinIntegrationTestTarget,
 ): Promise<IntegrationCheckResult> {
   return postJsonEmpty<IntegrationCheckResult>(
     `/api/integrations/${encodeURIComponent(target)}/test`,
+  );
+}
+
+export async function testSourceSiteConnection(siteId: string): Promise<IntegrationCheckResult> {
+  return postJsonEmpty<IntegrationCheckResult>(
+    `/api/sources/sites/${encodeURIComponent(siteId)}/test`,
+  );
+}
+
+export async function testNotificationConnection(
+  channelId: string,
+): Promise<IntegrationCheckResult> {
+  return postJsonEmpty<IntegrationCheckResult>(
+    `/api/notifications/${encodeURIComponent(channelId)}/test`,
   );
 }
 

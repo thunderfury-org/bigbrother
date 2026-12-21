@@ -9,11 +9,12 @@ use super::*;
 
 fn empty_snapshot() -> IntegrationProbeSnapshot {
     IntegrationProbeSnapshot {
-        pan1: client::pan1::Client::new("", "", ""),
+        sites: HashMap::new(),
+        notifications: HashMap::new(),
+        source_telegram: TelegramProbeConfig::default(),
         tmdb: client::tmdb::Client::with_host("", "http://127.0.0.1:9"),
-        openai: OpenaiProbeConfig::default(),
+        llm: LlmProbeConfig::default(),
         emby: EmbyProbeConfig::default(),
-        telegram: TelegramProbeConfig::default(),
     }
 }
 
@@ -23,30 +24,60 @@ fn probe_with(snapshot: IntegrationProbeSnapshot) -> RuntimeIntegrationProbe {
 
 #[tokio::test]
 async fn unconfigured_targets_return_invalid_parameter_with_missing_field_details() {
-    let probe = probe_with(empty_snapshot());
+    let mut snap = empty_snapshot();
+    snap.sites.insert(
+        "pan1-main".to_owned(),
+        SourceSiteProbeConfig::Pan1(client::pan1::Client::new("", "", "")),
+    );
+    snap.notifications.insert(
+        "tg-main".to_owned(),
+        NotificationProbeConfig::Telegram(NotificationTelegramProbeConfig::default()),
+    );
+    let probe = probe_with(snap);
 
     for target in [
-        IntegrationTarget::Pan1,
+        IntegrationTarget::SourceSite {
+            site_id: "pan1-main".to_owned(),
+        },
+        IntegrationTarget::NotificationChannel {
+            channel_id: "tg-main".to_owned(),
+        },
         IntegrationTarget::Tmdb,
-        IntegrationTarget::Openai,
+        IntegrationTarget::Llm,
         IntegrationTarget::Emby,
-        IntegrationTarget::Telegram,
+        IntegrationTarget::SourceTelegram,
     ] {
-        let err = probe.probe(target).await.unwrap_err();
+        let err = probe.probe(target.clone()).await.unwrap_err();
         assert!(
             matches!(err, AppError::InvalidParameter(_)),
             "expected InvalidParameter for {target:?}, got {err:?}"
         );
     }
 
+    let missing_site_err = probe
+        .probe(IntegrationTarget::SourceSite {
+            site_id: "missing".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(missing_site_err, AppError::NotFound(_)));
+
+    let missing_channel_err = probe
+        .probe(IntegrationTarget::NotificationChannel {
+            channel_id: "missing".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(missing_channel_err, AppError::NotFound(_)));
+
     let mut partial = empty_snapshot();
-    partial.openai = OpenaiProbeConfig {
+    partial.llm = LlmProbeConfig {
         api_key: "sk-only".to_owned(),
         base_url: String::new(),
         model: String::new(),
     };
     let err = probe_with(partial)
-        .probe(IntegrationTarget::Openai)
+        .probe(IntegrationTarget::Llm)
         .await
         .unwrap_err();
     match err {
@@ -76,9 +107,18 @@ async fn pan1_probe_covers_success_logged_out_uid_zero_missing_marker_and_read_o
         .await;
 
     let mut snap = empty_snapshot();
-    snap.pan1 = client::pan1::Client::new(&server.uri(), "bbs_sid=pan1-secret-cookie", "");
+    snap.sites.insert(
+        "pan1-main".to_owned(),
+        SourceSiteProbeConfig::Pan1(client::pan1::Client::new(
+            &server.uri(),
+            "bbs_sid=pan1-secret-cookie",
+            "",
+        )),
+    );
     let ok = probe_with(snap)
-        .probe(IntegrationTarget::Pan1)
+        .probe(IntegrationTarget::SourceSite {
+            site_id: "pan1-main".to_owned(),
+        })
         .await
         .unwrap();
     assert!(ok.message.contains("25729"));
@@ -96,9 +136,18 @@ async fn pan1_probe_covers_success_logged_out_uid_zero_missing_marker_and_read_o
         .mount(&server)
         .await;
     let mut snap = empty_snapshot();
-    snap.pan1 = client::pan1::Client::new(&server.uri(), "bbs_sid=expired", "");
+    snap.sites.insert(
+        "pan1-main".to_owned(),
+        SourceSiteProbeConfig::Pan1(client::pan1::Client::new(
+            &server.uri(),
+            "bbs_sid=expired",
+            "",
+        )),
+    );
     let err = probe_with(snap)
-        .probe(IntegrationTarget::Pan1)
+        .probe(IntegrationTarget::SourceSite {
+            site_id: "pan1-main".to_owned(),
+        })
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::Unauthorized(_)));
@@ -111,9 +160,14 @@ async fn pan1_probe_covers_success_logged_out_uid_zero_missing_marker_and_read_o
         .mount(&server)
         .await;
     let mut snap = empty_snapshot();
-    snap.pan1 = client::pan1::Client::new(&server.uri(), "bbs_sid=any", "");
+    snap.sites.insert(
+        "pan1-main".to_owned(),
+        SourceSiteProbeConfig::Pan1(client::pan1::Client::new(&server.uri(), "bbs_sid=any", "")),
+    );
     let err = probe_with(snap)
-        .probe(IntegrationTarget::Pan1)
+        .probe(IntegrationTarget::SourceSite {
+            site_id: "pan1-main".to_owned(),
+        })
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::ExternalService(_, false)));
@@ -200,7 +254,7 @@ async fn tmdb_probe_covers_success_auth_failure_200_error_envelope_and_redaction
 }
 
 #[tokio::test]
-async fn openai_probe_covers_listed_unlisted_empty_auth_malformed_and_redaction() {
+async fn llm_probe_covers_listed_unlisted_empty_auth_malformed_and_redaction() {
     let server = MockServer::start().await;
     let secret = "sk-openai-secret-12345";
 
@@ -216,18 +270,18 @@ async fn openai_probe_covers_listed_unlisted_empty_auth_malformed_and_redaction(
         .await;
 
     let mut snap = empty_snapshot();
-    snap.openai = OpenaiProbeConfig {
+    snap.llm = LlmProbeConfig {
         api_key: secret.to_owned(),
         base_url: format!("{}/v1/", server.uri()),
         model: "gpt-4o-mini".to_owned(),
     };
     let ok = probe_with(snap)
-        .probe(IntegrationTarget::Openai)
+        .probe(IntegrationTarget::Llm)
         .await
         .unwrap();
     assert_eq!(
         ok.details,
-        Some(IntegrationProbeDetails::Openai {
+        Some(IntegrationProbeDetails::Llm {
             model: "gpt-4o-mini".to_owned(),
             listed_models_count: Some(2),
             model_listed: Some(true),
@@ -236,18 +290,18 @@ async fn openai_probe_covers_listed_unlisted_empty_auth_malformed_and_redaction(
 
     // Unlisted model still succeeds with model_listed = Some(false)
     let mut snap = empty_snapshot();
-    snap.openai = OpenaiProbeConfig {
+    snap.llm = LlmProbeConfig {
         api_key: secret.to_owned(),
         base_url: format!("{}/v1", server.uri()),
         model: "custom-model".to_owned(),
     };
     let unlisted = probe_with(snap)
-        .probe(IntegrationTarget::Openai)
+        .probe(IntegrationTarget::Llm)
         .await
         .unwrap();
     assert_eq!(
         unlisted.details,
-        Some(IntegrationProbeDetails::Openai {
+        Some(IntegrationProbeDetails::Llm {
             model: "custom-model".to_owned(),
             listed_models_count: Some(2),
             model_listed: Some(false),
@@ -266,18 +320,18 @@ async fn openai_probe_covers_listed_unlisted_empty_auth_malformed_and_redaction(
         .mount(&server)
         .await;
     let mut snap = empty_snapshot();
-    snap.openai = OpenaiProbeConfig {
+    snap.llm = LlmProbeConfig {
         api_key: secret.to_owned(),
         base_url: format!("{}/v1", server.uri()),
         model: "gpt-4o-mini".to_owned(),
     };
     let empty_res = probe_with(snap)
-        .probe(IntegrationTarget::Openai)
+        .probe(IntegrationTarget::Llm)
         .await
         .unwrap();
     assert_eq!(
         empty_res.details,
-        Some(IntegrationProbeDetails::Openai {
+        Some(IntegrationProbeDetails::Llm {
             model: "gpt-4o-mini".to_owned(),
             listed_models_count: Some(0),
             model_listed: None,
@@ -294,13 +348,13 @@ async fn openai_probe_covers_listed_unlisted_empty_auth_malformed_and_redaction(
         .mount(&server)
         .await;
     let mut snap = empty_snapshot();
-    snap.openai = OpenaiProbeConfig {
+    snap.llm = LlmProbeConfig {
         api_key: secret.to_owned(),
         base_url: format!("{}/v1", server.uri()),
         model: "gpt-4o-mini".to_owned(),
     };
     let err = probe_with(snap)
-        .probe(IntegrationTarget::Openai)
+        .probe(IntegrationTarget::Llm)
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::ExternalService(_, false)));
@@ -315,13 +369,13 @@ async fn openai_probe_covers_listed_unlisted_empty_auth_malformed_and_redaction(
         .mount(&server)
         .await;
     let mut snap = empty_snapshot();
-    snap.openai = OpenaiProbeConfig {
+    snap.llm = LlmProbeConfig {
         api_key: secret.to_owned(),
         base_url: format!("{}/v1", server.uri()),
         model: "gpt-4o-mini".to_owned(),
     };
     let err = probe_with(snap)
-        .probe(IntegrationTarget::Openai)
+        .probe(IntegrationTarget::Llm)
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::Unauthorized(_)));
@@ -334,13 +388,13 @@ async fn openai_probe_covers_listed_unlisted_empty_auth_malformed_and_redaction(
         .mount(&server)
         .await;
     let mut snap = empty_snapshot();
-    snap.openai = OpenaiProbeConfig {
+    snap.llm = LlmProbeConfig {
         api_key: secret.to_owned(),
         base_url: format!("{}/v1", server.uri()),
         model: "gpt-4o-mini".to_owned(),
     };
     let err = probe_with(snap)
-        .probe(IntegrationTarget::Openai)
+        .probe(IntegrationTarget::Llm)
         .await
         .unwrap_err();
     let msg = err.to_string();
@@ -467,12 +521,28 @@ async fn telegram_probe_covers_success_auth_failure_and_redaction() {
         .await;
 
     let mut snap = empty_snapshot();
-    snap.telegram = TelegramProbeConfig {
+    snap.source_telegram = TelegramProbeConfig {
         bot_token: secret.to_owned(),
         api_url: Some(server.uri()),
     };
-    let ok = probe_with(snap)
-        .probe(IntegrationTarget::Telegram)
+    snap.notifications.insert(
+        "tg-main".to_owned(),
+        NotificationProbeConfig::Telegram(NotificationTelegramProbeConfig {
+            bot_token: secret.to_owned(),
+            api_url: Some(server.uri()),
+            chat_id: -100123456,
+        }),
+    );
+    snap.notifications.insert(
+        "tg-missing-chat".to_owned(),
+        NotificationProbeConfig::Telegram(NotificationTelegramProbeConfig {
+            bot_token: secret.to_owned(),
+            api_url: Some(server.uri()),
+            chat_id: 0,
+        }),
+    );
+    let ok = probe_with(snap.clone())
+        .probe(IntegrationTarget::SourceTelegram)
         .await
         .unwrap();
     assert!(ok.message.contains("@test_bot"));
@@ -484,6 +554,23 @@ async fn telegram_probe_covers_success_auth_failure_and_redaction() {
             first_name: "Test Bot".to_owned(),
         })
     );
+    let channel_ok = probe_with(snap.clone())
+        .probe(IntegrationTarget::NotificationChannel {
+            channel_id: "tg-main".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(channel_ok.message.contains("@test_bot"));
+    assert!(channel_ok.message.contains("-100123456"));
+
+    let missing_chat_err = probe_with(snap)
+        .probe(IntegrationTarget::NotificationChannel {
+            channel_id: "tg-missing-chat".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(missing_chat_err, AppError::InvalidParameter(_)));
+    assert!(missing_chat_err.to_string().contains("Chat ID"));
 
     // 401 -> Unauthorized
     server.reset().await;
@@ -497,12 +584,12 @@ async fn telegram_probe_covers_success_auth_failure_and_redaction() {
         .mount(&server)
         .await;
     let mut snap = empty_snapshot();
-    snap.telegram = TelegramProbeConfig {
+    snap.source_telegram = TelegramProbeConfig {
         bot_token: secret.to_owned(),
         api_url: Some(server.uri()),
     };
     let err = probe_with(snap)
-        .probe(IntegrationTarget::Telegram)
+        .probe(IntegrationTarget::SourceTelegram)
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::Unauthorized(_)));
@@ -517,12 +604,12 @@ async fn telegram_probe_covers_success_auth_failure_and_redaction() {
         .mount(&server)
         .await;
     let mut snap = empty_snapshot();
-    snap.telegram = TelegramProbeConfig {
+    snap.source_telegram = TelegramProbeConfig {
         bot_token: secret.to_owned(),
         api_url: Some(server.uri()),
     };
     let err = probe_with(snap)
-        .probe(IntegrationTarget::Telegram)
+        .probe(IntegrationTarget::SourceTelegram)
         .await
         .unwrap_err();
     let msg = err.to_string();

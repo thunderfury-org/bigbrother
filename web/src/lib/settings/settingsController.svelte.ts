@@ -3,15 +3,24 @@ import { copyToClipboard } from '../clipboard';
 import {
   clearDriveAuthCache,
   createDrive,
+  createNotification,
+  createSourceSite,
   deleteDrive,
+  deleteNotification,
+  deleteSourceSite,
   getConfig,
   getDriveAuthStatus,
   reauthorizeDriveAuth,
   reorderDrives,
   testDriveAuth,
   testIntegrationConnection,
+  testNotificationConnection,
+  testSourceSiteConnection,
   updateConfigSection,
   updateDrive,
+  updateNotification,
+  updateSourceSite,
+  type BuiltinIntegrationTestTarget,
   type ConfigResponse,
   type ConfigSectionUpdateMap,
   type DriveAuthStatus,
@@ -24,36 +33,50 @@ import {
   SETTINGS_GROUPS,
   buildAllDrafts,
   buildDrivePatchFromDraft,
+  buildNotificationPatchFromDraft,
   buildSectionDraft,
+  buildSitePatchFromDraft,
   computeDirtyDrives,
+  computeDirtyNotifications,
   computeDirtySections,
+  computeDirtySourceSites,
   computeGroupIndicator,
   computeReadinessItems,
   createEmptyDriveDraft,
+  createEmptyNotificationDraft,
+  createEmptySiteDraft,
   createInitialDrafts,
   driveAuthSummaryBanner,
   driveDraftFromView,
   hasAnyDirtySection,
   integrationDisplayName,
   isCreateDriveDraftDirty,
-  isIntegrationTestableSection,
+  isCreateNotificationDraftDirty,
+  isCreateSiteDraftDirty,
   moveDriveOrder,
+  notificationDraftFromView,
   parseConfigApiError,
   parseDriveAuthApiError,
   parseIntegrationCheckError,
   parseSettingsGroupParam,
   pendingRestartLabel,
   saveSectionToast,
+  sectionToDraftKey,
   sortDrivesForDisplay,
+  sourceSiteDraftFromView,
   toSecretUpdate,
   validateNewDriveId,
+  validateNewNotificationId,
+  validateNewSiteId,
   type DriveAuthMap,
   type DriveAuthSlot,
   type DriveDraft,
   type DriveModalTarget,
   type GroupIndicator,
+  type NotificationDraft,
   type SettingsDrafts,
   type SettingsGroupId,
+  type SourceSiteDraft,
 } from '../settingsState';
 import { toasts } from '../toast.svelte';
 
@@ -100,6 +123,24 @@ export function createSettingsController() {
   let createDriveError = $state('');
   let createDriveFieldErrors = $state<Record<string, string>>({});
 
+  let savingSites = $state<Record<string, boolean>>({});
+  let siteErrors = $state<Record<string, string>>({});
+  let siteFieldErrors = $state<Record<string, Record<string, string>>>({});
+  let deletingSiteId = $state<string | null>(null);
+  let createSiteDraft = $state<SourceSiteDraft | null>(null);
+  let creatingSite = $state(false);
+  let createSiteError = $state('');
+  let createSiteFieldErrors = $state<Record<string, string>>({});
+
+  let savingNotifications = $state<Record<string, boolean>>({});
+  let notificationErrors = $state<Record<string, string>>({});
+  let notificationFieldErrors = $state<Record<string, Record<string, string>>>({});
+  let deletingNotificationId = $state<string | null>(null);
+  let createNotificationDraft = $state<NotificationDraft | null>(null);
+  let creatingNotification = $state(false);
+  let createNotificationError = $state('');
+  let createNotificationFieldErrors = $state<Record<string, string>>({});
+
   let testingIntegration = $state<Partial<Record<IntegrationTestTarget, boolean>>>({});
   let integrationResults = $state<Partial<Record<IntegrationTestTarget, IntegrationCheckResult>>>({});
 
@@ -112,14 +153,36 @@ export function createSettingsController() {
   const createDriveDirty = $derived(
     createDriveDraft !== null && isCreateDriveDraftDirty(createDriveDraft),
   );
-  const dirtyMap = $derived(computeDirtySections(config, drafts, createDriveDirty));
+  const dirtySites = $derived(computeDirtySourceSites(config, drafts.sources_sites));
+  const createSiteDirty = $derived(
+    createSiteDraft !== null && isCreateSiteDraftDirty(createSiteDraft),
+  );
+  const dirtyNotifications = $derived(computeDirtyNotifications(config, drafts.notifications));
+  const createNotificationDirty = $derived(
+    createNotificationDraft !== null && isCreateNotificationDraftDirty(createNotificationDraft),
+  );
+  const dirtyMap = $derived(
+    computeDirtySections(
+      config,
+      drafts,
+      createDriveDirty,
+      createSiteDirty,
+      createNotificationDirty,
+    ),
+  );
   const hasUnsavedChanges = $derived(hasAnyDirtySection(dirtyMap));
   const anySaving = $derived(
     Object.values(saving).some(Boolean) ||
       Object.values(savingDrives).some(Boolean) ||
+      Object.values(savingSites).some(Boolean) ||
+      Object.values(savingNotifications).some(Boolean) ||
       creatingDrive ||
+      creatingSite ||
+      creatingNotification ||
       reorderingDrives ||
-      deletingDriveId !== null,
+      deletingDriveId !== null ||
+      deletingSiteId !== null ||
+      deletingNotificationId !== null,
   );
   const refreshing = $derived(loading && config !== null);
 
@@ -127,9 +190,9 @@ export function createSettingsController() {
   const groupIndicators = $derived<Record<SettingsGroupId, GroupIndicator | null>>({
     drives: computeGroupIndicator('drives', config, driveAuthMap, dirtyMap),
     sources: computeGroupIndicator('sources', config, driveAuthMap, dirtyMap),
-    library: computeGroupIndicator('library', config, driveAuthMap, dirtyMap),
-    messaging: computeGroupIndicator('messaging', config, driveAuthMap, dirtyMap),
-    playback: computeGroupIndicator('playback', config, driveAuthMap, dirtyMap),
+    notifications: computeGroupIndicator('notifications', config, driveAuthMap, dirtyMap),
+    metadata: computeGroupIndicator('metadata', config, driveAuthMap, dirtyMap),
+    media: computeGroupIndicator('media', config, driveAuthMap, dirtyMap),
   });
   const currentGroup = $derived(
     SETTINGS_GROUPS.find((g) => g.id === activeGroup) ?? SETTINGS_GROUPS[0],
@@ -149,10 +212,29 @@ export function createSettingsController() {
     driveFieldErrors = nextField;
   }
 
+  function clearSiteErrors(siteId: string) {
+    const nextErr = { ...siteErrors };
+    delete nextErr[siteId];
+    siteErrors = nextErr;
+    const nextField = { ...siteFieldErrors };
+    delete nextField[siteId];
+    siteFieldErrors = nextField;
+  }
+
+  function clearNotificationErrors(channelId: string) {
+    const nextErr = { ...notificationErrors };
+    delete nextErr[channelId];
+    notificationErrors = nextErr;
+    const nextField = { ...notificationFieldErrors };
+    delete nextField[channelId];
+    notificationFieldErrors = nextField;
+  }
+
   function syncSectionDraft<K extends EditableConfigSection>(section: K, data: ConfigResponse) {
+    const key = sectionToDraftKey(section);
     drafts = {
       ...drafts,
-      [section]: buildSectionDraft(section, data),
+      [key]: buildSectionDraft(section, data),
     };
     clearErrors(section);
   }
@@ -171,6 +253,42 @@ export function createSettingsController() {
     drafts = {
       ...drafts,
       drives: merged,
+    };
+  }
+
+  function syncSitesFromConfig(data: ConfigResponse, preserveOtherDirty: boolean) {
+    const currentDirty = preserveOtherDirty
+      ? computeDirtySourceSites(config, drafts.sources_sites)
+      : {};
+    const existingDraftById = new Map(drafts.sources_sites.map((s) => [s.site_id, s]));
+    const merged = data.sections.sources.sites.map((view) => {
+      if (preserveOtherDirty && currentDirty[view.id]) {
+        const preserved = existingDraftById.get(view.id);
+        if (preserved) return preserved;
+      }
+      return sourceSiteDraftFromView(view);
+    });
+    drafts = {
+      ...drafts,
+      sources_sites: merged,
+    };
+  }
+
+  function syncNotificationsFromConfig(data: ConfigResponse, preserveOtherDirty: boolean) {
+    const currentDirty = preserveOtherDirty
+      ? computeDirtyNotifications(config, drafts.notifications)
+      : {};
+    const existingDraftById = new Map(drafts.notifications.map((c) => [c.channel_id, c]));
+    const merged = data.sections.notifications.map((view) => {
+      if (preserveOtherDirty && currentDirty[view.id]) {
+        const preserved = existingDraftById.get(view.id);
+        if (preserved) return preserved;
+      }
+      return notificationDraftFromView(view);
+    });
+    drafts = {
+      ...drafts,
+      notifications: merged,
     };
   }
 
@@ -215,6 +333,16 @@ export function createSettingsController() {
     createDriveDraft = null;
     createDriveError = '';
     createDriveFieldErrors = {};
+    siteErrors = {};
+    siteFieldErrors = {};
+    createSiteDraft = null;
+    createSiteError = '';
+    createSiteFieldErrors = {};
+    notificationErrors = {};
+    notificationFieldErrors = {};
+    createNotificationDraft = null;
+    createNotificationError = '';
+    createNotificationFieldErrors = {};
     const preferred = explicitDriveParam ?? (preserveModal ? activeDriveModal : null);
     const target = resolveDriveModalFromConfig(data, preferred);
     if (target === 'new') {
@@ -398,6 +526,16 @@ export function createSettingsController() {
     return found?.name || driveId;
   }
 
+  function siteDisplayName(siteId: string): string {
+    const found = config?.sections.sources.sites.find((s) => s.id === siteId);
+    return found?.name || siteId;
+  }
+
+  function notificationDisplayName(channelId: string): string {
+    const found = config?.sections.notifications.find((c) => c.id === channelId);
+    return found?.name || channelId;
+  }
+
   async function handleDriveQrStatus(
     driveId: string,
     status: DriveAuthStatus | null,
@@ -514,6 +652,30 @@ export function createSettingsController() {
     return res.value;
   }
 
+  function clearStaleIntegrationResultsForSection(section: EditableConfigSection) {
+    const nextResults = { ...integrationResults };
+    let changed = false;
+    if (section === 'sources.telegram' && nextResults['sources.telegram']) {
+      delete nextResults['sources.telegram'];
+      changed = true;
+    } else if (section === 'metadata') {
+      if (nextResults.tmdb) {
+        delete nextResults.tmdb;
+        changed = true;
+      }
+      if (nextResults.llm) {
+        delete nextResults.llm;
+        changed = true;
+      }
+    } else if (section === 'media.emby' && nextResults.emby) {
+      delete nextResults.emby;
+      changed = true;
+    }
+    if (changed) {
+      integrationResults = nextResults;
+    }
+  }
+
   async function saveSection<K extends EditableConfigSection>(
     section: K,
     label: string,
@@ -532,11 +694,7 @@ export function createSettingsController() {
       } else {
         toasts.success(toast.message);
       }
-      if (isIntegrationTestableSection(section)) {
-        const nextResults = { ...integrationResults };
-        delete nextResults[section];
-        integrationResults = nextResults;
-      }
+      clearStaleIntegrationResultsForSection(section);
     } catch (err) {
       const parsed = parseConfigApiError(err);
       sectionError = { ...sectionError, [section]: parsed.summary };
@@ -547,8 +705,21 @@ export function createSettingsController() {
     }
   }
 
-  async function runIntegrationTest(target: IntegrationTestTarget) {
-    if (loading || testingIntegration[target] || saving[target] || dirtyMap[target]) return;
+  function builtinTargetSection(target: BuiltinIntegrationTestTarget): EditableConfigSection {
+    switch (target) {
+      case 'sources.telegram':
+        return 'sources.telegram';
+      case 'tmdb':
+      case 'llm':
+        return 'metadata';
+      case 'emby':
+        return 'media.emby';
+    }
+  }
+
+  async function runIntegrationTest(target: BuiltinIntegrationTestTarget) {
+    const section = builtinTargetSection(target);
+    if (loading || testingIntegration[target] || saving[section] || dirtyMap[section]) return;
     testingIntegration = { ...testingIntegration, [target]: true };
     const label = integrationDisplayName(target);
     try {
@@ -569,6 +740,65 @@ export function createSettingsController() {
       toasts.error(`${label} 测试失败: ${parsed.message}`);
     } finally {
       testingIntegration = { ...testingIntegration, [target]: false };
+    }
+  }
+
+  async function runSiteTest(siteId: string) {
+    const key: IntegrationTestTarget = `site:${siteId}`;
+    if (loading || testingIntegration[key] || savingSites[siteId] || dirtySites[siteId]) return;
+    testingIntegration = { ...testingIntegration, [key]: true };
+    const label = siteDisplayName(siteId);
+    try {
+      const result = await testSourceSiteConnection(siteId);
+      integrationResults = { ...integrationResults, [key]: result };
+      toasts.success(result.message || `${label} 连接测试通过`);
+    } catch (err) {
+      const parsed = parseIntegrationCheckError(err);
+      const fallbackResult: IntegrationCheckResult = parsed.result ?? {
+        target: key,
+        ok: false,
+        checked_at: new Date().toISOString(),
+        message: '连接测试失败',
+        details: null,
+        error: parsed.message,
+      };
+      integrationResults = { ...integrationResults, [key]: fallbackResult };
+      toasts.error(`${label} 测试失败: ${parsed.message}`);
+    } finally {
+      testingIntegration = { ...testingIntegration, [key]: false };
+    }
+  }
+
+  async function runNotificationTest(channelId: string) {
+    const key: IntegrationTestTarget = `notification:${channelId}`;
+    if (
+      loading ||
+      testingIntegration[key] ||
+      savingNotifications[channelId] ||
+      dirtyNotifications[channelId]
+    ) {
+      return;
+    }
+    testingIntegration = { ...testingIntegration, [key]: true };
+    const label = notificationDisplayName(channelId);
+    try {
+      const result = await testNotificationConnection(channelId);
+      integrationResults = { ...integrationResults, [key]: result };
+      toasts.success(result.message || `${label} 连接测试通过`);
+    } catch (err) {
+      const parsed = parseIntegrationCheckError(err);
+      const fallbackResult: IntegrationCheckResult = parsed.result ?? {
+        target: key,
+        ok: false,
+        checked_at: new Date().toISOString(),
+        message: '连接测试失败',
+        details: null,
+        error: parsed.message,
+      };
+      integrationResults = { ...integrationResults, [key]: fallbackResult };
+      toasts.error(`${label} 测试失败: ${parsed.message}`);
+    } finally {
+      testingIntegration = { ...testingIntegration, [key]: false };
     }
   }
 
@@ -743,45 +973,328 @@ export function createSettingsController() {
     }
   }
 
-  function submitPan1(event: SubmitEvent) {
+  // ── Source Sites CRUD ──
+
+  function resetSite(siteId: string) {
+    if (loading || !config) return;
+    const serverSite = config.sections.sources.sites.find((s) => s.id === siteId);
+    if (!serverSite) return;
+    drafts = {
+      ...drafts,
+      sources_sites: drafts.sources_sites.map((s) =>
+        s.site_id === siteId ? sourceSiteDraftFromView(serverSite) : s,
+      ),
+    };
+    clearSiteErrors(siteId);
+  }
+
+  async function submitSite(siteId: string, event: SubmitEvent) {
+    event.preventDefault();
+    if (loading || savingSites[siteId] || deletingSiteId) return;
+    const draft = drafts.sources_sites.find((s) => s.site_id === siteId);
+    if (!draft) return;
+
+    const label = draft.name.trim() || siteId;
+    const payload = buildSitePatchFromDraft(draft, false);
+    savingSites = { ...savingSites, [siteId]: true };
+    clearSiteErrors(siteId);
+    try {
+      const updated = await updateSourceSite(siteId, payload);
+      config = updated;
+      syncSitesFromConfig(updated, true);
+      const resultKey: IntegrationTestTarget = `site:${siteId}`;
+      if (integrationResults[resultKey]) {
+        const nextResults = { ...integrationResults };
+        delete nextResults[resultKey];
+        integrationResults = nextResults;
+      }
+      toasts.success(`已保存「${label}」配置，已立即生效`);
+    } catch (err) {
+      const parsed = parseConfigApiError(err);
+      siteErrors = { ...siteErrors, [siteId]: parsed.summary };
+      siteFieldErrors = { ...siteFieldErrors, [siteId]: parsed.fieldErrors };
+      toasts.error(`保存「${label}」失败: ${parsed.summary}`);
+    } finally {
+      const nextSaving = { ...savingSites };
+      delete nextSaving[siteId];
+      savingSites = nextSaving;
+    }
+  }
+
+  function openCreateSite() {
+    if (loading || refreshing || creatingSite) return;
+    const existing = config?.sections.sources.sites ?? [];
+    createSiteDraft = createEmptySiteDraft('pan1', existing);
+    createSiteError = '';
+    createSiteFieldErrors = {};
+  }
+
+  function cancelCreateSite() {
+    if (creatingSite) return;
+    createSiteDraft = null;
+    createSiteError = '';
+    createSiteFieldErrors = {};
+  }
+
+  async function submitCreateSite(event: SubmitEvent) {
+    event.preventDefault();
+    if (!createSiteDraft || loading || creatingSite) return;
+    const draft = createSiteDraft;
+    const existingIds = config?.sections.sources.sites.map((s) => s.id) ?? [];
+    const idError = validateNewSiteId(draft.site_id, existingIds);
+    if (idError) {
+      createSiteFieldErrors = { id: idError };
+      createSiteError = idError;
+      return;
+    }
+
+    const label = draft.name.trim() || draft.site_id.trim();
+    const payload = buildSitePatchFromDraft(draft, true);
+    creatingSite = true;
+    createSiteError = '';
+    createSiteFieldErrors = {};
+    try {
+      const updated = await createSourceSite(payload);
+      config = updated;
+      createSiteDraft = null;
+      syncSitesFromConfig(updated, true);
+      toasts.success(`已添加分享站点「${label}」，已立即生效`);
+    } catch (err) {
+      const parsed = parseConfigApiError(err);
+      createSiteError = parsed.summary;
+      createSiteFieldErrors = parsed.fieldErrors;
+      toasts.error(`添加分享站点失败: ${parsed.summary}`);
+    } finally {
+      creatingSite = false;
+    }
+  }
+
+  async function handleDeleteSite(siteId: string) {
+    if (loading || deletingSiteId || savingSites[siteId]) return;
+    const label = siteDisplayName(siteId);
+    deletingSiteId = siteId;
+    clearSiteErrors(siteId);
+    try {
+      const updated = await deleteSourceSite(siteId);
+      config = updated;
+      syncSitesFromConfig(updated, true);
+      const resultKey: IntegrationTestTarget = `site:${siteId}`;
+      if (integrationResults[resultKey]) {
+        const nextResults = { ...integrationResults };
+        delete nextResults[resultKey];
+        integrationResults = nextResults;
+      }
+      toasts.success(`已删除分享站点「${label}」`);
+    } catch (err) {
+      const parsed = parseConfigApiError(err);
+      siteErrors = { ...siteErrors, [siteId]: parsed.summary };
+      toasts.error(`删除「${label}」失败: ${parsed.summary}`);
+    } finally {
+      deletingSiteId = null;
+    }
+  }
+
+  // ── Notification Channels CRUD ──
+
+  function resetNotification(channelId: string) {
+    if (loading || !config) return;
+    const serverChannel = config.sections.notifications.find((c) => c.id === channelId);
+    if (!serverChannel) return;
+    drafts = {
+      ...drafts,
+      notifications: drafts.notifications.map((c) =>
+        c.channel_id === channelId ? notificationDraftFromView(serverChannel) : c,
+      ),
+    };
+    clearNotificationErrors(channelId);
+  }
+
+  async function submitNotification(channelId: string, event: SubmitEvent) {
+    event.preventDefault();
+    if (loading || savingNotifications[channelId] || deletingNotificationId) return;
+    const draft = drafts.notifications.find((c) => c.channel_id === channelId);
+    if (!draft) return;
+
+    const chatRes = parseIntegerValue(draft.chat_id, 'Chat ID');
+    if ('error' in chatRes) {
+      notificationErrors = { ...notificationErrors, [channelId]: chatRes.error };
+      notificationFieldErrors = {
+        ...notificationFieldErrors,
+        [channelId]: { chat_id: chatRes.error },
+      };
+      return;
+    }
+
+    const label = draft.name.trim() || channelId;
+    const payload = buildNotificationPatchFromDraft(draft, false, chatRes.value);
+    savingNotifications = { ...savingNotifications, [channelId]: true };
+    clearNotificationErrors(channelId);
+    try {
+      const updated = await updateNotification(channelId, payload);
+      config = updated;
+      syncNotificationsFromConfig(updated, true);
+      const resultKey: IntegrationTestTarget = `notification:${channelId}`;
+      if (integrationResults[resultKey]) {
+        const nextResults = { ...integrationResults };
+        delete nextResults[resultKey];
+        integrationResults = nextResults;
+      }
+      toasts.success(`已保存「${label}」配置，已立即生效`);
+    } catch (err) {
+      const parsed = parseConfigApiError(err);
+      notificationErrors = { ...notificationErrors, [channelId]: parsed.summary };
+      notificationFieldErrors = { ...notificationFieldErrors, [channelId]: parsed.fieldErrors };
+      toasts.error(`保存「${label}」失败: ${parsed.summary}`);
+    } finally {
+      const nextSaving = { ...savingNotifications };
+      delete nextSaving[channelId];
+      savingNotifications = nextSaving;
+    }
+  }
+
+  function openCreateNotification() {
+    if (loading || refreshing || creatingNotification) return;
+    const existing = config?.sections.notifications ?? [];
+    createNotificationDraft = createEmptyNotificationDraft('telegram', existing);
+    createNotificationError = '';
+    createNotificationFieldErrors = {};
+  }
+
+  function cancelCreateNotification() {
+    if (creatingNotification) return;
+    createNotificationDraft = null;
+    createNotificationError = '';
+    createNotificationFieldErrors = {};
+  }
+
+  async function submitCreateNotification(event: SubmitEvent) {
+    event.preventDefault();
+    if (!createNotificationDraft || loading || creatingNotification) return;
+    const draft = createNotificationDraft;
+    const existingIds = config?.sections.notifications.map((c) => c.id) ?? [];
+    const idError = validateNewNotificationId(draft.channel_id, existingIds);
+    const chatRes = parseIntegerValue(draft.chat_id, 'Chat ID');
+    if (idError || 'error' in chatRes) {
+      const nextFields: Record<string, string> = {};
+      if (idError) nextFields.id = idError;
+      if ('error' in chatRes) nextFields.chat_id = chatRes.error;
+      createNotificationFieldErrors = nextFields;
+      createNotificationError = idError || ('error' in chatRes ? chatRes.error : '');
+      return;
+    }
+
+    const label = draft.name.trim() || draft.channel_id.trim();
+    const payload = buildNotificationPatchFromDraft(draft, true, chatRes.value);
+    creatingNotification = true;
+    createNotificationError = '';
+    createNotificationFieldErrors = {};
+    try {
+      const updated = await createNotification(payload);
+      config = updated;
+      createNotificationDraft = null;
+      syncNotificationsFromConfig(updated, true);
+      toasts.success(`已添加通知渠道「${label}」，已立即生效`);
+    } catch (err) {
+      const parsed = parseConfigApiError(err);
+      createNotificationError = parsed.summary;
+      createNotificationFieldErrors = parsed.fieldErrors;
+      toasts.error(`添加通知渠道失败: ${parsed.summary}`);
+    } finally {
+      creatingNotification = false;
+    }
+  }
+
+  async function handleDeleteNotification(channelId: string) {
+    if (loading || deletingNotificationId || savingNotifications[channelId]) return;
+    const label = notificationDisplayName(channelId);
+    deletingNotificationId = channelId;
+    clearNotificationErrors(channelId);
+    try {
+      const updated = await deleteNotification(channelId);
+      config = updated;
+      syncNotificationsFromConfig(updated, true);
+      const resultKey: IntegrationTestTarget = `notification:${channelId}`;
+      if (integrationResults[resultKey]) {
+        const nextResults = { ...integrationResults };
+        delete nextResults[resultKey];
+        integrationResults = nextResults;
+      }
+      toasts.success(`已删除通知渠道「${label}」`);
+    } catch (err) {
+      const parsed = parseConfigApiError(err);
+      notificationErrors = { ...notificationErrors, [channelId]: parsed.summary };
+      toasts.error(`删除「${label}」失败: ${parsed.summary}`);
+    } finally {
+      deletingNotificationId = null;
+    }
+  }
+
+  // ── Section Form Submissions ──
+
+  function submitSourcesTelegram(event: SubmitEvent) {
     event.preventDefault();
     if (loading) return;
-    void saveSection('pan1', '123 分享社区', {
-      base_url: drafts.pan1.base_url,
-      cookie: toSecretUpdate(drafts.pan1.cookie, true),
-      reply_message: drafts.pan1.reply_message,
+    const userId = parseIntegerField(
+      'sources.telegram',
+      'user_id',
+      drafts.sources_telegram.user_id,
+      'User ID',
+    );
+    if (userId === null) return;
+    void saveSection('sources.telegram', 'Telegram 消息源', {
+      enabled: drafts.sources_telegram.enabled,
+      bot_token: toSecretUpdate(drafts.sources_telegram.bot_token, true),
+      user_id: userId,
+      api_url: drafts.sources_telegram.api_url.trim() || null,
     });
   }
 
-  function submitPan115(event: SubmitEvent) {
+  function submitSourcesParsers(event: SubmitEvent) {
     event.preventDefault();
     if (loading) return;
     const interval = parseIntegerField(
-      'pan115',
-      'request_interval_ms',
-      drafts.pan115.request_interval_ms,
+      'sources.parsers',
+      'pan115.request_interval_ms',
+      drafts.sources_parsers.request_interval_ms,
       '请求间隔',
     );
     if (interval === null) return;
-    void saveSection('pan115', '115 分享解析', {
-      request_interval_ms: interval,
+    void saveSection('sources.parsers', '115 分享解析', {
+      pan115: {
+        request_interval_ms: interval,
+      },
     });
   }
 
-  function submitLibrary(event: SubmitEvent) {
+  function submitMetadata(event: SubmitEvent) {
     event.preventDefault();
     if (loading) return;
-    void saveSection('library', '媒体库路径', {
-      local_path: drafts.library.local_path,
+    void saveSection('metadata', '识别与元数据', {
+      tmdb: {
+        api_key: toSecretUpdate(drafts.metadata.tmdb_api_key, true),
+      },
+      llm: {
+        api_key: toSecretUpdate(drafts.metadata.llm_api_key, true),
+        base_url: drafts.metadata.llm_base_url,
+        model: drafts.metadata.llm_model,
+      },
+    });
+  }
+
+  function submitMediaLocal(event: SubmitEvent) {
+    event.preventDefault();
+    if (loading) return;
+    void saveSection('media.local', '媒体库路径', {
+      local_path: drafts.media_local.local_path,
     });
   }
 
   function submitMediaServer(event: SubmitEvent) {
     event.preventDefault();
     if (loading) return;
-    const port = parseIntegerField('media_server', 'port', drafts.media_server.port, '端口');
+    const port = parseIntegerField('media.server', 'port', drafts.media_server.port, '端口');
     if (port === null) return;
-    void saveSection('media_server', 'Media Server', {
+    void saveSection('media.server', 'Media Server', {
       host: drafts.media_server.host,
       port,
       advertise_base_url: drafts.media_server.advertise_base_url.trim() || null,
@@ -789,61 +1302,31 @@ export function createSettingsController() {
     });
   }
 
-  function submitTmdb(event: SubmitEvent) {
+  function submitMediaEmby(event: SubmitEvent) {
     event.preventDefault();
     if (loading) return;
-    void saveSection('tmdb', 'TMDB 元数据', {
-      api_key: toSecretUpdate(drafts.tmdb.api_key, true),
-    });
-  }
-
-  function submitOpenai(event: SubmitEvent) {
-    event.preventDefault();
-    if (loading) return;
-    void saveSection('openai', 'OpenAI 标题解析', {
-      api_key: toSecretUpdate(drafts.openai.api_key, true),
-      base_url: drafts.openai.base_url,
-      model: drafts.openai.model,
-    });
-  }
-
-  function submitTelegram(event: SubmitEvent) {
-    event.preventDefault();
-    if (loading) return;
-    const userId = parseIntegerField('telegram', 'user_id', drafts.telegram.user_id, 'User ID');
-    if (userId === null) return;
-    void saveSection('telegram', 'Telegram 机器人', {
-      bot_token: toSecretUpdate(drafts.telegram.bot_token, true),
-      user_id: userId,
-      api_url: drafts.telegram.api_url.trim() || null,
-    });
-  }
-
-  function submitEmby(event: SubmitEvent) {
-    event.preventDefault();
-    if (loading) return;
-    void saveSection('emby', 'Emby 增量通知', {
-      enable: drafts.emby.enable,
-      server_url: drafts.emby.server_url.trim() || null,
-      api_key: toSecretUpdate(drafts.emby.api_key, true),
-      path_mapping: {
-        local_prefix: drafts.emby.local_prefix,
-        emby_prefix: drafts.emby.emby_prefix,
+    const proxyPort = parseIntegerField(
+      'media.emby',
+      'proxy.port',
+      drafts.media_emby.proxy_port,
+      '代理端口',
+    );
+    if (proxyPort === null) return;
+    void saveSection('media.emby', 'Emby 联动与代理', {
+      server_url: drafts.media_emby.server_url.trim() || null,
+      api_key: toSecretUpdate(drafts.media_emby.api_key, true),
+      notify: {
+        enable: drafts.media_emby.notify_enable,
+        path_mapping: {
+          local_prefix: drafts.media_emby.local_prefix,
+          emby_prefix: drafts.media_emby.emby_prefix,
+        },
       },
-    });
-  }
-
-  function submitEmbyProxy(event: SubmitEvent) {
-    event.preventDefault();
-    if (loading) return;
-    const port = parseIntegerField('emby_proxy', 'port', drafts.emby_proxy.port, '端口');
-    if (port === null) return;
-    void saveSection('emby_proxy', 'Emby 播放代理', {
-      enable: drafts.emby_proxy.enable,
-      host: drafts.emby_proxy.host,
-      port,
-      upstream_base_url: drafts.emby_proxy.upstream_base_url.trim() || null,
-      api_key: toSecretUpdate(drafts.emby_proxy.api_key, true),
+      proxy: {
+        enable: drafts.media_emby.proxy_enable,
+        host: drafts.media_emby.proxy_host,
+        port: proxyPort,
+      },
     });
   }
 
@@ -939,6 +1422,72 @@ export function createSettingsController() {
     get createDriveFieldErrors() {
       return createDriveFieldErrors;
     },
+    get dirtySites() {
+      return dirtySites;
+    },
+    get savingSites() {
+      return savingSites;
+    },
+    get siteErrors() {
+      return siteErrors;
+    },
+    get siteFieldErrors() {
+      return siteFieldErrors;
+    },
+    get deletingSiteId() {
+      return deletingSiteId;
+    },
+    get createSiteDraft() {
+      return createSiteDraft;
+    },
+    set createSiteDraft(value: SourceSiteDraft | null) {
+      createSiteDraft = value;
+    },
+    get createSiteDirty() {
+      return createSiteDirty;
+    },
+    get creatingSite() {
+      return creatingSite;
+    },
+    get createSiteError() {
+      return createSiteError;
+    },
+    get createSiteFieldErrors() {
+      return createSiteFieldErrors;
+    },
+    get dirtyNotifications() {
+      return dirtyNotifications;
+    },
+    get savingNotifications() {
+      return savingNotifications;
+    },
+    get notificationErrors() {
+      return notificationErrors;
+    },
+    get notificationFieldErrors() {
+      return notificationFieldErrors;
+    },
+    get deletingNotificationId() {
+      return deletingNotificationId;
+    },
+    get createNotificationDraft() {
+      return createNotificationDraft;
+    },
+    set createNotificationDraft(value: NotificationDraft | null) {
+      createNotificationDraft = value;
+    },
+    get createNotificationDirty() {
+      return createNotificationDirty;
+    },
+    get creatingNotification() {
+      return creatingNotification;
+    },
+    get createNotificationError() {
+      return createNotificationError;
+    },
+    get createNotificationFieldErrors() {
+      return createNotificationFieldErrors;
+    },
     get testingIntegration() {
       return testingIntegration;
     },
@@ -987,6 +1536,8 @@ export function createSettingsController() {
     handleDriveQrStatus,
     runDriveAuthAction,
     runIntegrationTest,
+    runSiteTest,
+    runNotificationTest,
     resetSection,
     resetDrive,
     submitDrive,
@@ -995,15 +1546,24 @@ export function createSettingsController() {
     submitCreateDrive,
     handleDeleteDrive,
     handleMoveDrive,
-    submitPan1,
-    submitPan115,
-    submitLibrary,
+    resetSite,
+    submitSite,
+    openCreateSite,
+    cancelCreateSite,
+    submitCreateSite,
+    handleDeleteSite,
+    resetNotification,
+    submitNotification,
+    openCreateNotification,
+    cancelCreateNotification,
+    submitCreateNotification,
+    handleDeleteNotification,
+    submitSourcesTelegram,
+    submitSourcesParsers,
+    submitMetadata,
+    submitMediaLocal,
     submitMediaServer,
-    submitTmdb,
-    submitOpenai,
-    submitTelegram,
-    submitEmby,
-    submitEmbyProxy,
+    submitMediaEmby,
     syncGroupFromUrl,
   };
 }

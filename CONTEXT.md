@@ -102,12 +102,20 @@ The persisted per-**Library Drive** record of the latest reconciliation run (tim
 _Avoid_: global sync status, in-memory job state
 
 **Community Source**:
-An external forum or thread catalog (such as the 123 sharing community) accessed with an operator session cookie to unlock hidden share links; it is neither a cloud drive nor a **Supported Share Link** provider.
+An external forum or thread catalog instance (such as the 123 sharing community or future sharing sites) accessed with an operator session cookie to unlock hidden share links; multiple site instances may be configured, and each is distinct from a **Library Drive** or **Share Link Parser**.
 _Avoid_: pan1 drive, cloud drive
 
 **Share Link Parser**:
 A rate-limited upstream resolver configuration (such as anonymous 115 share-link parsing intervals) that translates **Supported Share Links** into inspectable files; distinct from a **Library Drive** and a **Community Source**.
 _Avoid_: drive adapter, pan115 library drive
+
+**Inbound Message Source**:
+An external messaging intake channel (such as Telegram Bot polling) that receives user-submitted **Media Sources**, historical exports, and operator commands, and emits interactive replies within that conversation.
+_Avoid_: notification channel, outbound alert
+
+**Notification Channel**:
+A configured outbound delivery target (such as a Telegram channel or ntfy topic) that broadcasts asynchronous import and system results, independent of **Inbound Message Sources** and Emby library refresh hooks.
+_Avoid_: inbound bot, emby refresh notification
 
 ## Relationships
 
@@ -139,8 +147,9 @@ _Avoid_: drive adapter, pan115 library drive
 - When replacing an old **Drive File** fails to delete the remote file, it becomes an **Orphaned Drive File** rather than rolling back the upgrade
 - When multiple **Library Drives** hold active files for the same slot, only the winning **Drive File** binds to the **Library File**; the remaining candidates become **Shadowed Drive Files**
 - Each **Library Drive** maintains its own **Drive Sync Record** so syncing one drive updates only that drive's status without erasing other drives' records
-- A **Community Source** may yield one or more **Supported Share Links** after unlocking a thread, but is not itself a **Library Drive** or share-link provider
+- A **Community Source** may yield one or more **Supported Share Links** after unlocking a thread, and multiple **Community Source** sites may coexist, none of which is a **Library Drive** or share-link provider
 - A **Share Link Parser** configures how **Supported Share Links** are anonymously resolved and rate-limited, independently of any **Library Drive** or **Community Source**
+- An **Inbound Message Source** handles interactive command/session replies in-band, whereas asynchronous system results are broadcast to enabled **Notification Channels**; one Telegram Bot credential may optionally serve both or be configured independently
 
 ## Example dialogue
 
@@ -171,7 +180,9 @@ _Avoid_: drive adapter, pan115 library drive
 - "`DSNP` 这类词" was ambiguous between title text and source metadata — resolved: treat it as a **Source Tag**, not as a title candidate or release group.
 - "网盘认证" was ambiguous between configured account input and active access state — resolved: separate **Drive Credential** (long-lived operator input) from **Drive Authorization** (short-lived, refreshable, clearable access grant).
 - "`pan1` 社区" was ambiguous with cloud drive providers — resolved: treat it as a **Community Source** that unlocks threads to reveal **Supported Share Links**, not a cloud drive.
-- "`pan115` 分享解析间隔" was previously grouped with **Library Drives** in console settings — resolved: treat it as **Share Link Parser** configuration alongside **Community Source** (`sources`), separate from **Library Drives** (`drives`).
+- "`pan115` 分享解析间隔" was previously grouped with **Library Drives** in console settings — resolved: treat it as **Share Link Parser** configuration under `sources.parsers` alongside multi-site **Community Sources** (`sources.sites`), separate from **Library Drives** (`drives`).
+- Telegram Bot serving both ingest and notifications — resolved: separate **Inbound Message Source** (`sources.telegram`, handling polling and interactive replies) from **Notification Channel** (`notifications`, supporting Telegram, future `ntfy`, etc., with optional credential reuse).
+- `openai` naming and split `emby` / `emby_proxy` credentials — resolved: rename `openai` to generic `llm` under `metadata`, and unify local **Media Library** path, STRM server, and shared Emby connection (`notify` + `proxy`) under `media`.
 - Supported share-link providers after removing `pan189` and adding Quark — resolved: **Supported Share Links** cover Pan123, Pan115, and Quark; Pan189 remains removed (see `docs/adr/0005-remove-pan189-support.md` and `docs/adr/0006-multi-drive-library-and-local-media-db.md`).
 - "媒体库数据" vs "文件索引" — resolved: **Media Library** tracks organized movies, TV shows, seasons, episodes, **Library Files**, and **Drive Files** across **Library Drives**, whereas **File Index** only tracks raw upstream **File Fingerprints** observed in shares and exports.
 - "多网盘单条媒体 1:N 副本" vs "1:1 绑定" — resolved: each **Library File** binds strictly 1:1 to one active **Drive File** because Emby caches `MediaInfo` and playback position per `.strm` entry and providers expose incompatible hashes (MD5 vs SHA1).

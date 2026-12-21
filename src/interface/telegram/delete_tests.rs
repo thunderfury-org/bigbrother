@@ -27,7 +27,7 @@ use crate::infrastructure::{
     event::publisher::EventBusPublisher, event_bus::EventBus,
     repo::media_library::SeaOrmMediaLibraryRepository,
 };
-use crate::interface::cli::config::TelegramConfig;
+use crate::interface::cli::config::TelegramSourceConfig;
 use crate::interface::telegram::{
     BotRuntime, BotRuntimeArgs, TelegramDocumentStage, TelegramRuntimeHandle, handle_message,
 };
@@ -296,7 +296,8 @@ async fn setup_runtime_with_seeded_tv() -> (
     let server = MockServer::start().await;
     let token = "123456:delete_test_token";
     let calls = mount_telegram_api_mocks(&server, token).await;
-    let tg_handle = TelegramRuntimeHandle::from_config(&TelegramConfig {
+    let tg_handle = TelegramRuntimeHandle::from_config(&TelegramSourceConfig {
+        enabled: true,
         bot_token: token.to_owned(),
         user_id: 42,
         api_url: Some(format!("{}/", server.uri())),

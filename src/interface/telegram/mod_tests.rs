@@ -4,7 +4,7 @@ use super::{
     import_start_message,
 };
 use crate::interface::{
-    cli::config::{AppConfig, TelegramConfig},
+    cli::config::{AppConfig, SourcesConfig, TelegramSourceConfig},
     config_coordinator::{ConfigReloadHandler, EditableSection},
     telegram::file_index::{MediaSource, extract_media_sources},
 };
@@ -148,7 +148,8 @@ fn mixed_supported_and_unsupported_inputs_only_process_supported_sources() {
 
 #[test]
 fn runtime_snapshot_validates_user_id_and_api_url_even_when_token_is_empty() {
-    let bad_user = TelegramConfig {
+    let bad_user = TelegramSourceConfig {
+        enabled: true,
         bot_token: String::new(),
         user_id: -1,
         api_url: None,
@@ -158,7 +159,8 @@ fn runtime_snapshot_validates_user_id_and_api_url_even_when_token_is_empty() {
         .expect("negative user_id should fail");
     assert!(err.to_string().contains("invalid telegram user id"));
 
-    let bad_url = TelegramConfig {
+    let bad_url = TelegramSourceConfig {
+        enabled: true,
         bot_token: String::new(),
         user_id: 0,
         api_url: Some("localhost:8081".to_owned()),
@@ -169,46 +171,68 @@ fn runtime_snapshot_validates_user_id_and_api_url_even_when_token_is_empty() {
     assert!(err.to_string().contains("invalid telegram api_url"));
     assert!(err.to_string().contains("localhost:8081"));
 
-    let empty_ok = TelegramConfig {
+    let empty_ok = TelegramSourceConfig {
+        enabled: true,
         bot_token: "   ".to_owned(),
         user_id: 42,
         api_url: Some("http://127.0.0.1:8081".to_owned()),
     };
     let snapshot = TelegramRuntimeSnapshot::from_config(&empty_ok).unwrap();
     assert!(snapshot.bot().is_none());
+    assert!(snapshot.polling_bot().is_none());
     assert_eq!(snapshot.authorized_user_id(), UserId(42));
     assert!(snapshot.sender_target().is_none());
+
+    // enabled=false retains bot()/sender_target() for outbound reuse but disables polling_bot()
+    let disabled_polling = TelegramSourceConfig {
+        enabled: false,
+        bot_token: "123456:token_disabled".to_owned(),
+        user_id: 42,
+        api_url: Some("http://127.0.0.1:8081".to_owned()),
+    };
+    let disabled_snap = TelegramRuntimeSnapshot::from_config(&disabled_polling).unwrap();
+    assert!(disabled_snap.bot().is_some());
+    assert!(disabled_snap.polling_bot().is_none());
+    assert!(disabled_snap.sender_target().is_some());
 }
 
 #[tokio::test]
 async fn runtime_handle_apply_config_and_reload_handler_update_snapshots_atomically() {
-    let initial = TelegramConfig::default();
+    let initial = TelegramSourceConfig::default();
     let handle = TelegramRuntimeHandle::from_config(&initial).unwrap();
     assert!(handle.bot_for_origin(None).is_none());
     assert_eq!(handle.authorized_user_id(), UserId(0));
     assert!(handle.sender_target().is_none());
 
     // Equivalent config does not trigger modification
-    assert!(!handle.apply_config(&TelegramConfig::default()).unwrap());
+    assert!(
+        !handle
+            .apply_config(&TelegramSourceConfig::default())
+            .unwrap()
+    );
 
     // Updating non-telegram section leaves telegram unchanged
     let prev_app = AppConfig::default();
     let next_app = AppConfig {
-        telegram: TelegramConfig {
-            bot_token: "123456:token_a".to_owned(),
-            user_id: 1001,
-            api_url: Some("http://127.0.0.1:9001".to_owned()),
+        sources: SourcesConfig {
+            telegram: TelegramSourceConfig {
+                enabled: true,
+                bot_token: "123456:token_a".to_owned(),
+                user_id: 1001,
+                api_url: Some("http://127.0.0.1:9001".to_owned()),
+            },
+            ..Default::default()
         },
         ..Default::default()
     };
     handle
-        .on_section_updated(EditableSection::Library, &prev_app, &next_app)
+        .on_section_updated(EditableSection::MediaLocal, &prev_app, &next_app)
         .await;
     assert!(handle.bot_for_origin(None).is_none());
 
-    // Updating Telegram section refreshes bot, user_id, and api_url
+    // Updating SourcesTelegram section refreshes bot, user_id, and api_url
     handle
-        .on_section_updated(EditableSection::Telegram, &prev_app, &next_app)
+        .on_section_updated(EditableSection::SourcesTelegram, &prev_app, &next_app)
         .await;
     let (bot, uid) = handle.sender_target().unwrap();
     assert_eq!(uid, 1001);
@@ -219,7 +243,8 @@ async fn runtime_handle_apply_config_and_reload_handler_update_snapshots_atomica
     // Re-applying equivalent URL with trailing slash is a no-op
     assert!(
         !handle
-            .apply_config(&TelegramConfig {
+            .apply_config(&TelegramSourceConfig {
+                enabled: true,
                 bot_token: " 123456:token_a ".to_owned(),
                 user_id: 1001,
                 api_url: Some("http://127.0.0.1:9001/".to_owned()),
@@ -230,7 +255,8 @@ async fn runtime_handle_apply_config_and_reload_handler_update_snapshots_atomica
     // Clearing bot_token returns runtime handle to idle snapshot
     assert!(
         handle
-            .apply_config(&TelegramConfig {
+            .apply_config(&TelegramSourceConfig {
+                enabled: true,
                 bot_token: String::new(),
                 user_id: 1001,
                 api_url: Some("http://127.0.0.1:9001".to_owned()),
@@ -250,7 +276,8 @@ fn runtime_handle_retains_origin_bots_across_token_switches_and_purges_on_clear(
     assert!(!key_a.contains("token_a"));
     assert!(super::telegram_bot_key("   ").is_none());
 
-    let handle = TelegramRuntimeHandle::from_config(&TelegramConfig {
+    let handle = TelegramRuntimeHandle::from_config(&TelegramSourceConfig {
+        enabled: true,
         bot_token: "111:token_a".to_owned(),
         user_id: 1001,
         api_url: Some("http://127.0.0.1:9001".to_owned()),
@@ -258,7 +285,8 @@ fn runtime_handle_retains_origin_bots_across_token_switches_and_purges_on_clear(
     .unwrap();
 
     handle
-        .apply_config(&TelegramConfig {
+        .apply_config(&TelegramSourceConfig {
+            enabled: true,
             bot_token: "222:token_b".to_owned(),
             user_id: 2002,
             api_url: Some("http://127.0.0.1:9002".to_owned()),
@@ -277,7 +305,8 @@ fn runtime_handle_retains_origin_bots_across_token_switches_and_purges_on_clear(
 
     // Updating api_url for the same token replaces its retained bot in-place
     handle
-        .apply_config(&TelegramConfig {
+        .apply_config(&TelegramSourceConfig {
+            enabled: true,
             bot_token: "222:token_b".to_owned(),
             user_id: 2002,
             api_url: Some("http://127.0.0.1:9003".to_owned()),
@@ -295,7 +324,8 @@ fn runtime_handle_retains_origin_bots_across_token_switches_and_purges_on_clear(
     // Bounded retention evicts oldest beyond MAX_RETAINED_BOTS
     for idx in 0..super::MAX_RETAINED_BOTS {
         handle
-            .apply_config(&TelegramConfig {
+            .apply_config(&TelegramSourceConfig {
+                enabled: true,
                 bot_token: format!("{idx}:token_{idx}"),
                 user_id: 2002,
                 api_url: Some("http://127.0.0.1:9004".to_owned()),
@@ -306,7 +336,8 @@ fn runtime_handle_retains_origin_bots_across_token_switches_and_purges_on_clear(
 
     // Clearing bot_token purges all retained bots
     handle
-        .apply_config(&TelegramConfig {
+        .apply_config(&TelegramSourceConfig {
+            enabled: true,
             bot_token: String::new(),
             user_id: 2002,
             api_url: Some("http://127.0.0.1:9004".to_owned()),
@@ -613,7 +644,7 @@ async fn run_stays_idle_without_polling_when_bot_token_is_empty() {
 }
 
 async fn test_bot_runtime(
-    config: &TelegramConfig,
+    config: &TelegramSourceConfig,
 ) -> (TelegramRuntimeHandle, BotRuntime, TempStageRoot) {
     use sea_orm_migration::MigratorTrait;
 
@@ -743,7 +774,7 @@ async fn managed_runtime_idle_then_starts_reloads_and_returns_to_idle() {
     let (_me_b, poll_b) =
         mount_basic_telegram_mock(&mock_b, "222:token_b", Duration::from_millis(20)).await;
 
-    let (handle, runtime, _stage_root) = test_bot_runtime(&TelegramConfig::default()).await;
+    let (handle, runtime, _stage_root) = test_bot_runtime(&TelegramSourceConfig::default()).await;
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
         super::run_managed_with_options(
@@ -760,9 +791,23 @@ async fn managed_runtime_idle_then_starts_reloads_and_returns_to_idle() {
     assert!(mock_a.received_requests().await.unwrap().is_empty());
     assert!(mock_b.received_requests().await.unwrap().is_empty());
 
-    // Saving token_a launches polling on mock_a
+    // Non-empty token with enabled=false also stays idle without polling
     handle
-        .apply_config(&TelegramConfig {
+        .apply_config(&TelegramSourceConfig {
+            enabled: false,
+            bot_token: "111:token_a".to_owned(),
+            user_id: 1001,
+            api_url: Some(mock_a.uri()),
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(mock_a.received_requests().await.unwrap().is_empty());
+    assert!(handle.bot_for_origin(None).is_some());
+
+    // Saving enabled=true launches polling on mock_a
+    handle
+        .apply_config(&TelegramSourceConfig {
+            enabled: true,
             bot_token: "111:token_a".to_owned(),
             user_id: 1001,
             api_url: Some(mock_a.uri()),
@@ -774,7 +819,8 @@ async fn managed_runtime_idle_then_starts_reloads_and_returns_to_idle() {
 
     // Switching to token_b stops mock_a and launches mock_b
     handle
-        .apply_config(&TelegramConfig {
+        .apply_config(&TelegramSourceConfig {
+            enabled: true,
             bot_token: "222:token_b".to_owned(),
             user_id: 2002,
             api_url: Some(mock_b.uri()),
@@ -795,7 +841,8 @@ async fn managed_runtime_idle_then_starts_reloads_and_returns_to_idle() {
 
     // Clearing bot_token stops mock_b and returns to idle standby
     handle
-        .apply_config(&TelegramConfig {
+        .apply_config(&TelegramSourceConfig {
+            enabled: true,
             bot_token: String::new(),
             user_id: 2002,
             api_url: Some(mock_b.uri()),
@@ -875,7 +922,8 @@ async fn managed_runtime_forces_abort_when_old_poller_stalls_during_graceful_shu
     let (_new_me, new_poll) =
         mount_basic_telegram_mock(&mock_new, "222:fresh", Duration::from_millis(20)).await;
 
-    let (handle, runtime, _stage_root) = test_bot_runtime(&TelegramConfig {
+    let (handle, runtime, _stage_root) = test_bot_runtime(&TelegramSourceConfig {
+        enabled: true,
         bot_token: "111:stalled".to_owned(),
         user_id: 1001,
         api_url: Some(mock_stalled.uri()),
@@ -898,7 +946,8 @@ async fn managed_runtime_forces_abort_when_old_poller_stalls_during_graceful_shu
         .expect("old poller should enter stalled GetUpdates");
 
     handle
-        .apply_config(&TelegramConfig {
+        .apply_config(&TelegramSourceConfig {
+            enabled: true,
             bot_token: "222:fresh".to_owned(),
             user_id: 2002,
             api_url: Some(mock_new.uri()),
@@ -958,7 +1007,8 @@ async fn managed_runtime_replaces_retry_backoff_immediately_on_config_update() {
     let (ok_me, _ok_poll) =
         mount_basic_telegram_mock(&mock_ok, "222:ok", Duration::from_millis(20)).await;
 
-    let (handle, runtime, _stage_root) = test_bot_runtime(&TelegramConfig {
+    let (handle, runtime, _stage_root) = test_bot_runtime(&TelegramSourceConfig {
+        enabled: true,
         bot_token: "111:dead".to_owned(),
         user_id: 1001,
         api_url: Some(mock_fail.uri()),
@@ -983,7 +1033,8 @@ async fn managed_runtime_replaces_retry_backoff_immediately_on_config_update() {
     tokio::time::sleep(Duration::from_millis(20)).await;
 
     handle
-        .apply_config(&TelegramConfig {
+        .apply_config(&TelegramSourceConfig {
+            enabled: true,
             bot_token: "222:ok".to_owned(),
             user_id: 2002,
             api_url: Some(mock_ok.uri()),
@@ -1022,7 +1073,8 @@ async fn test_ingress_env(
     let event_bus = crate::infrastructure::event_bus::EventBus::new(db.clone());
     let notify_service =
         crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
-    let handle = TelegramRuntimeHandle::from_config(&TelegramConfig {
+    let handle = TelegramRuntimeHandle::from_config(&TelegramSourceConfig {
+        enabled: true,
         bot_token: bot_token.to_owned(),
         user_id,
         api_url: Some(api_url),

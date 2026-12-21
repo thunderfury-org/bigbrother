@@ -123,7 +123,7 @@ export function formatIntegrationCheckDetails(
   switch (details.kind) {
     case 'pan1':
       return [`UID: ${details.uid}`];
-    case 'openai': {
+    case 'llm': {
       const chips = [`模型: ${details.model}`];
       if (details.listed_models_count !== undefined) {
         chips.push(`可用列表: ${details.listed_models_count} 个`);
