@@ -168,8 +168,8 @@ textarea {
 
 /* ── Scrollbars ── */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-track {
@@ -178,11 +178,19 @@ textarea {
 
 ::-webkit-scrollbar-thumb {
   background: var(--color-bb-line-strong);
-  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--color-bb-subtle);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 /* ── Page chrome ── */
@@ -545,11 +553,13 @@ a.cell-title:hover {
 .data-table-wrap {
   position: relative;
   overflow-x: auto;
-  max-height: calc(100vh - 240px);
-  overflow-y: auto;
   background: var(--color-bb-surface);
   border: 1px solid var(--color-bb-line);
   border-radius: 10px;
+}
+
+.data-table-wrap::-webkit-scrollbar-track {
+  margin: 0 6px;
 }
 
 .data-table {
@@ -561,9 +571,6 @@ a.cell-title:hover {
 }
 
 .data-table thead th {
-  position: sticky;
-  top: 0;
-  z-index: 2;
   text-align: left;
   font-size: 12px;
   font-weight: 600;
@@ -632,7 +639,7 @@ a.cell-title:hover {
 }
 
 .data-table thead th.col-action {
-  z-index: 3;
+  z-index: 2;
   text-align: right;
   background: var(--color-bb-surface-subtle);
 }
@@ -917,7 +924,7 @@ a.cell-title:hover {
   transform: translate(-50%, -50%);
   width: min(480px, calc(100vw - 32px));
   max-height: 85vh;
-  overflow-y: auto;
+  overflow: hidden;
   padding: 24px;
   background: var(--color-bb-surface);
   border: 1px solid var(--color-bb-line);
@@ -933,6 +940,7 @@ a.cell-title:hover {
   display: flex;
   align-items: flex-start;
   gap: 12px;
+  flex-shrink: 0;
 }
 
 .ui-dialog-icon {
@@ -974,6 +982,11 @@ a.cell-title:hover {
 }
 
 .ui-dialog-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0 -8px;
+  padding: 0 8px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -985,6 +998,7 @@ a.cell-title:hover {
   justify-content: flex-end;
   gap: 8px;
   padding-top: 4px;
+  flex-shrink: 0;
 }
 
 .ui-menu-trigger {
@@ -1140,6 +1154,7 @@ a.cell-title:hover {
   padding: 18px 24px;
   border-bottom: 1px solid var(--color-bb-line);
   background: var(--color-bb-surface-subtle);
+  flex-shrink: 0;
 }
 
 .drawer-title {
@@ -1179,6 +1194,7 @@ a.cell-title:hover {
 
 .drawer-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 24px;
 }
@@ -1220,6 +1236,7 @@ a.cell-title:hover {
   padding: 18px 24px;
   border-bottom: 1px solid var(--color-bb-line);
   background: var(--color-bb-surface-subtle);
+  flex-shrink: 0;
 }
 
 .modal-title {
@@ -1231,8 +1248,13 @@ a.cell-title:hover {
 
 .modal-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 24px;
+}
+
+.modal-body::-webkit-scrollbar-track {
+  margin: 4px 0 8px;
 }
 
 @keyframes fade-in {
@@ -1308,6 +1330,10 @@ a.cell-title:hover {
   white-space: pre-wrap;
   word-break: break-all;
   color: var(--color-bb-ink-secondary);
+}
+
+.detail-json::-webkit-scrollbar-track {
+  margin: 0 4px;
 }
 
 .name-cell {

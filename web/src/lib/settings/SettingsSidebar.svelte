@@ -11,6 +11,7 @@
     type GroupIndicator,
     type SettingsGroupId,
   } from '../settingsState';
+  import { copyToClipboard } from '../clipboard';
   import { toasts } from '../toast.svelte';
 
   interface Props {
@@ -37,7 +38,7 @@
 
   async function copyPath() {
     try {
-      await navigator.clipboard.writeText(configPath);
+      await copyToClipboard(configPath);
       copied = true;
       toasts.success('已复制配置文件路径');
       setTimeout(() => {

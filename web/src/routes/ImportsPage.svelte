@@ -19,6 +19,7 @@
   import EmptyState from '../lib/ui/EmptyState.svelte';
   import ErrorState from '../lib/ui/ErrorState.svelte';
   import TextTooltip from '../lib/ui/TextTooltip.svelte';
+  import { copyToClipboard } from '../lib/clipboard';
   import { toasts } from '../lib/toast.svelte';
   import {
     formatCost,
@@ -157,14 +158,18 @@
     detail = null;
   }
 
-  function copyText(text: string) {
-    void navigator.clipboard.writeText(text).then(() => {
+  async function copyText(text: string) {
+    if (!text) return;
+    try {
+      await copyToClipboard(text);
       copiedLink = true;
       setTimeout(() => {
         copiedLink = false;
       }, 2000);
       toasts.success('已复制到剪贴板');
-    });
+    } catch {
+      toasts.error('复制失败，请手动复制');
+    }
   }
 
   function onRowKey(event: KeyboardEvent, id: number) {
@@ -458,7 +463,7 @@
                   type="button"
                   class="btn btn-ghost btn-sm"
                   style="min-height: 26px; padding: 2px 8px; font-size: 11px;"
-                  onclick={() => copyText(detail?.source ?? '')}
+                  onclick={() => void copyText(detail?.source ?? '')}
                 >
                   {#if copiedLink}
                     <Check size={12} />
