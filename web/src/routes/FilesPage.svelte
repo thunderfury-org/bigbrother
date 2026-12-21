@@ -27,6 +27,7 @@
   import EmptyState from '../lib/ui/EmptyState.svelte';
   import ErrorState from '../lib/ui/ErrorState.svelte';
   import TextTooltip from '../lib/ui/TextTooltip.svelte';
+  import { copyToClipboard } from '../lib/clipboard';
   import { toasts } from '../lib/toast.svelte';
   import { formatSize, statusLabel } from '../lib/importDisplay';
 
@@ -131,14 +132,17 @@
     selectedIds = new Set();
   }
 
-  function copyHash(item: FileSearchItem) {
-    void navigator.clipboard.writeText(item.hash_value).then(() => {
+  async function copyHash(item: FileSearchItem) {
+    try {
+      await copyToClipboard(item.hash_value);
       copiedHashId = item.id;
       setTimeout(() => {
         if (copiedHashId === item.id) copiedHashId = null;
       }, 1800);
       toasts.success('已复制完整哈希值');
-    });
+    } catch {
+      toasts.error('复制失败，请手动复制哈希值');
+    }
   }
 
   function fileLabel(item: FileSearchItem): string {
@@ -401,7 +405,7 @@
                   <button
                     type="button"
                     class="hash-copy-btn"
-                    onclick={() => copyHash(item)}
+                    onclick={() => void copyHash(item)}
                     aria-label="复制完整哈希"
                     title="复制完整哈希"
                   >

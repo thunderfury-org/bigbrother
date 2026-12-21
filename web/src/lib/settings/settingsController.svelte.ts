@@ -1,4 +1,5 @@
 import { tick } from 'svelte';
+import { copyToClipboard } from '../clipboard';
 import {
   clearDriveAuthCache,
   createDrive,
@@ -381,7 +382,7 @@ export function createSettingsController() {
   async function copyMobileConfigPath() {
     if (!config) return;
     try {
-      await navigator.clipboard.writeText(config.config_path);
+      await copyToClipboard(config.config_path);
       mobilePathCopied = true;
       toasts.success('已复制配置文件路径');
       setTimeout(() => {

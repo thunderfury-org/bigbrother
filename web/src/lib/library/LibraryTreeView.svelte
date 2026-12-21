@@ -438,7 +438,7 @@
 
   .delete-confirm-list {
     margin: 0;
-    padding: 0;
+    padding: 0 4px 0 0;
     list-style: none;
     display: flex;
     flex-direction: column;

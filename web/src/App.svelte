@@ -259,6 +259,16 @@
     .nav-links {
       overflow-x: auto;
       justify-content: flex-start;
+      scrollbar-width: none;
+    }
+
+    .nav-links::-webkit-scrollbar {
+      display: none;
+    }
+
+    :global(.nav-link) {
+      white-space: nowrap;
+      flex-shrink: 0;
     }
   }
 </style>

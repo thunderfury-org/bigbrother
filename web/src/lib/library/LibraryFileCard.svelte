@@ -12,6 +12,7 @@
     type LibraryFileDetailView,
     type PlaybackProbeResult,
   } from '../api';
+  import { copyToClipboard } from '../clipboard';
   import { formatSize } from '../importDisplay';
   import { driveProviderLabel } from '../settingsState';
   import { toasts } from '../toast.svelte';
@@ -46,9 +47,7 @@
   async function copyPlaybackUrl() {
     if (!file.playback_url) return;
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(file.playback_url);
-      }
+      await copyToClipboard(file.playback_url);
       copied = true;
       toasts.success('已复制播放链接');
       setTimeout(() => {
