@@ -22,6 +22,11 @@ impl CommunityCatalog for Pan1CommunityCatalog {
     async fn search_threads(&self, keyword: &str, limit: u64) -> AppResult<Vec<CommunityThread>> {
         let client = self.client.snapshot();
         let base_url = client.base_url();
+        if base_url.trim().is_empty() {
+            return Err(AppError::InvalidParameter(
+                "未配置或未启用 123 分享社区站点，请在系统设置中启用来源站点".into(),
+            ));
+        }
         let url = search_url(&base_url, keyword);
         let html = client.get_html(&url).await?;
         let mut threads = parse_search_html(&html, &base_url);
@@ -34,11 +39,16 @@ impl CommunityCatalog for Pan1CommunityCatalog {
     async fn share_urls_for_thread(&self, tid: i64) -> AppResult<CommunityThreadShares> {
         let client = self.client.snapshot();
         let base_url = client.base_url();
+        if base_url.trim().is_empty() {
+            return Err(AppError::InvalidParameter(
+                "未配置或未启用 123 分享社区站点，请在系统设置中启用来源站点".into(),
+            ));
+        }
         let html = client.get_html(&thread_url(&base_url, tid)).await?;
         let mut page = parse_thread_html(&html, tid, &base_url);
         if !page.logged_in {
             return Err(AppError::Unauthorized(
-                "123panfx.com 未登录，请在 config.yaml 填写 pan1.cookie".into(),
+                "123panfx.com 未登录，请在系统设置填写社区站点 Cookie".into(),
             ));
         }
 

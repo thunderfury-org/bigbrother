@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock as StdRwLock};
 
 use axum::{
     Router,
@@ -10,13 +10,17 @@ use axum::{
 };
 use futures::future::BoxFuture;
 use reqwest::Url;
-use tracing::error;
+use tracing::{error, info, warn};
 
 use crate::{
     application::emby_proxy::BigbrotherStrmMatcher,
     domain::library::StrmTarget,
     error::{AppError, AppResult},
-    interface::runtime::MediaDownloadUrlService,
+    interface::{
+        cli::config::AppConfig,
+        config_coordinator::{ConfigReloadHandler, EditableSection},
+        runtime::MediaDownloadUrlService,
+    },
 };
 
 pub(crate) trait DownloadUrlResolver: Send + Sync {
@@ -48,9 +52,14 @@ impl DownloadUrlResolver for DbFirstDownloadUrlResolver {
 }
 
 #[derive(Clone)]
-pub(crate) struct EmbyProxyContext {
+struct EmbyUpstreamSnapshot {
     upstream_base_url: Url,
     api_key: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct EmbyProxyContext {
+    upstream: Arc<StdRwLock<EmbyUpstreamSnapshot>>,
     client: reqwest::Client,
     matcher: BigbrotherStrmMatcher,
     resolver: Arc<dyn DownloadUrlResolver>,
@@ -64,10 +73,7 @@ impl EmbyProxyContext {
         strm_path_prefix: String,
         resolver: impl DownloadUrlResolver + 'static,
     ) -> AppResult<Self> {
-        let upstream_base_url =
-            Url::parse(upstream_base_url.trim_end_matches('/')).map_err(|err| {
-                AppError::InvalidParameter(format!("invalid emby upstream url: {err}"))
-            })?;
+        let upstream_base_url = parse_upstream_url(&upstream_base_url)?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_gzip()
@@ -79,13 +85,64 @@ impl EmbyProxyContext {
             })?;
 
         Ok(Self {
-            upstream_base_url,
-            api_key,
+            upstream: Arc::new(StdRwLock::new(EmbyUpstreamSnapshot {
+                upstream_base_url,
+                api_key,
+            })),
             client,
             matcher: BigbrotherStrmMatcher::new(advertise_base_url, strm_path_prefix),
             resolver: Arc::new(resolver),
         })
     }
+
+    fn read_upstream(&self) -> EmbyUpstreamSnapshot {
+        self.upstream
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn update_upstream(
+        &self,
+        upstream_base_url: &str,
+        api_key: Option<&str>,
+    ) -> AppResult<()> {
+        let parsed = parse_upstream_url(upstream_base_url)?;
+        let mut guard = self
+            .upstream
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.upstream_base_url = parsed;
+        guard.api_key = api_key.map(str::to_owned);
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl ConfigReloadHandler for EmbyProxyContext {
+    async fn on_section_updated(
+        &self,
+        section: EditableSection,
+        _previous: &AppConfig,
+        current: &AppConfig,
+    ) {
+        if section != EditableSection::MediaEmby {
+            return;
+        }
+        let Some(server_url) = current.media.emby.get_server_url() else {
+            return;
+        };
+        if let Err(err) = self.update_upstream(&server_url, current.media.emby.get_api_key()) {
+            warn!("Failed to reload Emby proxy upstream config: {err}");
+        } else {
+            info!("Reloaded Emby proxy upstream URL and API key");
+        }
+    }
+}
+
+fn parse_upstream_url(raw: &str) -> AppResult<Url> {
+    Url::parse(raw.trim_end_matches('/'))
+        .map_err(|err| AppError::InvalidParameter(format!("invalid emby upstream url: {err}")))
 }
 
 pub(crate) fn new_router(ctx: EmbyProxyContext) -> Router {
@@ -246,7 +303,8 @@ async fn fetch_item_media_sources(
     item_id: &str,
     request_auth_query: Option<(&str, &str)>,
 ) -> AppResult<serde_json::Value> {
-    let mut url = ctx.upstream_base_url.clone();
+    let upstream = ctx.read_upstream();
+    let mut url = upstream.upstream_base_url;
     url.set_path("/Items");
     url.set_query(None);
     {
@@ -254,7 +312,7 @@ async fn fetch_item_media_sources(
         query.append_pair("Ids", item_id);
         query.append_pair("Limit", "1");
         query.append_pair("Fields", "Path,MediaSources");
-        if let Some(api_key) = ctx.api_key.as_deref() {
+        if let Some(api_key) = upstream.api_key.as_deref() {
             query.append_pair("api_key", api_key);
         } else if let Some((key, value)) = request_auth_query {
             query.append_pair(key, value);
@@ -360,7 +418,8 @@ async fn send_upstream_request(
     uri: Uri,
     body: Bytes,
 ) -> AppResult<reqwest::Response> {
-    let upstream = build_upstream_url(&ctx.upstream_base_url, &uri)?;
+    let upstream = ctx.read_upstream();
+    let upstream = build_upstream_url(&upstream.upstream_base_url, &uri)?;
 
     let mut request = ctx.client.request(method, upstream);
     let connection_headers = connection_header_tokens(&headers);

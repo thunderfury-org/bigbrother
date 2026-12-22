@@ -11,7 +11,7 @@ use crate::{
     error::{AppError, AppResult},
     infrastructure::event_bus::EventBus,
     interface::{
-        cli::config::{AppConfig, TelegramConfig},
+        cli::config::{AppConfig, TelegramSourceConfig},
         config_coordinator::{ConfigReloadHandler, EditableSection},
         runtime::NotifyService,
     },
@@ -47,6 +47,7 @@ enum SourceHandling {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TelegramConfigKey {
+    enabled: bool,
     bot_token: String,
     user_id: i64,
     api_url: Option<String>,
@@ -92,7 +93,7 @@ impl TelegramRuntimeSnapshot {
         }
     }
 
-    pub(crate) fn from_config(config: &TelegramConfig) -> AppResult<Self> {
+    pub(crate) fn from_config(config: &TelegramSourceConfig) -> AppResult<Self> {
         let authorized_user_id = u64::try_from(config.user_id)
             .map(UserId)
             .map_err(|_| AppError::InvalidParameter("invalid telegram user id".to_owned()))?;
@@ -130,6 +131,7 @@ impl TelegramRuntimeSnapshot {
 
         Ok(Self::from_parts(
             TelegramConfigKey {
+                enabled: config.enabled,
                 bot_token: trimmed_token,
                 user_id: config.user_id,
                 api_url,
@@ -139,8 +141,17 @@ impl TelegramRuntimeSnapshot {
         ))
     }
 
+    #[cfg(test)]
     pub(crate) fn bot(&self) -> Option<teloxide::Bot> {
         self.bot.clone()
+    }
+
+    pub(crate) fn polling_bot(&self) -> Option<teloxide::Bot> {
+        if self.key.enabled {
+            self.bot.clone()
+        } else {
+            None
+        }
     }
 
     pub(crate) fn bot_for_origin(&self, origin_bot_key: Option<&str>) -> Option<teloxide::Bot> {
@@ -196,7 +207,7 @@ pub(crate) struct TelegramRuntimeHandle {
 }
 
 impl TelegramRuntimeHandle {
-    pub(crate) fn from_config(config: &TelegramConfig) -> AppResult<Self> {
+    pub(crate) fn from_config(config: &TelegramSourceConfig) -> AppResult<Self> {
         let snapshot = TelegramRuntimeSnapshot::from_config(config)?;
         let (state_tx, _) = tokio::sync::watch::channel(snapshot);
         Ok(Self {
@@ -211,9 +222,11 @@ impl TelegramRuntimeHandle {
         let authorized_user_id = u64::try_from(user_id)
             .map(UserId)
             .expect("valid test telegram user id");
-        let bot = (!bot_token.is_empty()).then_some(bot);
+        let enabled = !bot_token.is_empty();
+        let bot = enabled.then_some(bot);
         let snapshot = TelegramRuntimeSnapshot::from_parts(
             TelegramConfigKey {
+                enabled,
                 bot_token,
                 user_id,
                 api_url,
@@ -239,7 +252,7 @@ impl TelegramRuntimeHandle {
         self.state_tx.borrow().sender_target()
     }
 
-    pub(crate) fn apply_config(&self, config: &TelegramConfig) -> AppResult<bool> {
+    pub(crate) fn apply_config(&self, config: &TelegramSourceConfig) -> AppResult<bool> {
         let mut next = TelegramRuntimeSnapshot::from_config(config)?;
         let changed = self.state_tx.send_if_modified(|current| {
             if *current == next {
@@ -266,13 +279,13 @@ impl ConfigReloadHandler for TelegramRuntimeHandle {
         _previous: &AppConfig,
         current: &AppConfig,
     ) {
-        if section != EditableSection::Telegram {
+        if section != EditableSection::SourcesTelegram {
             return;
         }
-        match self.apply_config(&current.telegram) {
-            Ok(true) => info!("Reloaded Telegram runtime configuration"),
+        match self.apply_config(&current.sources.telegram) {
+            Ok(true) => info!("Reloaded Telegram inbound source configuration"),
             Ok(false) => {}
-            Err(err) => error!("Failed to reload Telegram runtime configuration: {err}"),
+            Err(err) => error!("Failed to reload Telegram inbound source configuration: {err}"),
         }
     }
 }
@@ -365,8 +378,10 @@ async fn run_managed_with_options(
         }
 
         let current = config_rx.borrow_and_update().clone();
-        let Some(bot) = current.bot() else {
-            info!("Telegram bot_token is empty; Telegram runtime staying idle");
+        let Some(bot) = current.polling_bot() else {
+            info!(
+                "Telegram inbound source is disabled or bot_token is empty; polling staying idle"
+            );
             tokio::select! {
                 res = config_rx.changed() => {
                     if res.is_err() {

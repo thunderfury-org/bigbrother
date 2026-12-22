@@ -36,7 +36,7 @@ struct IntegrationCheckErrorResponse {
 impl From<&IntegrationCheckOutcome> for IntegrationCheckView {
     fn from(value: &IntegrationCheckOutcome) -> Self {
         Self {
-            target: value.target,
+            target: value.target.clone(),
             ok: value.ok,
             checked_at: value.checked_at,
             message: value.message.clone(),
@@ -64,7 +64,38 @@ pub(super) async fn test_integration(
         }
     };
 
-    match service.test_connection(parsed_target).await {
+    run_integration_check(service, parsed_target).await
+}
+
+pub(super) async fn test_source_site(
+    State(ctx): State<ConsoleContext>,
+    Path(site_id): Path<String>,
+) -> Response {
+    let Some(service) = ctx.integration_check.as_ref() else {
+        return unavailable();
+    };
+    run_integration_check(service, IntegrationTarget::SourceSite { site_id }).await
+}
+
+pub(super) async fn test_notification_channel(
+    State(ctx): State<ConsoleContext>,
+    Path(channel_id): Path<String>,
+) -> Response {
+    let Some(service) = ctx.integration_check.as_ref() else {
+        return unavailable();
+    };
+    run_integration_check(
+        service,
+        IntegrationTarget::NotificationChannel { channel_id },
+    )
+    .await
+}
+
+async fn run_integration_check(
+    service: &crate::application::integration_check::IntegrationCheckService,
+    target: IntegrationTarget,
+) -> Response {
+    match service.test_connection(target).await {
         Ok(outcome) => json_response(StatusCode::OK, &IntegrationCheckView::from(&outcome)),
         Err(failure) => failure_response(&failure),
     }

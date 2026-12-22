@@ -4,27 +4,36 @@ use std::path::PathBuf;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::domain::drive::DriveProviderKind;
-use crate::error::AppError;
+use crate::error::{AppError, AppResult};
 
 pub(crate) const DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL: &str = "https://api.oplist.org";
 pub(crate) const DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL: &str =
     "http://api.extscreen.com/quarkdrive";
+pub(crate) const DEFAULT_PAN1_BASE_URL: &str = "https://123panfx.com";
+pub(crate) const DEFAULT_PAN1_REPLY_MESSAGE: &str = "感谢分享,太棒了！";
 pub(crate) const DEFAULT_DRIVE_PRIORITY: i32 = 100;
+
+const LEGACY_TOP_LEVEL_KEYS: &[(&str, &str)] = &[
+    ("pan1", "sources.sites"),
+    ("pan115", "sources.parsers.pan115"),
+    ("telegram", "sources.telegram 与 notifications"),
+    ("tmdb", "metadata.tmdb"),
+    ("openai", "metadata.llm"),
+    ("library", "media.local_path"),
+    ("media_server", "media.server"),
+    ("emby", "media.emby"),
+    ("emby_proxy", "media.emby.proxy"),
+];
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub(crate) struct AppConfig {
-    pub media_server: MediaServerConfig,
-    pub emby: EmbyConfig,
-    pub emby_proxy: EmbyProxyConfig,
-    pub console: ConsoleConfig,
-    pub pan115: Pan115Config,
     pub drives: Vec<DriveConfig>,
-    pub pan1: Pan1Config,
-    pub tmdb: TmdbConfig,
-    pub openai: OpenaiConfig,
-    pub telegram: TelegramConfig,
-    pub library: LibraryConfig,
+    pub sources: SourcesConfig,
+    pub notifications: Vec<NotificationChannelConfig>,
+    pub metadata: MetadataConfig,
+    pub media: MediaConfig,
+    pub console: ConsoleConfig,
 }
 
 impl AppConfig {
@@ -39,6 +48,17 @@ impl AppConfig {
             b.priority.cmp(&a.priority).then_with(|| idx_a.cmp(idx_b))
         });
         enabled.into_iter().map(|(_, drive)| drive).collect()
+    }
+
+    // ADR-0010 interim boundary: community search/unlock runtime currently dispatches to a
+    // single active Pan1 site while multi-site schema & CRUD are rolled out first. Follow-up
+    // increment will introduce a site-aware community catalog/dispatch adapter keyed by site_id.
+    pub fn active_pan1_site(&self) -> Option<&Pan1SiteConfig> {
+        self.sources
+            .sites
+            .iter()
+            .filter(|site| site.enabled)
+            .find_map(|site| site.pan1())
     }
 }
 
@@ -281,7 +301,7 @@ pub(crate) fn normalize_remote_path(raw: &str) -> String {
     trimmed.trim_end_matches('/').to_owned()
 }
 
-pub(crate) fn is_valid_drive_id(id: &str) -> bool {
+pub(crate) fn is_valid_instance_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id != "reorder"
@@ -293,7 +313,7 @@ pub(crate) fn is_valid_drive_id(id: &str) -> bool {
 pub(crate) fn validate_drives_config(drives: &[DriveConfig]) -> Result<(), String> {
     let mut seen_ids = HashSet::new();
     for (idx, drive) in drives.iter().enumerate() {
-        if !is_valid_drive_id(&drive.id) {
+        if !is_valid_instance_id(&drive.id) {
             return Err(format!(
                 "drives[{idx}].id '{}' is invalid (must be 1..=64 ASCII [a-zA-Z0-9_-] and not 'reorder')",
                 drive.id
@@ -327,8 +347,426 @@ pub(crate) fn validate_drives_config(drives: &[DriveConfig]) -> Result<(), Strin
     Ok(())
 }
 
+// ── Sources ──
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
+pub struct SourcesConfig {
+    pub telegram: TelegramSourceConfig,
+    pub sites: Vec<SourceSiteConfig>,
+    pub parsers: SourceParsersConfig,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
+pub struct TelegramSourceConfig {
+    pub enabled: bool,
+    pub bot_token: String,
+    pub user_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_url: Option<String>,
+}
+
+impl TelegramSourceConfig {
+    #[cfg(test)]
+    pub fn is_polling_active(&self) -> bool {
+        self.enabled && !self.bot_token.trim().is_empty()
+    }
+
+    pub fn get_api_url(&self) -> Option<&str> {
+        self.api_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceSiteProviderKind {
+    Pan1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceSiteConfig {
+    pub id: String,
+    pub name: String,
+    pub provider: SourceSiteProviderKind,
+    pub enabled: bool,
+    pub settings: SourceSiteSettings,
+}
+
+impl SourceSiteConfig {
+    pub fn pan1(&self) -> Option<&Pan1SiteConfig> {
+        match &self.settings {
+            SourceSiteSettings::Pan1(cfg) => Some(cfg),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceSiteSettings {
+    Pan1(Pan1SiteConfig),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pan1SiteConfig {
+    pub base_url: String,
+    pub cookie: String,
+    pub reply_message: String,
+}
+
+impl Default for Pan1SiteConfig {
+    fn default() -> Self {
+        Self {
+            base_url: DEFAULT_PAN1_BASE_URL.to_owned(),
+            cookie: String::new(),
+            reply_message: DEFAULT_PAN1_REPLY_MESSAGE.to_owned(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
+struct RawSourceSiteConfig {
+    id: String,
+    name: String,
+    provider: Option<SourceSiteProviderKind>,
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cookie: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply_message: Option<String>,
+}
+
+impl Default for RawSourceSiteConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            provider: None,
+            enabled: true,
+            base_url: None,
+            cookie: None,
+            reply_message: None,
+        }
+    }
+}
+
+impl Serialize for SourceSiteConfig {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut raw = RawSourceSiteConfig {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            provider: Some(self.provider),
+            enabled: self.enabled,
+            base_url: None,
+            cookie: None,
+            reply_message: None,
+        };
+        match &self.settings {
+            SourceSiteSettings::Pan1(cfg) => {
+                raw.base_url = Some(cfg.base_url.clone());
+                raw.cookie = Some(cfg.cookie.clone());
+                raw.reply_message = Some(cfg.reply_message.clone());
+            }
+        }
+        raw.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SourceSiteConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawSourceSiteConfig::deserialize(deserializer)?;
+        let provider = raw
+            .provider
+            .ok_or_else(|| serde::de::Error::missing_field("provider"))?;
+        let id = raw.id.trim().to_owned();
+        let name = if raw.name.trim().is_empty() {
+            id.clone()
+        } else {
+            raw.name.trim().to_owned()
+        };
+        let settings = match provider {
+            SourceSiteProviderKind::Pan1 => SourceSiteSettings::Pan1(Pan1SiteConfig {
+                base_url: normalized_url(raw.base_url.as_deref())
+                    .unwrap_or_else(|| DEFAULT_PAN1_BASE_URL.to_owned()),
+                cookie: raw.cookie.unwrap_or_default().trim().to_owned(),
+                reply_message: raw
+                    .reply_message
+                    .unwrap_or_else(|| DEFAULT_PAN1_REPLY_MESSAGE.to_owned())
+                    .trim()
+                    .to_owned(),
+            }),
+        };
+
+        Ok(Self {
+            id,
+            name,
+            provider,
+            enabled: raw.enabled,
+            settings,
+        })
+    }
+}
+
+pub(crate) fn validate_source_sites_config(sites: &[SourceSiteConfig]) -> Result<(), String> {
+    let mut seen_ids = HashSet::new();
+    for (idx, site) in sites.iter().enumerate() {
+        if !is_valid_instance_id(&site.id) {
+            return Err(format!(
+                "sources.sites[{idx}].id '{}' is invalid (must be 1..=64 ASCII [a-zA-Z0-9_-] and not 'reorder')",
+                site.id
+            ));
+        }
+        if !seen_ids.insert(site.id.as_str()) {
+            return Err(format!(
+                "duplicate site id '{}' in sources.sites config",
+                site.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
+pub struct SourceParsersConfig {
+    pub pan115: Pan115ParserConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
+pub struct Pan115ParserConfig {
+    pub request_interval_ms: u64,
+}
+
+impl Default for Pan115ParserConfig {
+    fn default() -> Self {
+        Self {
+            request_interval_ms: 1500,
+        }
+    }
+}
+
+impl Pan115ParserConfig {
+    pub fn get_request_interval_ms(&self) -> u64 {
+        self.request_interval_ms
+    }
+}
+
+// ── Notifications ──
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationProviderKind {
+    Telegram,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationChannelConfig {
+    pub id: String,
+    pub name: String,
+    pub provider: NotificationProviderKind,
+    pub enabled: bool,
+    pub settings: NotificationProviderSettings,
+}
+
+impl NotificationChannelConfig {
+    pub fn telegram(&self) -> Option<&TelegramNotificationConfig> {
+        match &self.settings {
+            NotificationProviderSettings::Telegram(cfg) => Some(cfg),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotificationProviderSettings {
+    Telegram(TelegramNotificationConfig),
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TelegramNotificationConfig {
+    pub use_source_bot: bool,
+    pub bot_token: String,
+    pub chat_id: i64,
+    pub api_url: Option<String>,
+}
+
+impl TelegramNotificationConfig {
+    pub fn get_api_url(&self) -> Option<&str> {
+        self.api_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default, rename_all = "snake_case")]
+struct RawNotificationChannelConfig {
+    id: String,
+    name: String,
+    provider: Option<NotificationProviderKind>,
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    use_source_bot: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bot_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_url: Option<String>,
+}
+
+impl Default for RawNotificationChannelConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            provider: None,
+            enabled: true,
+            use_source_bot: None,
+            bot_token: None,
+            chat_id: None,
+            api_url: None,
+        }
+    }
+}
+
+impl Serialize for NotificationChannelConfig {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut raw = RawNotificationChannelConfig {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            provider: Some(self.provider),
+            enabled: self.enabled,
+            use_source_bot: None,
+            bot_token: None,
+            chat_id: None,
+            api_url: None,
+        };
+        match &self.settings {
+            NotificationProviderSettings::Telegram(cfg) => {
+                raw.use_source_bot = Some(cfg.use_source_bot);
+                raw.bot_token = Some(cfg.bot_token.clone());
+                raw.chat_id = Some(cfg.chat_id);
+                raw.api_url = cfg.get_api_url().map(str::to_owned);
+            }
+        }
+        raw.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for NotificationChannelConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawNotificationChannelConfig::deserialize(deserializer)?;
+        let provider = raw
+            .provider
+            .ok_or_else(|| serde::de::Error::missing_field("provider"))?;
+        let id = raw.id.trim().to_owned();
+        let name = if raw.name.trim().is_empty() {
+            id.clone()
+        } else {
+            raw.name.trim().to_owned()
+        };
+        let settings = match provider {
+            NotificationProviderKind::Telegram => {
+                NotificationProviderSettings::Telegram(TelegramNotificationConfig {
+                    use_source_bot: raw.use_source_bot.unwrap_or(false),
+                    bot_token: raw.bot_token.unwrap_or_default().trim().to_owned(),
+                    chat_id: raw.chat_id.unwrap_or(0),
+                    api_url: normalized_url(raw.api_url.as_deref()),
+                })
+            }
+        };
+
+        Ok(Self {
+            id,
+            name,
+            provider,
+            enabled: raw.enabled,
+            settings,
+        })
+    }
+}
+
+pub(crate) fn validate_notifications_config(
+    channels: &[NotificationChannelConfig],
+) -> Result<(), String> {
+    let mut seen_ids = HashSet::new();
+    for (idx, channel) in channels.iter().enumerate() {
+        if !is_valid_instance_id(&channel.id) {
+            return Err(format!(
+                "notifications[{idx}].id '{}' is invalid (must be 1..=64 ASCII [a-zA-Z0-9_-] and not 'reorder')",
+                channel.id
+            ));
+        }
+        if !seen_ids.insert(channel.id.as_str()) {
+            return Err(format!(
+                "duplicate channel id '{}' in notifications config",
+                channel.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ── Metadata ──
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
+pub struct MetadataConfig {
+    pub tmdb: TmdbConfig,
+    pub llm: LlmConfig,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
+pub struct TmdbConfig {
+    pub api_key: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
+pub struct LlmConfig {
+    pub api_key: String,
+    pub base_url: String,
+    pub model: String,
+}
+
+impl LlmConfig {
+    pub fn is_configured(&self) -> bool {
+        !self.api_key.is_empty() && !self.base_url.is_empty() && !self.model.is_empty()
+    }
+}
+
+// ── Media ──
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
+pub struct MediaConfig {
+    pub local_path: String,
+    pub server: MediaServerConfig,
+    pub emby: EmbyConfig,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct MediaServerConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
@@ -341,39 +779,44 @@ pub struct MediaServerConfig {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct EmbyConfig {
-    pub enable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    pub notify: EmbyNotifyConfig,
+    pub proxy: EmbyProxyConfig,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
+pub struct EmbyNotifyConfig {
+    pub enable: bool,
     pub path_mapping: EmbyPathMappingConfig,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct EmbyPathMappingConfig {
     pub local_prefix: String,
     pub emby_prefix: String,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct EmbyProxyConfig {
     pub enable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub upstream_base_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub api_key: Option<String>,
 }
 
+// ── Console ──
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
 pub struct ConsoleConfig {
     pub enable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -392,80 +835,37 @@ impl Default for ConsoleConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
-pub struct Pan115Config {
-    pub request_interval_ms: u64,
-}
+// ── Manager & Parsing ──
 
-impl Default for Pan115Config {
-    fn default() -> Self {
-        Self {
-            request_interval_ms: 1500,
+pub(crate) fn parse_app_config_yaml(raw: &str) -> AppResult<AppConfig> {
+    if raw.trim().is_empty() {
+        return Ok(AppConfig::default());
+    }
+
+    let value: serde_yaml::Value = serde_yaml::from_str(raw)
+        .map_err(|e| AppError::InvalidParameter(format!("parse config file error, {e}")))?;
+
+    if let serde_yaml::Value::Mapping(map) = &value {
+        let mut found_legacy = Vec::new();
+        for (legacy_key, target_path) in LEGACY_TOP_LEVEL_KEYS {
+            if map.contains_key(serde_yaml::Value::String((*legacy_key).to_owned())) {
+                found_legacy.push(format!("{legacy_key} -> {target_path}"));
+            }
+        }
+        if !found_legacy.is_empty() {
+            return Err(AppError::InvalidParameter(format!(
+                "检测到旧版平铺 config.yaml 顶级配置键，请按新版功能聚合结构迁移后重启（参考 ADR-0010）：{}",
+                found_legacy.join("; ")
+            )));
         }
     }
-}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
-pub struct Pan1Config {
-    pub base_url: String,
-    pub cookie: String,
-    pub reply_message: String,
-}
-
-impl Default for Pan1Config {
-    fn default() -> Self {
-        Self {
-            base_url: "https://123panfx.com".to_string(),
-            cookie: String::new(),
-            reply_message: "感谢分享,太棒了！".to_string(),
-        }
-    }
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
-pub struct LibraryConfig {
-    pub local_path: String,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
-pub struct TelegramConfig {
-    pub bot_token: String,
-    pub user_id: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub api_url: Option<String>,
-}
-
-impl TelegramConfig {
-    pub fn get_api_url(&self) -> Option<&str> {
-        self.api_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|url| !url.is_empty())
-    }
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
-pub struct TmdbConfig {
-    pub api_key: String,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
-pub struct OpenaiConfig {
-    pub api_key: String,
-    pub base_url: String,
-    pub model: String,
-}
-
-impl OpenaiConfig {
-    pub fn is_configured(&self) -> bool {
-        !self.api_key.is_empty() && !self.base_url.is_empty() && !self.model.is_empty()
-    }
+    let config: AppConfig = serde_yaml::from_value(value)
+        .map_err(|e| AppError::InvalidParameter(format!("parse config file error, {e}")))?;
+    validate_drives_config(&config.drives).map_err(AppError::InvalidParameter)?;
+    validate_source_sites_config(&config.sources.sites).map_err(AppError::InvalidParameter)?;
+    validate_notifications_config(&config.notifications).map_err(AppError::InvalidParameter)?;
+    Ok(config)
 }
 
 #[derive(Default)]
@@ -487,16 +887,16 @@ impl Manager {
         format!("{}/db", self.data_dir.as_str())
     }
 
+    pub fn get_media_config(&self) -> &MediaConfig {
+        &self.app_config.media
+    }
+
     pub fn get_media_server_config(&self) -> &MediaServerConfig {
-        &self.app_config.media_server
+        &self.app_config.media.server
     }
 
     pub fn get_emby_config(&self) -> &EmbyConfig {
-        &self.app_config.emby
-    }
-
-    pub fn get_emby_proxy_config(&self) -> &EmbyProxyConfig {
-        &self.app_config.emby_proxy
+        &self.app_config.media.emby
     }
 
     pub fn get_console_config(&self) -> &ConsoleConfig {
@@ -507,28 +907,30 @@ impl Manager {
         &self.app_config.drives
     }
 
-    pub fn get_pan1_config(&self) -> &Pan1Config {
-        &self.app_config.pan1
+    #[cfg(test)]
+    pub fn get_sources_config(&self) -> &SourcesConfig {
+        &self.app_config.sources
     }
 
-    pub fn get_pan115_config(&self) -> &Pan115Config {
-        &self.app_config.pan115
+    pub fn get_pan115_parser_config(&self) -> &Pan115ParserConfig {
+        &self.app_config.sources.parsers.pan115
+    }
+
+    #[cfg(test)]
+    pub fn get_notifications(&self) -> &[NotificationChannelConfig] {
+        &self.app_config.notifications
     }
 
     pub fn get_tmdb_config(&self) -> &TmdbConfig {
-        &self.app_config.tmdb
+        &self.app_config.metadata.tmdb
     }
 
-    pub fn get_openai_config(&self) -> &OpenaiConfig {
-        &self.app_config.openai
+    pub fn get_llm_config(&self) -> &LlmConfig {
+        &self.app_config.metadata.llm
     }
 
-    pub fn get_telegram_config(&self) -> &TelegramConfig {
-        &self.app_config.telegram
-    }
-
-    pub fn get_library_config(&self) -> &LibraryConfig {
-        &self.app_config.library
+    pub fn get_telegram_source_config(&self) -> &TelegramSourceConfig {
+        &self.app_config.sources.telegram
     }
 
     pub fn config_file_path(&self) -> PathBuf {
@@ -560,11 +962,8 @@ impl TryFrom<&str> for Manager {
             });
         }
 
-        let config: AppConfig = serde_yaml::from_str(
-            std::fs::read_to_string(config_file.as_str())?.as_str(),
-        )
-        .map_err(|e| AppError::InvalidParameter(format!("parse config file error, {}", e)))?;
-        validate_drives_config(&config.drives).map_err(AppError::InvalidParameter)?;
+        let raw = std::fs::read_to_string(config_file.as_str())?;
+        let config = parse_app_config_yaml(&raw)?;
 
         Ok(Self {
             data_dir: data_dir.to_owned(),
@@ -626,8 +1025,12 @@ impl MediaServerConfig {
 }
 
 impl EmbyConfig {
-    pub fn is_enabled(&self) -> bool {
-        self.enable
+    pub fn is_notify_enabled(&self) -> bool {
+        self.notify.enable
+    }
+
+    pub fn is_proxy_enabled(&self) -> bool {
+        self.proxy.enable
     }
 
     pub fn get_server_url(&self) -> Option<String> {
@@ -639,19 +1042,15 @@ impl EmbyConfig {
     }
 
     pub fn get_local_prefix(&self) -> &str {
-        self.path_mapping.local_prefix.as_str()
+        self.notify.path_mapping.local_prefix.as_str()
     }
 
     pub fn get_emby_prefix(&self) -> &str {
-        self.path_mapping.emby_prefix.as_str()
+        self.notify.path_mapping.emby_prefix.as_str()
     }
 }
 
 impl EmbyProxyConfig {
-    pub fn is_enabled(&self) -> bool {
-        self.enable
-    }
-
     pub fn get_host(&self) -> &str {
         normalized_or_default(self.host.as_deref(), "0.0.0.0")
     }
@@ -662,14 +1061,6 @@ impl EmbyProxyConfig {
 
     pub fn get_addr(&self) -> String {
         format!("{}:{}", self.get_host(), self.get_port())
-    }
-
-    pub fn get_upstream_base_url(&self) -> Option<String> {
-        normalized_url(self.upstream_base_url.as_deref())
-    }
-
-    pub fn get_api_key(&self) -> Option<&str> {
-        trimmed_non_empty(self.api_key.as_deref())
     }
 }
 
@@ -688,12 +1079,6 @@ impl ConsoleConfig {
 
     pub fn get_addr(&self) -> String {
         format!("{}:{}", self.get_host(), self.get_port())
-    }
-}
-
-impl Pan115Config {
-    pub fn get_request_interval_ms(&self) -> u64 {
-        self.request_interval_ms
     }
 }
 

@@ -38,39 +38,60 @@ impl Drop for TempConfigDir {
 }
 
 #[test]
-fn emby_notify_defaults_to_disabled() {
+fn emby_defaults_to_disabled() {
     let data_dir = TempConfigDir::new();
     data_dir.write_config("");
 
     let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
     let emby = config.get_emby_config();
 
-    assert!(!emby.is_enabled());
+    assert!(!emby.is_notify_enabled());
+    assert!(!emby.is_proxy_enabled());
     assert_eq!(emby.get_server_url(), None);
     assert_eq!(emby.get_api_key(), None);
     assert_eq!(emby.get_local_prefix(), "");
     assert_eq!(emby.get_emby_prefix(), "");
+    assert_eq!(emby.proxy.get_addr(), "0.0.0.0:8097");
 }
 
 #[test]
-fn emby_notify_parses_enabled_config() {
+fn media_emby_parses_shared_credentials_notify_and_proxy() {
     let data_dir = TempConfigDir::new();
     data_dir.write_config(
         r#"
-emby:
-  enable: true
-  server_url: http://emby.example:8096/
-  api_key: secret
-  path_mapping:
-    local_prefix: /data/media
-    emby_prefix: /media
+media:
+  local_path: /data/strm
+  server:
+    host: 127.0.0.1
+    port: 3105
+    advertise_base_url: ""
+    strm_path_prefix: ""
+  emby:
+    server_url: http://emby.example:8096/
+    api_key: secret
+    notify:
+      enable: true
+      path_mapping:
+        local_prefix: /data/media
+        emby_prefix: /media
+    proxy:
+      enable: true
+      host: 127.0.0.1
+      port: 18097
 "#,
     );
 
     let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-    let emby = config.get_emby_config();
+    assert_eq!(config.get_media_config().local_path, "/data/strm");
 
-    assert!(emby.is_enabled());
+    let ms = config.get_media_server_config();
+    assert_eq!(ms.get_custom_advertise_base_url(), None);
+    assert_eq!(ms.get_advertise_base_url(), "http://127.0.0.1:3105");
+    assert_eq!(ms.get_strm_path_prefix(), "/d");
+
+    let emby = config.get_emby_config();
+    assert!(emby.is_notify_enabled());
+    assert!(emby.is_proxy_enabled());
     assert_eq!(
         emby.get_server_url().as_deref(),
         Some("http://emby.example:8096")
@@ -78,59 +99,7 @@ emby:
     assert_eq!(emby.get_api_key(), Some("secret"));
     assert_eq!(emby.get_local_prefix(), "/data/media");
     assert_eq!(emby.get_emby_prefix(), "/media");
-}
-
-#[test]
-fn emby_proxy_defaults_to_disabled() {
-    let data_dir = TempConfigDir::new();
-    data_dir.write_config("");
-
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-
-    assert!(!config.get_emby_proxy_config().is_enabled());
-    assert_eq!(config.get_emby_proxy_config().get_addr(), "0.0.0.0:8097");
-}
-
-#[test]
-fn emby_proxy_empty_section_uses_defaults() {
-    let data_dir = TempConfigDir::new();
-    data_dir.write_config(
-        r#"
-emby_proxy: {}
-"#,
-    );
-
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-    let emby_proxy = config.get_emby_proxy_config();
-
-    assert!(!emby_proxy.is_enabled());
-    assert_eq!(emby_proxy.get_addr(), "0.0.0.0:8097");
-}
-
-#[test]
-fn emby_proxy_parses_enabled_config() {
-    let data_dir = TempConfigDir::new();
-    data_dir.write_config(
-        r#"
-emby_proxy:
-  enable: true
-  host: 127.0.0.1
-  port: 18097
-  upstream_base_url: http://emby.example:8096/
-  api_key: secret
-"#,
-    );
-
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-    let emby_proxy = config.get_emby_proxy_config();
-
-    assert!(emby_proxy.is_enabled());
-    assert_eq!(emby_proxy.get_addr(), "127.0.0.1:18097");
-    assert_eq!(
-        emby_proxy.get_upstream_base_url().unwrap(),
-        "http://emby.example:8096"
-    );
-    assert_eq!(emby_proxy.get_api_key(), Some("secret"));
+    assert_eq!(emby.proxy.get_addr(), "127.0.0.1:18097");
 }
 
 #[test]
@@ -190,25 +159,6 @@ console:
 }
 
 #[test]
-fn media_server_empty_advertise_base_url_falls_back_to_host_port() {
-    let data_dir = TempConfigDir::new();
-    data_dir.write_config(
-        r#"
-media_server:
-  host: 127.0.0.1
-  port: 3105
-  advertise_base_url: ""
-  strm_path_prefix: ""
-"#,
-    );
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-    let ms = config.get_media_server_config();
-    assert_eq!(ms.get_custom_advertise_base_url(), None);
-    assert_eq!(ms.get_advertise_base_url(), "http://127.0.0.1:3105");
-    assert_eq!(ms.get_strm_path_prefix(), "/d");
-}
-
-#[test]
 fn console_parses_enabled_config_with_custom_host_and_port() {
     let data_dir = TempConfigDir::new();
     data_dir.write_config(
@@ -226,40 +176,104 @@ console:
 }
 
 #[test]
-fn pan115_request_interval_defaults_to_zero() {
+fn sources_parsers_and_sites_parse_with_defaults_and_validation() {
     let data_dir = TempConfigDir::new();
     data_dir.write_config("");
 
     let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    assert_eq!(
+        config.get_pan115_parser_config().get_request_interval_ms(),
+        1500
+    );
+    assert!(config.get_sources_config().sites.is_empty());
+    assert!(!config.get_telegram_source_config().enabled);
+    assert_eq!(config.get_telegram_source_config().get_api_url(), None);
 
-    assert_eq!(config.get_pan115_config().get_request_interval_ms(), 1500);
-}
-
-#[test]
-fn pan115_request_interval_parses_from_config() {
-    let data_dir = TempConfigDir::new();
     data_dir.write_config(
         r#"
-pan115:
-  request_interval_ms: 900
+sources:
+  telegram:
+    enabled: true
+    bot_token: "123456:dummy_token"
+    user_id: 123
+    api_url: "http://127.0.0.1:8081/"
+  sites:
+    - id: pan1-main
+      name: "123 分享社区"
+      provider: pan1
+      enabled: true
+      base_url: "https://123panfx.com/"
+      cookie: "sid=1"
+      reply_message: "感谢"
+  parsers:
+    pan115:
+      request_interval_ms: 900
 "#,
     );
 
     let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-
-    assert_eq!(config.get_pan115_config().get_request_interval_ms(), 900);
+    assert_eq!(
+        config.get_pan115_parser_config().get_request_interval_ms(),
+        900
+    );
+    assert!(config.get_telegram_source_config().is_polling_active());
+    assert_eq!(
+        config.get_telegram_source_config().get_api_url(),
+        Some("http://127.0.0.1:8081/")
+    );
+    let pan1 = config.app_config().active_pan1_site().unwrap();
+    assert_eq!(pan1.base_url, "https://123panfx.com");
+    assert_eq!(pan1.cookie, "sid=1");
+    assert_eq!(pan1.reply_message, "感谢");
 }
 
 #[test]
-fn pan1_defaults_to_community_site() {
+fn source_sites_and_notifications_reject_duplicate_or_invalid_ids() {
     let data_dir = TempConfigDir::new();
-    data_dir.write_config("");
+    data_dir.write_config(
+        r#"
+sources:
+  sites:
+    - id: dup
+      provider: pan1
+    - id: dup
+      provider: pan1
+"#,
+    );
+    let err = Manager::try_from(data_dir.path().to_str().unwrap())
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("duplicate site id"));
 
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-    let pan1 = config.get_pan1_config();
-    assert_eq!(pan1.base_url, "https://123panfx.com");
-    assert!(pan1.cookie.is_empty());
-    assert_eq!(pan1.reply_message, "感谢分享,太棒了！");
+    data_dir.write_config(
+        r#"
+notifications:
+  - id: tg-group
+    provider: telegram
+    enabled: true
+    use_source_bot: true
+    chat_id: -1001234567890
+"#,
+    );
+    let parsed = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    assert_eq!(
+        parsed.get_notifications()[0].telegram().unwrap().chat_id,
+        -1001234567890
+    );
+
+    data_dir.write_config(
+        r#"
+notifications:
+  - id: tg-1
+    provider: telegram
+  - id: tg-1
+    provider: telegram
+"#,
+    );
+    let err = Manager::try_from(data_dir.path().to_str().unwrap())
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("duplicate channel id"));
 }
 
 #[test]
@@ -308,14 +322,14 @@ drives:
     username: "13800000000"
     password: "pw1"
     auth_server_base_url: "https://custom-auth.example.com/"
-library:
+media:
   local_path: "/data/strm"
 "#,
     );
 
     let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
     assert_eq!(config.get_drives().len(), 4);
-    assert_eq!(config.get_library_config().local_path, "/data/strm");
+    assert_eq!(config.get_media_config().local_path, "/data/strm");
 
     let pan123_sec = &config.get_drives()[0];
     assert!(pan123_sec.enabled);
@@ -423,52 +437,32 @@ drives:
 fn sample_config_yaml_in_repo_parses_cleanly() {
     let sample_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/config.yaml");
     let yaml = fs::read_to_string(&sample_path).unwrap();
-    let parsed: AppConfig = serde_yaml::from_str(&yaml).unwrap();
-    validate_drives_config(&parsed.drives).unwrap();
+    let parsed = parse_app_config_yaml(&yaml).unwrap();
+    assert_eq!(parsed.sources.sites.len(), 1);
+    assert_eq!(parsed.notifications.len(), 1);
 }
 
 #[test]
-fn telegram_config_defaults_api_url_to_none() {
-    let data_dir = TempConfigDir::new();
-    data_dir.write_config("");
-
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-    let telegram = config.get_telegram_config();
-    assert_eq!(telegram.get_api_url(), None);
-}
-
-#[test]
-fn telegram_config_parses_custom_api_url() {
+fn legacy_flat_top_level_keys_fail_fast_with_migration_guidance() {
     let data_dir = TempConfigDir::new();
     data_dir.write_config(
         r#"
-telegram:
-  bot_token: "123456:dummy_token"
-  user_id: 123
-  api_url: "http://127.0.0.1:8081/"
+pan115:
+  request_interval_ms: 900
+openai:
+  api_key: "sk-test"
+library:
+  local_path: "/strm"
 "#,
     );
 
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-    let telegram = config.get_telegram_config();
-    assert_eq!(telegram.get_api_url(), Some("http://127.0.0.1:8081/"));
-}
-
-#[test]
-fn telegram_config_ignores_empty_or_whitespace_api_url() {
-    let data_dir = TempConfigDir::new();
-    data_dir.write_config(
-        r#"
-telegram:
-  bot_token: "123456:dummy_token"
-  user_id: 123
-  api_url: "   "
-"#,
-    );
-
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-    let telegram = config.get_telegram_config();
-    assert_eq!(telegram.get_api_url(), None);
+    let err = Manager::try_from(data_dir.path().to_str().unwrap())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("pan115 -> sources.parsers.pan115"), "{err}");
+    assert!(err.contains("openai -> metadata.llm"), "{err}");
+    assert!(err.contains("library -> media.local_path"), "{err}");
 }
 
 #[test]
@@ -476,8 +470,10 @@ fn ignores_legacy_pan189_and_legacy_pan123_sections_on_load() {
     let data_dir = TempConfigDir::new();
     data_dir.write_config(
         r#"
-pan115:
-  request_interval_ms: 900
+sources:
+  parsers:
+    pan115:
+      request_interval_ms: 900
 pan123:
   username: "13800000000"
   password: "secret"
@@ -489,6 +485,9 @@ pan189:
     );
 
     let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
-    assert_eq!(config.get_pan115_config().get_request_interval_ms(), 900);
+    assert_eq!(
+        config.get_pan115_parser_config().get_request_interval_ms(),
+        900
+    );
     assert!(config.get_drives().is_empty());
 }

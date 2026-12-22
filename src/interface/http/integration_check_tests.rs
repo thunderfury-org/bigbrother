@@ -38,7 +38,7 @@ impl StubProbe {
     }
 
     async fn last_target(&self) -> Option<IntegrationTarget> {
-        self.state.lock().await.last_target
+        self.state.lock().await.last_target.clone()
     }
 }
 
@@ -68,16 +68,20 @@ async fn setup_router(service: Option<IntegrationCheckService>) -> Router {
     new_router(ctx)
 }
 
-async fn post_test(router: &Router, target: &str) -> (StatusCode, String) {
+async fn post_path(router: &Router, uri: &str) -> (StatusCode, String) {
     let request = axum::http::Request::builder()
         .method("POST")
-        .uri(format!("/api/integrations/{target}/test"))
+        .uri(uri)
         .body(axum::body::Body::empty())
         .unwrap();
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+async fn post_test(router: &Router, target: &str) -> (StatusCode, String) {
+    post_path(router, &format!("/api/integrations/{target}/test")).await
 }
 
 #[tokio::test]
@@ -112,22 +116,22 @@ async fn integration_test_route_maps_success_and_error_statuses() {
     // 200 OK with structured details
     probe
         .set_next(Ok(IntegrationProbeSuccess {
-            message: "OpenAI 连接正常，模型「gpt-4o-mini」可用".to_owned(),
-            details: Some(IntegrationProbeDetails::Openai {
+            message: "LLM 连接正常，模型「gpt-4o-mini」可用".to_owned(),
+            details: Some(IntegrationProbeDetails::Llm {
                 model: "gpt-4o-mini".to_owned(),
                 listed_models_count: Some(3),
                 model_listed: Some(true),
             }),
         }))
         .await;
-    let (status, body) = post_test(&router, "openai").await;
+    let (status, body) = post_test(&router, "llm").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(probe.last_target().await, Some(IntegrationTarget::Openai));
+    assert_eq!(probe.last_target().await, Some(IntegrationTarget::Llm));
     let json: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(json["target"], "openai");
+    assert_eq!(json["target"], "llm");
     assert_eq!(json["ok"], true);
     assert!(json["checked_at"].is_string());
-    assert_eq!(json["details"]["kind"], "openai");
+    assert_eq!(json["details"]["kind"], "llm");
     assert_eq!(json["details"]["model"], "gpt-4o-mini");
     assert_eq!(json["details"]["listed_models_count"], 3);
     assert_eq!(json["details"]["model_listed"], true);
@@ -153,28 +157,51 @@ async fn integration_test_route_maps_success_and_error_statuses() {
             .contains("未配置 TMDB API Key")
     );
 
-    // 401 Unauthorized for invalid credentials
+    // 401 Unauthorized for invalid credentials on per-site endpoint
     probe
         .set_next(Err(AppError::Unauthorized("cookie invalid".to_owned())))
         .await;
-    let (status, body) = post_test(&router, "pan1").await;
+    let (status, body) = post_path(&router, "/api/sources/sites/pan1-main/test").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        probe.last_target().await,
+        Some(IntegrationTarget::SourceSite {
+            site_id: "pan1-main".to_owned()
+        })
+    );
     let json: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(json["target"], "pan1");
+    assert_eq!(json["target"], "site:pan1-main");
     assert_eq!(json["ok"], false);
     assert_eq!(json["message"], "鉴权失败");
     assert!(json["error"].as_str().unwrap().contains("cookie invalid"));
 
-    // 502 Bad Gateway for ExternalService & Network errors
+    // 404 NotFound for missing notification channel
+    probe
+        .set_next(Err(AppError::NotFound("channel not found".to_owned())))
+        .await;
+    let (status, body) = post_path(&router, "/api/notifications/tg-main/test").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        probe.last_target().await,
+        Some(IntegrationTarget::NotificationChannel {
+            channel_id: "tg-main".to_owned()
+        })
+    );
+    let json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["target"], "notification:tg-main");
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["message"], "未找到对应配置");
+
+    // 502 Bad Gateway for ExternalService & Network errors on sources.telegram
     for err in [
         AppError::ExternalService("upstream 500".to_owned(), true),
         AppError::Network("connect timed out".to_owned(), true),
     ] {
         probe.set_next(Err(err)).await;
-        let (status, body) = post_test(&router, "telegram").await;
+        let (status, body) = post_test(&router, "sources.telegram").await;
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         let json: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(json["target"], "telegram");
+        assert_eq!(json["target"], "sources.telegram");
         assert_eq!(json["ok"], false);
         assert_eq!(json["message"], "连接测试失败");
         assert!(json["error"].is_string());

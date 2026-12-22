@@ -61,16 +61,18 @@ async fn server_starts_http_and_degrades_when_telegram_network_fails() {
         r#"
 console:
   enable: false
-telegram:
-  bot_token: "123456:dummy_token"
-  user_id: 123
-  api_url: "http://127.0.0.1:1/"
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-  strm_path_prefix: "/strm"
-library:
+sources:
+  telegram:
+    enabled: true
+    bot_token: "123456:dummy_token"
+    user_id: 123
+    api_url: "http://127.0.0.1:1/"
+media:
   local_path: "/local"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+    strm_path_prefix: "/strm"
 "#
     ));
 
@@ -135,16 +137,18 @@ async fn server_fails_fast_when_http_port_is_in_use() {
         r#"
 console:
   enable: false
-telegram:
-  bot_token: "123456:dummy_token"
-  user_id: 123
-  api_url: "http://127.0.0.1:1/"
-media_server:
-  host: "127.0.0.1"
-  port: {occupied_port}
-  strm_path_prefix: "/strm"
-library:
+sources:
+  telegram:
+    enabled: true
+    bot_token: "123456:dummy_token"
+    user_id: 123
+    api_url: "http://127.0.0.1:1/"
+media:
   local_path: "/local"
+  server:
+    host: "127.0.0.1"
+    port: {occupied_port}
+    strm_path_prefix: "/strm"
 "#
     ));
 
@@ -179,17 +183,18 @@ async fn server_fails_fast_when_telegram_api_url_is_invalid() {
         r#"
 console:
   enable: false
-telegram:
-  bot_token: "123456:dummy_token"
-  user_id: 123
-  api_url: "localhost:8081"
-media_server:
-  host: "127.0.0.1"
-  port: 0
-  strm_path_prefix: "/strm"
-library:
-  remote_path: "/remote"
+sources:
+  telegram:
+    enabled: true
+    bot_token: "123456:dummy_token"
+    user_id: 123
+    api_url: "localhost:8081"
+media:
   local_path: "/local"
+  server:
+    host: "127.0.0.1"
+    port: 0
+    strm_path_prefix: "/strm"
 "#,
     );
 
@@ -253,9 +258,9 @@ async fn server_starts_from_empty_data_dir_with_console_enabled_and_config_round
         "Console should start automatically on 3200 from an empty data directory"
     );
 
-    // Saving library section creates config/config.yaml automatically
+    // Saving media.local section creates config/config.yaml automatically
     let lib_resp = client
-        .put("http://127.0.0.1:3200/api/config/library")
+        .put("http://127.0.0.1:3200/api/config/media.local")
         .json(&serde_json::json!({
             "local_path": "/srv/strm"
         }))
@@ -265,9 +270,9 @@ async fn server_starts_from_empty_data_dir_with_console_enabled_and_config_round
     assert_eq!(lib_resp.status(), reqwest::StatusCode::OK);
     assert!(data_dir.path().join("config/config.yaml").exists());
 
-    // Changing media_server adds pending_restart_sections
+    // Changing media.server adds pending_restart_sections
     let ms_resp = client
-        .put("http://127.0.0.1:3200/api/config/media_server")
+        .put("http://127.0.0.1:3200/api/config/media.server")
         .json(&serde_json::json!({
             "host": "0.0.0.0",
             "port": 3100,
@@ -281,12 +286,12 @@ async fn server_starts_from_empty_data_dir_with_console_enabled_and_config_round
     let ms_json: serde_json::Value = ms_resp.json().await.unwrap();
     assert_eq!(
         ms_json["pending_restart_sections"],
-        serde_json::json!(["media_server"])
+        serde_json::json!(["media.server"])
     );
 
-    // Reverting media_server back to startup defaults clears pending_restart_sections
+    // Reverting media.server back to startup defaults clears pending_restart_sections
     let revert_resp = client
-        .put("http://127.0.0.1:3200/api/config/media_server")
+        .put("http://127.0.0.1:3200/api/config/media.server")
         .json(&serde_json::json!({
             "host": "0.0.0.0",
             "port": 3100,
@@ -330,13 +335,16 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: ""
-  user_id: 0
-  api_url: "{}"
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
+    api_url: "{}"
+media:
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
 "#,
         mock_server.uri()
     ));
@@ -678,12 +686,6 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: ""
-  user_id: 0
 drives:
   - id: "pan123-main"
     name: "主 123 网盘"
@@ -694,20 +696,34 @@ drives:
     username: "alice"
     password: "pw"
     auth_server_base_url: "https://api.oplist.org"
-pan115:
-  request_interval_ms: 0
-pan1:
-  base_url: "{}"
-  cookie: "sid=v1"
-  reply_message: "msg-v1"
-tmdb:
-  api_key: "bad-key"
-openai:
-  api_key: ""
-  base_url: ""
-  model: ""
-library:
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
+  sites:
+    - id: "pan1-main"
+      name: "123分享"
+      provider: pan1
+      enabled: true
+      base_url: "{}"
+      cookie: "sid=v1"
+      reply_message: "msg-v1"
+  parsers:
+    pan115:
+      request_interval_ms: 0
+metadata:
+  tmdb:
+    api_key: "bad-key"
+  llm:
+    api_key: ""
+    base_url: ""
+    model: ""
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
 "#,
         pan1_v1.uri(),
         local_lib.display()
@@ -939,9 +955,16 @@ library:
     );
 
     let put_tmdb = client
-        .put(format!("{console_base}/api/config/tmdb"))
+        .put(format!("{console_base}/api/config/metadata"))
         .json(&serde_json::json!({
-            "api_key": { "action": "set", "value": "good-key" }
+            "tmdb": {
+                "api_key": { "action": "set", "value": "good-key" }
+            },
+            "llm": {
+                "api_key": { "action": "keep" },
+                "base_url": "",
+                "model": ""
+            }
         }))
         .send()
         .await
@@ -959,7 +982,7 @@ library:
     let tmdb_json: serde_json::Value = good_tmdb.json().await.unwrap();
     assert_eq!(tmdb_json["candidates"][0]["title"], "Fight Club");
 
-    // 2. Pan1 hot reload: search v1 -> switch to v2 -> search + reply unlock uses v2
+    // 2. Pan1 site hot reload: search v1 -> switch to v2 -> search + reply unlock uses v2
     let pan1_res1: serde_json::Value = client
         .get(format!("{console_base}/api/community/threads?q=test"))
         .send()
@@ -971,8 +994,11 @@ library:
     assert_eq!(pan1_res1["items"][0]["title"], "Thread V1");
 
     let put_pan1 = client
-        .put(format!("{console_base}/api/config/pan1"))
+        .put(format!("{console_base}/api/sources/sites/pan1-main"))
         .json(&serde_json::json!({
+            "name": "123分享",
+            "provider": "pan1",
+            "enabled": true,
             "base_url": pan1_v2.uri(),
             "cookie": { "action": "set", "value": "sid=v2" },
             "reply_message": "msg-v2"
@@ -1011,8 +1037,8 @@ library:
 
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/pan115"))
-            .json(&serde_json::json!({ "request_interval_ms": 240 }))
+            .put(format!("{console_base}/api/config/sources.parsers"))
+            .json(&serde_json::json!({ "pan115": { "request_interval_ms": 240 } }))
             .send()
             .await
             .unwrap()
@@ -1037,8 +1063,8 @@ library:
 
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/pan115"))
-            .json(&serde_json::json!({ "request_interval_ms": 0 }))
+            .put(format!("{console_base}/api/config/sources.parsers"))
+            .json(&serde_json::json!({ "pan115": { "request_interval_ms": 0 } }))
             .send()
             .await
             .unwrap()
@@ -1065,7 +1091,7 @@ library:
         t_fast.elapsed()
     );
 
-    // 4. OpenAI toggle & switch: disabled -> v1 -> v2 -> cleared/disabled
+    // 4. LLM toggle & switch: disabled -> v1 -> v2 -> cleared/disabled
     let import_share = |share_key: String, desc: String| {
         let client = client.clone();
         let base = console_base.clone();
@@ -1089,11 +1115,14 @@ library:
 
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/openai"))
+            .put(format!("{console_base}/api/config/metadata"))
             .json(&serde_json::json!({
-                "api_key": { "action": "set", "value": "sk-v1" },
-                "base_url": openai_v1.uri(),
-                "model": "model-v1"
+                "tmdb": { "api_key": { "action": "keep" } },
+                "llm": {
+                    "api_key": { "action": "set", "value": "sk-v1" },
+                    "base_url": openai_v1.uri(),
+                    "model": "model-v1"
+                }
             }))
             .send()
             .await
@@ -1107,11 +1136,14 @@ library:
 
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/openai"))
+            .put(format!("{console_base}/api/config/metadata"))
             .json(&serde_json::json!({
-                "api_key": { "action": "set", "value": "sk-v2" },
-                "base_url": openai_v2.uri(),
-                "model": "model-v2"
+                "tmdb": { "api_key": { "action": "keep" } },
+                "llm": {
+                    "api_key": { "action": "set", "value": "sk-v2" },
+                    "base_url": openai_v2.uri(),
+                    "model": "model-v2"
+                }
             }))
             .send()
             .await
@@ -1125,11 +1157,14 @@ library:
 
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/openai"))
+            .put(format!("{console_base}/api/config/metadata"))
             .json(&serde_json::json!({
-                "api_key": { "action": "clear" },
-                "base_url": openai_v2.uri(),
-                "model": "model-v2"
+                "tmdb": { "api_key": { "action": "keep" } },
+                "llm": {
+                    "api_key": { "action": "clear" },
+                    "base_url": openai_v2.uri(),
+                    "model": "model-v2"
+                }
             }))
             .send()
             .await
@@ -1173,12 +1208,11 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: ""
-  user_id: 0
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
 drives:
   - id: "pan123-main"
     name: "主 123 网盘"
@@ -1189,10 +1223,14 @@ drives:
     username: "alice"
     password: "pw"
     auth_server_base_url: "https://api.oplist.org"
-emby:
-  enable: false
-library:
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+  emby:
+    notify:
+      enable: false
 "#,
         local_v1.display()
     ));
@@ -1331,14 +1369,21 @@ library:
     fs::remove_file(&strm_v1).unwrap();
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/emby"))
+            .put(format!("{console_base}/api/config/media.emby"))
             .json(&serde_json::json!({
-                "enable": true,
                 "server_url": emby_v1.uri(),
                 "api_key": { "action": "set", "value": "emby-tok-1" },
-                "path_mapping": {
-                    "local_prefix": local_v1.to_str().unwrap(),
-                    "emby_prefix": "/emby_v1"
+                "notify": {
+                    "enable": true,
+                    "path_mapping": {
+                        "local_prefix": local_v1.to_str().unwrap(),
+                        "emby_prefix": "/emby_v1"
+                    }
+                },
+                "proxy": {
+                    "enable": false,
+                    "host": "0.0.0.0",
+                    "port": 8097
                 }
             }))
             .send()
@@ -1351,7 +1396,7 @@ library:
     assert_eq!(sync2["status"], "succeeded");
     assert_eq!(sync2["created"], 1);
 
-    // 3. Hot reload drive remote_path + library local_path -> lib_v2/local_v2 AND emby -> emby_v2
+    // 3. Hot reload drive remote_path + media.local local_path -> lib_v2/local_v2 AND media.emby -> emby_v2
     assert_eq!(
         client
             .put(format!("{console_base}/api/drives/pan123-main"))
@@ -1373,7 +1418,7 @@ library:
     );
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/library"))
+            .put(format!("{console_base}/api/config/media.local"))
             .json(&serde_json::json!({
                 "local_path": local_v2.to_str().unwrap()
             }))
@@ -1385,14 +1430,21 @@ library:
     );
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/emby"))
+            .put(format!("{console_base}/api/config/media.emby"))
             .json(&serde_json::json!({
-                "enable": true,
                 "server_url": emby_v2.uri(),
                 "api_key": { "action": "set", "value": "emby-tok-2" },
-                "path_mapping": {
-                    "local_prefix": local_v2.to_str().unwrap(),
-                    "emby_prefix": "/emby_v2"
+                "notify": {
+                    "enable": true,
+                    "path_mapping": {
+                        "local_prefix": local_v2.to_str().unwrap(),
+                        "emby_prefix": "/emby_v2"
+                    }
+                },
+                "proxy": {
+                    "enable": false,
+                    "host": "0.0.0.0",
+                    "port": 8097
                 }
             }))
             .send()
@@ -1406,18 +1458,25 @@ library:
     let strm_v2 = local_v2.join("MovieB (2025) {tmdb-10002}/MovieB.2025.strm");
     assert!(strm_v2.exists());
 
-    // 4. Disable Emby again -> remove strm and resync should not hit emby_v2 (expect(1) holds)
+    // 4. Disable Emby notify again -> remove strm and resync should not hit emby_v2 (expect(1) holds)
     fs::remove_file(&strm_v2).unwrap();
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/emby"))
+            .put(format!("{console_base}/api/config/media.emby"))
             .json(&serde_json::json!({
-                "enable": false,
                 "server_url": emby_v2.uri(),
                 "api_key": { "action": "keep" },
-                "path_mapping": {
-                    "local_prefix": local_v2.to_str().unwrap(),
-                    "emby_prefix": "/emby_v2"
+                "notify": {
+                    "enable": false,
+                    "path_mapping": {
+                        "local_prefix": local_v2.to_str().unwrap(),
+                        "emby_prefix": "/emby_v2"
+                    }
+                },
+                "proxy": {
+                    "enable": false,
+                    "host": "0.0.0.0",
+                    "port": 8097
                 }
             }))
             .send()
@@ -1465,12 +1524,11 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: ""
-  user_id: 0
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
 drives:
   - id: "pan123-main"
     name: "主 123 网盘"
@@ -1481,20 +1539,25 @@ drives:
     username: "alice"
     password: "pw"
     auth_server_base_url: "https://api.oplist.org"
-tmdb:
-  api_key: "tmdb_v1"
-emby:
-  enable: true
-  server_url: "{}"
-  api_key: "k1"
-  path_mapping:
-    local_prefix: "{}"
-    emby_prefix: "/emby_v1"
-library:
+metadata:
+  tmdb:
+    api_key: "tmdb_v1"
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+  emby:
+    server_url: "{}"
+    api_key: "k1"
+    notify:
+      enable: true
+      path_mapping:
+        local_prefix: "{}"
+        emby_prefix: "/emby_v1"
 "#,
-        emby_v1.uri(),
         local_v1.display(),
+        emby_v1.uri(),
         local_v1.display()
     ));
 
@@ -1808,7 +1871,7 @@ library:
     );
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/library"))
+            .put(format!("{console_base}/api/config/media.local"))
             .json(&serde_json::json!({
                 "local_path": local_v2.to_str().unwrap()
             }))
@@ -1820,14 +1883,21 @@ library:
     );
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/emby"))
+            .put(format!("{console_base}/api/config/media.emby"))
             .json(&serde_json::json!({
-                "enable": true,
                 "server_url": emby_v2.uri(),
                 "api_key": { "action": "set", "value": "k2" },
-                "path_mapping": {
-                    "local_prefix": local_v2.to_str().unwrap(),
-                    "emby_prefix": "/emby_v2"
+                "notify": {
+                    "enable": true,
+                    "path_mapping": {
+                        "local_prefix": local_v2.to_str().unwrap(),
+                        "emby_prefix": "/emby_v2"
+                    }
+                },
+                "proxy": {
+                    "enable": false,
+                    "host": "0.0.0.0",
+                    "port": 8097
                 }
             }))
             .send()
@@ -1899,9 +1969,10 @@ library:
     let t_save_import = tokio::time::Instant::now();
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/tmdb"))
+            .put(format!("{console_base}/api/config/metadata"))
             .json(&serde_json::json!({
-                "api_key": { "action": "set", "value": "tmdb_v2" }
+                "tmdb": { "api_key": { "action": "set", "value": "tmdb_v2" } },
+                "llm": { "api_key": { "action": "keep" }, "base_url": "", "model": "" }
             }))
             .send()
             .await
@@ -1930,7 +2001,7 @@ library:
     );
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/library"))
+            .put(format!("{console_base}/api/config/media.local"))
             .json(&serde_json::json!({
                 "local_path": local_v3.to_str().unwrap()
             }))
@@ -1942,14 +2013,21 @@ library:
     );
     assert_eq!(
         client
-            .put(format!("{console_base}/api/config/emby"))
+            .put(format!("{console_base}/api/config/media.emby"))
             .json(&serde_json::json!({
-                "enable": true,
                 "server_url": emby_v3.uri(),
                 "api_key": { "action": "set", "value": "k3" },
-                "path_mapping": {
-                    "local_prefix": local_v3.to_str().unwrap(),
-                    "emby_prefix": "/emby_v3"
+                "notify": {
+                    "enable": true,
+                    "path_mapping": {
+                        "local_prefix": local_v3.to_str().unwrap(),
+                        "emby_prefix": "/emby_v3"
+                    }
+                },
+                "proxy": {
+                    "enable": false,
+                    "host": "0.0.0.0",
+                    "port": 8097
                 }
             }))
             .send()
@@ -2025,12 +2103,11 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: ""
-  user_id: 0
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
 drives:
   - id: "pan123-main"
     name: "主 123 网盘"
@@ -2041,8 +2118,11 @@ drives:
     username: "alice"
     password: "pw"
     auth_server_base_url: "{}"
-library:
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
 "#,
         auth_a.uri(),
         data_dir.path().join("local").display()
@@ -2759,9 +2839,10 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
+media:
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
 "#
     ));
 
@@ -2785,7 +2866,7 @@ media_server:
         .await
         .unwrap();
     assert_eq!(
-        initial_cfg["sections"]["telegram"]["bot_token"]["configured"],
+        initial_cfg["sections"]["sources"]["telegram"]["bot_token"]["configured"],
         false
     );
     assert_eq!(
@@ -2796,10 +2877,11 @@ media_server:
     assert_eq!(mock_a.request_count().await, 0);
     assert_eq!(mock_b.request_count().await, 0);
 
-    // 2. Save valid telegram config -> starts polling mock_a and processes private document
+    // 2. Save valid sources.telegram config -> starts polling mock_a and processes private document
     let save_a = client
-        .put(format!("{console_base}/api/config/telegram"))
+        .put(format!("{console_base}/api/config/sources.telegram"))
         .json(&serde_json::json!({
+            "enabled": true,
             "bot_token": { "action": "set", "value": "111:token_a" },
             "user_id": 1001,
             "api_url": mock_a.uri()
@@ -2861,8 +2943,9 @@ media_server:
 
     // 3. Hot-update bot_token, user_id, and api_url -> stops mock_a and switches to mock_b
     let save_b = client
-        .put(format!("{console_base}/api/config/telegram"))
+        .put(format!("{console_base}/api/config/sources.telegram"))
         .json(&serde_json::json!({
+            "enabled": true,
             "bot_token": { "action": "set", "value": "222:token_b" },
             "user_id": 2002,
             "api_url": mock_b.uri()
@@ -2927,8 +3010,9 @@ media_server:
     // 4. Update user_id only (bot_token: keep) -> restarts poller and applies new auth + delivery user_id
     let get_me_before_uid_change = mock_b.get_me_count.load(Ordering::SeqCst);
     let save_uid = client
-        .put(format!("{console_base}/api/config/telegram"))
+        .put(format!("{console_base}/api/config/sources.telegram"))
         .json(&serde_json::json!({
+            "enabled": true,
             "bot_token": { "action": "keep" },
             "user_id": 3003,
             "api_url": mock_b.uri()
@@ -2979,11 +3063,12 @@ media_server:
         "only new user_id 3003 should receive replies after user_id reload"
     );
 
-    // 5. Clear bot_token -> graceful stop and return to idle standby
+    // 5. Disable & clear bot_token -> graceful stop and return to idle standby
     let acks_before_clear = mock_b.graceful_ack_count.load(Ordering::SeqCst);
     let clear_resp = client
-        .put(format!("{console_base}/api/config/telegram"))
+        .put(format!("{console_base}/api/config/sources.telegram"))
         .json(&serde_json::json!({
+            "enabled": false,
             "bot_token": { "action": "clear" },
             "user_id": 3003,
             "api_url": mock_b.uri()
@@ -2994,7 +3079,7 @@ media_server:
     assert_eq!(clear_resp.status(), reqwest::StatusCode::OK);
     let clear_json: serde_json::Value = clear_resp.json().await.unwrap();
     assert_eq!(
-        clear_json["sections"]["telegram"]["bot_token"]["configured"],
+        clear_json["sections"]["sources"]["telegram"]["bot_token"]["configured"],
         false
     );
 
@@ -3113,13 +3198,16 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: "111:token_a"
-  user_id: 1001
-  api_url: "{}"
+sources:
+  telegram:
+    enabled: true
+    bot_token: "111:token_a"
+    user_id: 1001
+    api_url: "{}"
+media:
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
 "#,
         mock_a.uri()
     ));
@@ -3173,8 +3261,9 @@ telegram:
 
     // 3. Hot-reload to mock_b while queued.json sits waiting behind hold in EventBus
     let save_b = client
-        .put(format!("{console_base}/api/config/telegram"))
+        .put(format!("{console_base}/api/config/sources.telegram"))
         .json(&serde_json::json!({
+            "enabled": true,
             "bot_token": { "action": "set", "value": "222:token_b" },
             "user_id": 2002,
             "api_url": mock_b.uri()
@@ -3253,13 +3342,16 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: "111:token_a"
-  user_id: 1001
-  api_url: "{}"
+sources:
+  telegram:
+    enabled: true
+    bot_token: "111:token_a"
+    user_id: 1001
+    api_url: "{}"
+media:
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
 "#,
         mock_a.uri()
     ));
@@ -3311,8 +3403,9 @@ telegram:
 
     // 2. Hot-reload Telegram token & user_id to mock_b, then shut down server #1 while both events are pending
     let save_b = client_1
-        .put(format!("{console_base_1}/api/config/telegram"))
+        .put(format!("{console_base_1}/api/config/sources.telegram"))
         .json(&serde_json::json!({
+            "enabled": true,
             "bot_token": { "action": "set", "value": "222:token_b" },
             "user_id": 2002,
             "api_url": mock_b.uri()
@@ -3422,12 +3515,11 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: ""
-  user_id: 0
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
 drives:
   - id: "pan123-main"
     name: "主 123 网盘"
@@ -3438,8 +3530,11 @@ drives:
     username: ""
     password: ""
     auth_server_base_url: "{}"
-library:
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
 "#,
         auth_mock.uri(),
         data_dir.path().join("local").display()
@@ -3743,12 +3838,11 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: ""
-  user_id: 0
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
 drives:
   - id: "pan123-main"
     name: "主 123 网盘"
@@ -3759,6 +3853,10 @@ drives:
     username: "bob"
     password: "bob-password-secret-888"
     auth_server_base_url: "{}"
+media:
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
 "#,
         auth_mock.uri()
     ));
@@ -3917,9 +4015,10 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
+media:
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
 "#
     ));
 
@@ -3934,7 +4033,7 @@ media_server:
     .await;
 
     // 1. Unconfigured integrations all return 400 without issuing upstream requests
-    for target in ["pan1", "tmdb", "openai", "emby", "telegram"] {
+    for target in ["tmdb", "llm", "emby", "sources.telegram"] {
         let resp = client
             .post(format!("{console_base}/api/integrations/{target}/test"))
             .send()
@@ -3952,6 +4051,26 @@ media_server:
         assert!(json["details"].is_null());
         assert!(json["error"].is_string());
     }
+
+    // Missing dynamic site/channel returns 404 NotFound
+    assert_eq!(
+        client
+            .post(format!("{console_base}/api/sources/sites/pan1-main/test"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .post(format!("{console_base}/api/notifications/tg-main/test"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
 
     let unknown_resp = client
         .post(format!("{console_base}/api/integrations/pan123/test"))
@@ -4051,41 +4170,73 @@ media_server:
         .mount(&telegram_mock)
         .await;
 
+    let create_site_resp = client
+        .post(format!("{console_base}/api/sources/sites"))
+        .json(&serde_json::json!({
+            "id": "pan1-main",
+            "name": "123分享",
+            "provider": "pan1",
+            "enabled": true,
+            "base_url": pan1_mock.uri(),
+            "cookie": { "action": "set", "value": pan1_secret_v1 },
+            "reply_message": "ok"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_site_resp.status(), reqwest::StatusCode::CREATED);
+
+    let create_notify_resp = client
+        .post(format!("{console_base}/api/notifications"))
+        .json(&serde_json::json!({
+            "id": "tg-main",
+            "name": "主通知",
+            "provider": "telegram",
+            "enabled": true,
+            "use_source_bot": true,
+            "bot_token": { "action": "keep" },
+            "chat_id": -1001234567890_i64,
+            "api_url": ""
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_notify_resp.status(), reqwest::StatusCode::CREATED);
+
     for (section, payload) in [
         (
-            "pan1",
+            "metadata",
             serde_json::json!({
-                "base_url": pan1_mock.uri(),
-                "cookie": { "action": "set", "value": pan1_secret_v1 },
-                "reply_message": "ok"
+                "tmdb": {
+                    "api_key": { "action": "set", "value": tmdb_secret }
+                },
+                "llm": {
+                    "api_key": { "action": "set", "value": openai_secret },
+                    "base_url": format!("{}/v1", openai_mock.uri()),
+                    "model": "gpt-4o-mini"
+                }
             }),
         ),
         (
-            "tmdb",
+            "media.emby",
             serde_json::json!({
-                "api_key": { "action": "set", "value": tmdb_secret }
-            }),
-        ),
-        (
-            "openai",
-            serde_json::json!({
-                "api_key": { "action": "set", "value": openai_secret },
-                "base_url": format!("{}/v1", openai_mock.uri()),
-                "model": "gpt-4o-mini"
-            }),
-        ),
-        (
-            "emby",
-            serde_json::json!({
-                "enable": false,
                 "server_url": emby_mock.uri(),
                 "api_key": { "action": "set", "value": emby_secret },
-                "path_mapping": { "local_prefix": "", "emby_prefix": "" }
+                "notify": {
+                    "enable": false,
+                    "path_mapping": { "local_prefix": "", "emby_prefix": "" }
+                },
+                "proxy": {
+                    "enable": false,
+                    "host": "0.0.0.0",
+                    "port": 8097
+                }
             }),
         ),
         (
-            "telegram",
+            "sources.telegram",
             serde_json::json!({
+                "enabled": false,
                 "bot_token": { "action": "set", "value": tg_secret_v1 },
                 "user_id": 1001,
                 "api_url": telegram_mock.uri()
@@ -4105,21 +4256,33 @@ media_server:
         );
     }
 
-    for target in ["pan1", "tmdb", "openai", "emby", "telegram"] {
-        let resp = client
-            .post(format!("{console_base}/api/integrations/{target}/test"))
-            .send()
-            .await
-            .unwrap();
+    for (url, expected_target) in [
+        (
+            format!("{console_base}/api/sources/sites/pan1-main/test"),
+            "site:pan1-main",
+        ),
+        (format!("{console_base}/api/integrations/tmdb/test"), "tmdb"),
+        (format!("{console_base}/api/integrations/llm/test"), "llm"),
+        (format!("{console_base}/api/integrations/emby/test"), "emby"),
+        (
+            format!("{console_base}/api/integrations/sources.telegram/test"),
+            "sources.telegram",
+        ),
+        (
+            format!("{console_base}/api/notifications/tg-main/test"),
+            "notification:tg-main",
+        ),
+    ] {
+        let resp = client.post(url).send().await.unwrap();
         assert_eq!(
             resp.status(),
             reqwest::StatusCode::UNAUTHORIZED,
-            "auth failure {target}"
+            "auth failure {expected_target}"
         );
         let body = resp.text().await.unwrap();
-        assert_no_secrets(&body, &format!("auth failure {target}"));
+        assert_no_secrets(&body, &format!("auth failure {expected_target}"));
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(json["target"], target);
+        assert_eq!(json["target"], expected_target);
         assert_eq!(json["ok"], false);
         assert_eq!(json["message"], "鉴权失败");
         assert!(json["details"].is_null());
@@ -4135,13 +4298,13 @@ media_server:
         .mount(&openai_mock)
         .await;
     let err_500_resp = client
-        .post(format!("{console_base}/api/integrations/openai/test"))
+        .post(format!("{console_base}/api/integrations/llm/test"))
         .send()
         .await
         .unwrap();
     assert_eq!(err_500_resp.status(), reqwest::StatusCode::BAD_GATEWAY);
     let err_500_body = err_500_resp.text().await.unwrap();
-    assert_no_secrets(&err_500_body, "openai 500");
+    assert_no_secrets(&err_500_body, "llm 500");
     let err_500_json: serde_json::Value = serde_json::from_str(&err_500_body).unwrap();
     assert_eq!(err_500_json["ok"], false);
     assert_eq!(err_500_json["message"], "连接测试失败");
@@ -4152,7 +4315,7 @@ media_server:
             .contains("[REDACTED]")
     );
 
-    // 3. Hot-reload updated credentials & verify all 5 read-only connectivity tests succeed
+    // 3. Hot-reload updated credentials & verify read-only connectivity tests succeed
     pan1_mock.reset().await;
     tmdb_mock.reset().await;
     openai_mock.reset().await;
@@ -4219,6 +4382,20 @@ media_server:
                 "username": "e2e_test_bot"
             }
         })))
+        .expect(2)
+        .mount(&telegram_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/bot{tg_secret_v2}/getChat")))
+        .and(query_param("chat_id", "-1001234567890"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ok": true,
+            "result": {
+                "id": -1001234567890_i64,
+                "type": "supergroup",
+                "title": "E2E Alerts"
+            }
+        })))
         .expect(1)
         .mount(&telegram_mock)
         .await;
@@ -4257,8 +4434,11 @@ media_server:
         .await;
 
     let pan1_reload = client
-        .put(format!("{console_base}/api/config/pan1"))
+        .put(format!("{console_base}/api/sources/sites/pan1-main"))
         .json(&serde_json::json!({
+            "name": "123分享",
+            "provider": "pan1",
+            "enabled": true,
             "base_url": pan1_mock.uri(),
             "cookie": { "action": "set", "value": pan1_secret_v2 },
             "reply_message": "ok"
@@ -4269,8 +4449,9 @@ media_server:
     assert_eq!(pan1_reload.status(), reqwest::StatusCode::OK);
 
     let tg_reload = client
-        .put(format!("{console_base}/api/config/telegram"))
+        .put(format!("{console_base}/api/config/sources.telegram"))
         .json(&serde_json::json!({
+            "enabled": true,
             "bot_token": { "action": "set", "value": tg_secret_v2 },
             "user_id": 1001,
             "api_url": telegram_mock.uri()
@@ -4281,7 +4462,7 @@ media_server:
     assert_eq!(tg_reload.status(), reqwest::StatusCode::OK);
 
     let pan1_ok_resp = client
-        .post(format!("{console_base}/api/integrations/pan1/test"))
+        .post(format!("{console_base}/api/sources/sites/pan1-main/test"))
         .send()
         .await
         .unwrap();
@@ -4306,20 +4487,20 @@ media_server:
     assert_eq!(tmdb_ok["ok"], true);
     assert!(tmdb_ok["details"].is_null());
 
-    let openai_ok_resp = client
-        .post(format!("{console_base}/api/integrations/openai/test"))
+    let llm_ok_resp = client
+        .post(format!("{console_base}/api/integrations/llm/test"))
         .send()
         .await
         .unwrap();
-    assert_eq!(openai_ok_resp.status(), reqwest::StatusCode::OK);
-    let openai_ok_body = openai_ok_resp.text().await.unwrap();
-    assert_no_secrets(&openai_ok_body, "openai ok");
-    let openai_ok: serde_json::Value = serde_json::from_str(&openai_ok_body).unwrap();
-    assert_eq!(openai_ok["ok"], true);
-    assert_eq!(openai_ok["details"]["kind"], "openai");
-    assert_eq!(openai_ok["details"]["model"], "gpt-4o-mini");
-    assert_eq!(openai_ok["details"]["listed_models_count"], 2);
-    assert_eq!(openai_ok["details"]["model_listed"], true);
+    assert_eq!(llm_ok_resp.status(), reqwest::StatusCode::OK);
+    let llm_ok_body = llm_ok_resp.text().await.unwrap();
+    assert_no_secrets(&llm_ok_body, "llm ok");
+    let llm_ok: serde_json::Value = serde_json::from_str(&llm_ok_body).unwrap();
+    assert_eq!(llm_ok["ok"], true);
+    assert_eq!(llm_ok["details"]["kind"], "llm");
+    assert_eq!(llm_ok["details"]["model"], "gpt-4o-mini");
+    assert_eq!(llm_ok["details"]["listed_models_count"], 2);
+    assert_eq!(llm_ok["details"]["model_listed"], true);
 
     let emby_ok_resp = client
         .post(format!("{console_base}/api/integrations/emby/test"))
@@ -4338,19 +4519,34 @@ media_server:
     assert_eq!(emby_ok["details"]["notify_enabled"], false);
 
     let tg_ok_resp = client
-        .post(format!("{console_base}/api/integrations/telegram/test"))
+        .post(format!(
+            "{console_base}/api/integrations/sources.telegram/test"
+        ))
         .send()
         .await
         .unwrap();
     assert_eq!(tg_ok_resp.status(), reqwest::StatusCode::OK);
     let tg_ok_body = tg_ok_resp.text().await.unwrap();
-    assert_no_secrets(&tg_ok_body, "telegram ok");
+    assert_no_secrets(&tg_ok_body, "sources.telegram ok");
     let tg_ok: serde_json::Value = serde_json::from_str(&tg_ok_body).unwrap();
     assert_eq!(tg_ok["ok"], true);
     assert_eq!(tg_ok["details"]["kind"], "telegram");
     assert_eq!(tg_ok["details"]["bot_id"], 333444);
     assert_eq!(tg_ok["details"]["username"], "e2e_test_bot");
     assert_eq!(tg_ok["details"]["first_name"], "E2E Bot");
+
+    let notify_ok_resp = client
+        .post(format!("{console_base}/api/notifications/tg-main/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(notify_ok_resp.status(), reqwest::StatusCode::OK);
+    let notify_ok_body = notify_ok_resp.text().await.unwrap();
+    assert_no_secrets(&notify_ok_body, "notification:tg-main ok");
+    let notify_ok: serde_json::Value = serde_json::from_str(&notify_ok_body).unwrap();
+    assert_eq!(notify_ok["ok"], true);
+    assert_eq!(notify_ok["target"], "notification:tg-main");
+    assert_eq!(notify_ok["details"]["bot_id"], 333444);
 
     pan1_mock.verify().await;
     tmdb_mock.verify().await;
@@ -4388,12 +4584,11 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: ""
-  user_id: 0
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
 drives:
   - id: "pan123-a"
     name: "Pan123 Account A"
@@ -4413,8 +4608,11 @@ drives:
     username: "bob"
     password: "pw"
     auth_server_base_url: "{}"
-library:
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
 "#,
         auth_a.uri(),
         auth_b.uri(),
@@ -4771,12 +4969,11 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: ""
-  user_id: 0
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
 drives:
   - id: "pan123-a"
     name: "主盘 A"
@@ -4796,15 +4993,19 @@ drives:
     username: "bob"
     password: "pw"
     auth_server_base_url: "{}"
-library:
+media:
   local_path: "{}"
-emby:
-  enable: true
-  server_url: "{}"
-  api_key: "emby-key"
-  path_mapping:
-    local_prefix: "{}"
-    emby_prefix: "/emby-media"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+  emby:
+    server_url: "{}"
+    api_key: "emby-key"
+    notify:
+      enable: true
+      path_mapping:
+        local_prefix: "{}"
+        emby_prefix: "/emby-media"
 "#,
         auth_a.uri(),
         auth_b.uri(),
@@ -5151,13 +5352,12 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-telegram:
-  bot_token: "{token}"
-  user_id: 42
-  api_url: "{}"
+sources:
+  telegram:
+    enabled: true
+    bot_token: "{token}"
+    user_id: 42
+    api_url: "{}"
 drives:
   - id: "pan123-a"
     name: "主盘 A"
@@ -5177,8 +5377,11 @@ drives:
     username: "bob"
     password: "pw"
     auth_server_base_url: "{}"
-library:
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
 "#,
         tg.uri(),
         auth_a.uri(),
@@ -5526,13 +5729,11 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-  strm_path_prefix: "/strm"
-telegram:
-  bot_token: ""
-  user_id: 0
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
 drives:
   - id: "pan123-a"
     name: "Pan123 A"
@@ -5550,8 +5751,12 @@ drives:
     remote_path: "/lib-b"
     username: "bob"
     password: "pw"
-library:
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+    strm_path_prefix: "/strm"
 "#,
         data_dir.path().join("local").display()
     ));
@@ -5654,13 +5859,11 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-  strm_path_prefix: "/strm"
-telegram:
-  bot_token: ""
-  user_id: 0
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
 drives:
   - id: "pan123-a"
     name: "Pan123 A"
@@ -5678,8 +5881,12 @@ drives:
     remote_path: "/lib-b"
     username: "bob"
     password: "pw"
-library:
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+    strm_path_prefix: "/strm"
 "#,
         data_dir.path().join("local").display()
     ));
@@ -5816,20 +6023,11 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-  advertise_base_url: "http://bb.example:3100"
-  strm_path_prefix: "/d"
-emby_proxy:
-  enable: true
-  host: "127.0.0.1"
-  port: {emby_proxy_port}
-  upstream_base_url: "{}"
-  api_key: "emby-secret"
-telegram:
-  bot_token: ""
-  user_id: 0
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
 drives:
   - id: "pan123-a"
     name: "Pan123 A"
@@ -5839,11 +6037,23 @@ drives:
     remote_path: "/lib-a"
     username: "alice"
     password: "pw"
-library:
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+    advertise_base_url: "http://bb.example:3100"
+    strm_path_prefix: "/d"
+  emby:
+    server_url: "{}"
+    api_key: "emby-secret"
+    proxy:
+      enable: true
+      host: "127.0.0.1"
+      port: {emby_proxy_port}
 "#,
-        emby_upstream.uri(),
-        data_dir.path().join("local").display()
+        data_dir.path().join("local").display(),
+        emby_upstream.uri()
     ));
 
     let media_file_id =
@@ -5914,7 +6124,7 @@ library:
         .mount(&open_api)
         .await;
 
-    let (_client, _console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
         &data_dir,
         super::super::context::TestEndpointOverrides {
             pan123_base_url: Some(open_api.uri()),
@@ -5996,6 +6206,87 @@ library:
 
     emby_upstream.verify().await;
     open_api.verify().await;
+
+    // 3. Hot-reloading media.emby.{server_url, api_key} updates running emby_proxy upstream with no restart pending
+    let emby_upstream_v2 = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/emby/Items/42/PlaybackInfo"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaSources": [
+                {
+                    "Id": "ms-local",
+                    "Path": local_strm,
+                    "SupportsDirectPlay": false,
+                    "SupportsDirectStream": false,
+                    "SupportsTranscoding": true
+                }
+            ]
+        })))
+        .expect(1)
+        .mount(&emby_upstream_v2)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("Ids", "42"))
+        .and(query_param("api_key", "emby-secret-v2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "Items": [{
+                "Id": "42",
+                "Path": local_strm,
+                "MediaSources": [{
+                    "Id": "ms-local",
+                    "Path": local_strm
+                }]
+            }]
+        })))
+        .expect(1)
+        .mount(&emby_upstream_v2)
+        .await;
+
+    let reload_resp = client
+        .put(format!("{console_base}/api/config/media.emby"))
+        .json(&serde_json::json!({
+            "server_url": emby_upstream_v2.uri(),
+            "api_key": { "action": "set", "value": "emby-secret-v2" },
+            "notify": {
+                "enable": false,
+                "path_mapping": { "local_prefix": "", "emby_prefix": "" }
+            },
+            "proxy": {
+                "enable": true,
+                "host": "127.0.0.1",
+                "port": emby_proxy_port
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reload_resp.status(), reqwest::StatusCode::OK);
+    let reload_json: serde_json::Value = reload_resp.json().await.unwrap();
+    assert_eq!(
+        reload_json["pending_restart_sections"],
+        serde_json::json!([])
+    );
+
+    let pb_v2 = no_redirect
+        .post(format!(
+            "http://127.0.0.1:{emby_proxy_port}/emby/Items/42/PlaybackInfo"
+        ))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pb_v2.status(), reqwest::StatusCode::OK);
+    let stream_v2 = no_redirect
+        .get(format!(
+            "http://127.0.0.1:{emby_proxy_port}/emby/Videos/42/stream?MediaSourceId=ms-local"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream_v2.status(), reqwest::StatusCode::FOUND);
+    emby_upstream_v2.verify().await;
+
     shutdown_test_server(trigger_tx, server_task).await;
 }
 
@@ -6029,13 +6320,11 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-  strm_path_prefix: "/strm"
-telegram:
-  bot_token: ""
-  user_id: 0
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
 drives:
   - id: "pan123-a"
     name: "主盘 A"
@@ -6053,18 +6342,23 @@ drives:
     remote_path: "/lib-b"
     username: "bob"
     password: "pw"
-emby:
-  enable: true
-  server_url: "{}"
-  api_key: "emby-k"
-  path_mapping:
-    local_prefix: "{}"
-    emby_prefix: "/emby"
-library:
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+    strm_path_prefix: "/strm"
+  emby:
+    server_url: "{}"
+    api_key: "emby-k"
+    notify:
+      enable: true
+      path_mapping:
+        local_prefix: "{}"
+        emby_prefix: "/emby"
 "#,
-        emby_mock.uri(),
         local_dir.display(),
+        emby_mock.uri(),
         local_dir.display()
     ));
 
@@ -6432,15 +6726,14 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-  strm_path_prefix: "/strm"
-telegram:
-  bot_token: ""
-  user_id: 0
-tmdb:
-  api_key: "tmdb-k"
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
+metadata:
+  tmdb:
+    api_key: "tmdb-k"
 drives:
   - id: "pan123-disabled"
     name: "禁用盘"
@@ -6466,18 +6759,23 @@ drives:
     remote_path: "/lib-low"
     username: "bob"
     password: "pw"
-emby:
-  enable: true
-  server_url: "{}"
-  api_key: "emby-k"
-  path_mapping:
-    local_prefix: "{}"
-    emby_prefix: "/emby"
-library:
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+    strm_path_prefix: "/strm"
+  emby:
+    server_url: "{}"
+    api_key: "emby-k"
+    notify:
+      enable: true
+      path_mapping:
+        local_prefix: "{}"
+        emby_prefix: "/emby"
 "#,
-        emby_mock.uri(),
         local_dir.display(),
+        emby_mock.uri(),
         local_dir.display()
     ));
 
@@ -6872,15 +7170,14 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-  strm_path_prefix: "/strm"
-telegram:
-  bot_token: ""
-  user_id: 0
-tmdb:
-  api_key: "tmdb-k"
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
+metadata:
+  tmdb:
+    api_key: "tmdb-k"
 drives:
   - id: "pan123-a"
     name: "主盘 A"
@@ -6890,18 +7187,23 @@ drives:
     remote_path: "/lib-a"
     username: "alice"
     password: "pw"
-emby:
-  enable: true
-  server_url: "{}"
-  api_key: "emby-k"
-  path_mapping:
-    local_prefix: "{}"
-    emby_prefix: "/emby"
-library:
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+    strm_path_prefix: "/strm"
+  emby:
+    server_url: "{}"
+    api_key: "emby-k"
+    notify:
+      enable: true
+      path_mapping:
+        local_prefix: "{}"
+        emby_prefix: "/emby"
 "#,
-        emby_mock.uri(),
         local_dir.display(),
+        emby_mock.uri(),
         local_dir.display()
     ));
 
@@ -7156,15 +7458,14 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-  strm_path_prefix: "/strm"
-telegram:
-  bot_token: ""
-  user_id: 0
-tmdb:
-  api_key: "tmdb-k"
+sources:
+  telegram:
+    enabled: false
+    bot_token: ""
+    user_id: 0
+metadata:
+  tmdb:
+    api_key: "tmdb-k"
 drives:
   - id: "pan123-a"
     name: "盘 A"
@@ -7182,18 +7483,23 @@ drives:
     remote_path: "/lib-b"
     username: "bob"
     password: "pw"
-emby:
-  enable: true
-  server_url: "{}"
-  api_key: "emby-k"
-  path_mapping:
-    local_prefix: "{}"
-    emby_prefix: "/emby"
-library:
+media:
   local_path: "{}"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+    strm_path_prefix: "/strm"
+  emby:
+    server_url: "{}"
+    api_key: "emby-k"
+    notify:
+      enable: true
+      path_mapping:
+        local_prefix: "{}"
+        emby_prefix: "/emby"
 "#,
-        emby_mock.uri(),
         local_dir.display(),
+        emby_mock.uri(),
         local_dir.display()
     ));
 

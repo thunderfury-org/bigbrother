@@ -4,12 +4,16 @@ import {
   clearDriveAuthCache,
   cleanupOrphanDriveFile,
   createDrive,
+  createNotification,
+  createSourceSite,
   deleteDrive,
   deleteLibraryEpisode,
   deleteLibraryItem,
   deleteLibrarySeason,
   deleteMediaDirs,
+  deleteNotification,
   deleteShadowedDriveFile,
+  deleteSourceSite,
   getConfig,
   getDriveAuthStatus,
   getImport,
@@ -22,6 +26,8 @@ import {
   listImports,
   listLibraryItems,
   listMediaDirs,
+  listNotifications,
+  listSourceSites,
   pollDriveQrAuth,
   probeLibraryFile,
   reauthorizeDriveAuth,
@@ -33,8 +39,12 @@ import {
   startLibrarySync,
   testDriveAuth,
   testIntegrationConnection,
+  testNotificationConnection,
+  testSourceSiteConnection,
   updateConfigSection,
   updateDrive,
+  updateNotification,
+  updateSourceSite,
 } from './api';
 
 afterEach(() => {
@@ -554,13 +564,13 @@ describe('config settings API', () => {
   test('updateConfigSection sends PUT /api/config/{section} with JSON payload', async () => {
     const updated = {
       config_path: './data/config/config.yaml',
-      pending_restart_sections: ['media_server'],
+      pending_restart_sections: ['media.server'],
       readonly_sections: ['console'],
       sections: {},
     };
     const fetchMock = stubFetchOnce(updated);
 
-    const resp = await updateConfigSection('media_server', {
+    const resp = await updateConfigSection('media.server', {
       host: '0.0.0.0',
       port: 3101,
       advertise_base_url: 'https://media.example.com',
@@ -569,7 +579,7 @@ describe('config settings API', () => {
 
     expect(resp).toEqual(updated);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('/api/config/media_server');
+    expect(url).toBe('/api/config/media.server');
     expect(init).toMatchObject({
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -584,17 +594,95 @@ describe('config settings API', () => {
 
   test('updateConfigSection surfaces 400 validation errors via ApiError', async () => {
     const errorBody = JSON.stringify({
-      error: 'port: 端口必须在 1 到 65535 之间',
-      errors: [{ field: 'port', message: '端口必须在 1 到 65535 之间' }],
+      error: 'pan115.request_interval_ms: 间隔不能小于 0',
+      errors: [{ field: 'pan115.request_interval_ms', message: '间隔不能小于 0' }],
     });
     stubFetchPlainOnce(errorBody, { status: 400 });
 
     await expect(
-      updateConfigSection('pan115', { request_interval_ms: -1 }),
+      updateConfigSection('sources.parsers', { pan115: { request_interval_ms: -1 } }),
     ).rejects.toMatchObject({
       status: 400,
       body: errorBody,
     });
+  });
+
+  test('sources sites and notifications CRUD endpoints call expected routes', async () => {
+    const listSitesMock = stubFetchOnce({ sites: [] });
+    await expect(listSourceSites()).resolves.toEqual({ sites: [] });
+    expect(listSitesMock.mock.calls[0][0]).toBe('/api/sources/sites');
+
+    const cfgResp = {
+      config_path: './data/config/config.yaml',
+      pending_restart_sections: [],
+      readonly_sections: ['console'],
+      sections: {},
+    };
+    const createSiteMock = stubFetchOnce(cfgResp, { status: 201 });
+    await createSourceSite({
+      id: 'pan1-main',
+      name: '123 分享社区',
+      provider: 'pan1',
+      enabled: true,
+      base_url: 'https://123panfx.com',
+      cookie: { action: 'set', value: 'bbs_sid=abc' },
+      reply_message: 'ok',
+    });
+    expect(createSiteMock.mock.calls[0][0]).toBe('/api/sources/sites');
+    expect(createSiteMock.mock.calls[0][1]).toMatchObject({ method: 'POST' });
+
+    const updateSiteMock = stubFetchOnce(cfgResp);
+    await updateSourceSite('pan1-main', {
+      name: '主社区',
+      provider: 'pan1',
+      enabled: true,
+      base_url: 'https://123panfx.com',
+      cookie: { action: 'keep' },
+      reply_message: '感谢',
+    });
+    expect(updateSiteMock.mock.calls[0][0]).toBe('/api/sources/sites/pan1-main');
+    expect(updateSiteMock.mock.calls[0][1]).toMatchObject({ method: 'PUT' });
+
+    const delSiteMock = stubFetchOnce(cfgResp);
+    await deleteSourceSite('pan1-main');
+    expect(delSiteMock.mock.calls[0][0]).toBe('/api/sources/sites/pan1-main');
+    expect(delSiteMock.mock.calls[0][1]).toMatchObject({ method: 'DELETE' });
+
+    const listNotifyMock = stubFetchOnce({ notifications: [] });
+    await expect(listNotifications()).resolves.toEqual({ notifications: [] });
+    expect(listNotifyMock.mock.calls[0][0]).toBe('/api/notifications');
+
+    const createNotifyMock = stubFetchOnce(cfgResp, { status: 201 });
+    await createNotification({
+      id: 'tg-main',
+      name: '主推送',
+      provider: 'telegram',
+      enabled: true,
+      use_source_bot: true,
+      bot_token: { action: 'keep' },
+      chat_id: -10012345,
+      api_url: '',
+    });
+    expect(createNotifyMock.mock.calls[0][0]).toBe('/api/notifications');
+    expect(createNotifyMock.mock.calls[0][1]).toMatchObject({ method: 'POST' });
+
+    const updateNotifyMock = stubFetchOnce(cfgResp);
+    await updateNotification('tg-main', {
+      name: '群通知',
+      provider: 'telegram',
+      enabled: true,
+      use_source_bot: false,
+      bot_token: { action: 'set', value: '123:tok' },
+      chat_id: -100999,
+      api_url: '',
+    });
+    expect(updateNotifyMock.mock.calls[0][0]).toBe('/api/notifications/tg-main');
+    expect(updateNotifyMock.mock.calls[0][1]).toMatchObject({ method: 'PUT' });
+
+    const delNotifyMock = stubFetchOnce(cfgResp);
+    await deleteNotification('tg-main');
+    expect(delNotifyMock.mock.calls[0][0]).toBe('/api/notifications/tg-main');
+    expect(delNotifyMock.mock.calls[0][1]).toMatchObject({ method: 'DELETE' });
   });
 });
 
@@ -698,8 +786,8 @@ describe('per-drive auth API', () => {
 });
 
 describe('integration connectivity API', () => {
-  test('testIntegrationConnection posts to /api/integrations/{target}/test for all 5 targets', async () => {
-    for (const target of ['pan1', 'tmdb', 'openai', 'emby', 'telegram'] as const) {
+  test('testIntegrationConnection posts to /api/integrations/{target}/test for all builtin targets', async () => {
+    for (const target of ['sources.telegram', 'tmdb', 'llm', 'emby'] as const) {
       const payload = {
         target,
         ok: true,
@@ -717,10 +805,42 @@ describe('integration connectivity API', () => {
     }
   });
 
+  test('testSourceSiteConnection and testNotificationConnection post to scoped test routes', async () => {
+    const sitePayload = {
+      target: 'site:pan1-main',
+      ok: true,
+      checked_at: '2026-12-14T08:00:00Z',
+      message: 'site ok',
+      details: { kind: 'pan1', uid: 123 },
+      error: null,
+    };
+    const siteMock = stubFetchOnce(sitePayload);
+    await expect(testSourceSiteConnection('pan1-main')).resolves.toEqual(sitePayload);
+    expect(siteMock.mock.calls[0]).toMatchObject([
+      '/api/sources/sites/pan1-main/test',
+      { method: 'POST' },
+    ]);
+
+    const notifyPayload = {
+      target: 'notification:tg-main',
+      ok: true,
+      checked_at: '2026-12-14T08:00:00Z',
+      message: 'notify ok',
+      details: { kind: 'telegram', bot_id: 99 },
+      error: null,
+    };
+    const notifyMock = stubFetchOnce(notifyPayload);
+    await expect(testNotificationConnection('tg-main')).resolves.toEqual(notifyPayload);
+    expect(notifyMock.mock.calls[0]).toMatchObject([
+      '/api/notifications/tg-main/test',
+      { method: 'POST' },
+    ]);
+  });
+
   test('testIntegrationConnection surfaces 400, 401, and 502 error payloads via ApiError', async () => {
     for (const status of [400, 401, 502]) {
       const body = JSON.stringify({
-        target: 'openai',
+        target: 'llm',
         ok: false,
         checked_at: '2026-12-14T08:00:00Z',
         message: status === 400 ? '配置未完成' : status === 401 ? '鉴权失败' : '连接测试失败',
@@ -729,7 +849,7 @@ describe('integration connectivity API', () => {
       });
       stubFetchPlainOnce(body, { status });
 
-      await expect(testIntegrationConnection('openai')).rejects.toMatchObject({
+      await expect(testIntegrationConnection('llm')).rejects.toMatchObject({
         status,
         body,
       });

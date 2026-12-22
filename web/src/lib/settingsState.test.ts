@@ -89,31 +89,61 @@ function makeConfigResponse(overrides?: Partial<ConfigResponse>): ConfigResponse
           tv_auth_server_base_url: 'http://api.extscreen.com/quarkdrive',
         },
       ],
-      pan115: { request_interval_ms: 1500 },
-      pan1: { base_url: 'https://123panfx.com', cookie: unconfigured, reply_message: '' },
-      tmdb: { api_key: { configured: true, preview: 'tmdb...9999' } },
-      openai: { api_key: unconfigured, base_url: '', model: '' },
-      telegram: { bot_token: unconfigured, user_id: 0, api_url: null },
-      library: { local_path: '/data/strm' },
-      emby: {
-        enable: false,
-        server_url: null,
-        api_key: unconfigured,
-        path_mapping: { local_prefix: '', emby_prefix: '' },
+      sources: {
+        telegram: { enabled: false, bot_token: unconfigured, user_id: 0, api_url: null },
+        sites: [
+          {
+            id: 'pan1-main',
+            name: '123 分享社区',
+            provider: 'pan1',
+            enabled: true,
+            base_url: 'https://123panfx.com',
+            cookie: unconfigured,
+            reply_message: '',
+          },
+        ],
+        parsers: {
+          pan115: { request_interval_ms: 1500 },
+        },
       },
-      media_server: {
-        host: '127.0.0.1',
-        port: 3100,
-        advertise_base_url: null,
-        effective_advertise_base_url: 'http://127.0.0.1:3100',
-        strm_path_prefix: '/d',
+      notifications: [
+        {
+          id: 'tg-main',
+          name: '主推送',
+          provider: 'telegram',
+          enabled: false,
+          use_source_bot: true,
+          bot_token: unconfigured,
+          chat_id: 0,
+          api_url: null,
+        },
+      ],
+      metadata: {
+        tmdb: { api_key: { configured: true, preview: 'tmdb...9999' } },
+        llm: { api_key: unconfigured, base_url: '', model: '' },
       },
-      emby_proxy: {
-        enable: false,
-        host: '127.0.0.1',
-        port: 8097,
-        upstream_base_url: null,
-        api_key: unconfigured,
+      media: {
+        local_path: '/data/strm',
+        server: {
+          host: '127.0.0.1',
+          port: 3100,
+          advertise_base_url: null,
+          effective_advertise_base_url: 'http://127.0.0.1:3100',
+          strm_path_prefix: '/d',
+        },
+        emby: {
+          server_url: null,
+          api_key: unconfigured,
+          notify: {
+            enable: false,
+            path_mapping: { local_prefix: '', emby_prefix: '' },
+          },
+          proxy: {
+            enable: false,
+            host: '127.0.0.1',
+            port: 8097,
+          },
+        },
       },
       console: { enable: true, host: '127.0.0.1', port: 3200, readonly: true },
     },
@@ -219,35 +249,36 @@ describe('section labels, groups, and URL params', () => {
     const sourcesGroup = SETTINGS_GROUPS.find((g) => g.id === 'sources');
     expect(drivesGroup?.label).toBe('媒体网盘');
     expect(drivesGroup?.sublabel).toBe('多网盘实例、优先级与授权');
-    expect(sourcesGroup?.label).toBe('分享来源与解析');
-    expect(sourcesGroup?.sublabel).toBe('123 社区、115 解析');
+    expect(sourcesGroup?.label).toBe('来源与解析');
+    expect(sourcesGroup?.sublabel).toBe('Telegram、分享站点、链接解析');
   });
 
   test('maps restart sections and 5 domain groups consistently', () => {
-    expect(pendingRestartLabel('media_server')).toBe('Media Server');
-    expect(pendingRestartLabel('emby_proxy')).toBe('Emby 播放代理');
+    expect(pendingRestartLabel('media.server')).toBe('Media Server');
+    expect(pendingRestartLabel('media.emby.proxy')).toBe('Emby 播放代理');
     expect(pendingRestartLabel('console')).toBe('Web 控制台');
 
     expect(sectionGroupId('drives')).toBe('drives');
-    expect(sectionGroupId('pan1')).toBe('sources');
-    expect(sectionGroupId('pan115')).toBe('sources');
-    expect(sectionGroupId('library')).toBe('library');
-    expect(sectionGroupId('tmdb')).toBe('library');
-    expect(sectionGroupId('openai')).toBe('library');
-    expect(sectionGroupId('telegram')).toBe('messaging');
-    expect(sectionGroupId('media_server')).toBe('playback');
-    expect(sectionGroupId('emby')).toBe('playback');
-    expect(sectionGroupId('emby_proxy')).toBe('playback');
-    expect(sectionGroupId('console')).toBe('playback');
+    expect(sectionGroupId('sources.telegram')).toBe('sources');
+    expect(sectionGroupId('sources.sites')).toBe('sources');
+    expect(sectionGroupId('sources.parsers')).toBe('sources');
+    expect(sectionGroupId('notifications')).toBe('notifications');
+    expect(sectionGroupId('metadata')).toBe('metadata');
+    expect(sectionGroupId('media.local')).toBe('media');
+    expect(sectionGroupId('media.server')).toBe('media');
+    expect(sectionGroupId('media.emby')).toBe('media');
+    expect(sectionGroupId('media.emby.proxy')).toBe('media');
+    expect(sectionGroupId('console')).toBeNull();
     expect(sectionGroupId('unknown')).toBeNull();
   });
 
   test('parseSettingsGroupParam accepts valid ids and defaults invalid values to drives', () => {
     expect(parseSettingsGroupParam('drives')).toBe('drives');
     expect(parseSettingsGroupParam('sources')).toBe('sources');
-    expect(parseSettingsGroupParam('library')).toBe('library');
-    expect(parseSettingsGroupParam('messaging')).toBe('messaging');
-    expect(parseSettingsGroupParam('playback')).toBe('playback');
+    expect(parseSettingsGroupParam('notifications')).toBe('notifications');
+    expect(parseSettingsGroupParam('metadata')).toBe('metadata');
+    expect(parseSettingsGroupParam('media')).toBe('media');
+    expect(parseSettingsGroupParam('library')).toBe('drives');
     expect(parseSettingsGroupParam(null)).toBe('drives');
     expect(parseSettingsGroupParam(undefined)).toBe('drives');
     expect(parseSettingsGroupParam('')).toBe('drives');
@@ -257,13 +288,13 @@ describe('section labels, groups, and URL params', () => {
   test('classifies live-reload, restart-required, and readonly config sections', () => {
     const hotSections: ConfigSectionName[] = [
       'drives',
-      'pan115',
-      'pan1',
-      'tmdb',
-      'openai',
-      'telegram',
-      'emby',
-      'library',
+      'sources.telegram',
+      'sources.sites',
+      'sources.parsers',
+      'notifications',
+      'metadata',
+      'media.local',
+      'media.emby',
     ];
     for (const sec of hotSections) {
       expect(isHotReloadSection(sec)).toBe(true);
@@ -273,7 +304,7 @@ describe('section labels, groups, and URL params', () => {
       });
     }
 
-    const restartSections: ConfigSectionName[] = ['media_server', 'emby_proxy'];
+    const restartSections: ConfigSectionName[] = ['media.server', 'media.emby.proxy'];
     for (const sec of restartSections) {
       expect(isHotReloadSection(sec)).toBe(false);
       expect(sectionReloadBadge(sec, [])).toEqual({
@@ -293,18 +324,22 @@ describe('section labels, groups, and URL params', () => {
     });
   });
 
-  test('computes save toast semantics across hot-reload, pending-restart, and reverted sections', () => {
+  test('computes save toast semantics across hot-reload, pending-restart, and media.emby.proxy partial restart', () => {
     expect(saveSectionToast('drives', '多网盘来源', [])).toEqual({
       kind: 'success',
       message: '已保存「多网盘来源」配置，已立即生效',
     });
-    expect(saveSectionToast('media_server', 'Media Server', ['media_server'])).toEqual({
+    expect(saveSectionToast('media.server', 'Media Server', ['media.server'])).toEqual({
       kind: 'warning',
       message: '已保存「Media Server」配置，需重启 BigBrother 服务后生效',
     });
-    expect(saveSectionToast('media_server', 'Media Server', [])).toEqual({
+    expect(saveSectionToast('media.emby', 'Emby 联动与代理', ['media.emby.proxy'])).toEqual({
+      kind: 'warning',
+      message: '已保存「Emby 联动与代理」配置；播放代理监听变更需重启 BigBrother 服务后生效',
+    });
+    expect(saveSectionToast('media.emby', 'Emby 联动与代理', [])).toEqual({
       kind: 'success',
-      message: '已保存「Media Server」配置',
+      message: '已保存「Emby 联动与代理」配置，已立即生效',
     });
   });
 });
@@ -481,13 +516,21 @@ describe('dirty section detection across multi-drive and static sections', () =>
 
     // Non-drive normalization checks remain intact
     drafts.media_server.advertise_base_url = '   ';
-    expect(computeDirtySections(config, drafts).media_server).toBe(false);
+    expect(computeDirtySections(config, drafts)['media.server']).toBe(false);
     drafts.media_server.port = ' 3100 ';
-    expect(computeDirtySections(config, drafts).media_server).toBe(false);
-    (drafts.pan115 as { request_interval_ms: string | number }).request_interval_ms = 1500;
-    expect(computeDirtySections(config, drafts).pan115).toBe(false);
-    (drafts.pan115 as { request_interval_ms: string | number }).request_interval_ms = 2500;
-    expect(computeDirtySections(config, drafts).pan115).toBe(true);
+    expect(computeDirtySections(config, drafts)['media.server']).toBe(false);
+    (drafts.sources_parsers as { request_interval_ms: string | number }).request_interval_ms = 1500;
+    expect(computeDirtySections(config, drafts)['sources.parsers']).toBe(false);
+    (drafts.sources_parsers as { request_interval_ms: string | number }).request_interval_ms = 2500;
+    expect(computeDirtySections(config, drafts)['sources.parsers']).toBe(true);
+    drafts.sources_parsers.request_interval_ms = '1500';
+
+    drafts.notifications[0].chat_id = '-100999';
+    expect(computeDirtySections(config, drafts).notifications).toBe(true);
+    drafts.notifications[0].chat_id = '0';
+
+    drafts.metadata.llm_model = 'gpt-4o-mini';
+    expect(computeDirtySections(config, drafts).metadata).toBe(true);
   });
 });
 
@@ -591,11 +634,11 @@ describe('multi-drive readiness bar, banners, and sidebar indicators', () => {
   });
 
   test('aggregates top attention banner and sidebar group indicators with danger > dirty > warn priority', () => {
-    const config = makeConfigResponse({ pending_restart_sections: ['media_server'] });
+    const config = makeConfigResponse({ pending_restart_sections: ['media.emby.proxy'] });
     const drafts = buildAllDrafts(config);
     const cleanDirty = computeDirtySections(config, drafts);
 
-    expect(computeGroupIndicator('playback', config, {}, cleanDirty)).toEqual({
+    expect(computeGroupIndicator('media', config, {}, cleanDirty)).toEqual({
       tone: 'warn',
       title: '存在待重启生效的变更',
     });
@@ -626,7 +669,7 @@ describe('multi-drive readiness bar, banners, and sidebar indicators', () => {
       title: '1 个网盘尚未完成授权：主 123 网盘',
     });
 
-    drafts.pan1.reply_message = 'edited';
+    drafts.sources_sites[0].reply_message = 'edited';
     drafts.drives[0].remote_path = '/Other';
     const withDirtyDrives = computeDirtySections(config, drafts);
     expect(computeGroupIndicator('sources', config, unauthorizedMap, withDirtyDrives)).toEqual({
@@ -722,25 +765,25 @@ describe('per-drive auth state helpers', () => {
 });
 
 describe('integration connectivity state helpers', () => {
-  test('isIntegrationTestableSection and integrationDisplayName identify the 5 targets', () => {
-    expect(isIntegrationTestableSection('pan1')).toBe(true);
+  test('isIntegrationTestableSection and integrationDisplayName identify builtin and scoped targets', () => {
+    expect(isIntegrationTestableSection('sources.telegram')).toBe(true);
     expect(isIntegrationTestableSection('tmdb')).toBe(true);
-    expect(isIntegrationTestableSection('openai')).toBe(true);
+    expect(isIntegrationTestableSection('llm')).toBe(true);
     expect(isIntegrationTestableSection('emby')).toBe(true);
-    expect(isIntegrationTestableSection('telegram')).toBe(true);
     expect(isIntegrationTestableSection('drives')).toBe(false);
     expect(isIntegrationTestableSection('console')).toBe(false);
 
-    expect(integrationDisplayName('pan1')).toBe('123 分享社区');
+    expect(integrationDisplayName('sources.telegram')).toBe('Telegram 消息源');
     expect(integrationDisplayName('tmdb')).toBe('TMDB');
-    expect(integrationDisplayName('openai')).toBe('OpenAI');
-    expect(integrationDisplayName('emby')).toBe('Emby 通知');
-    expect(integrationDisplayName('telegram')).toBe('Telegram 机器人');
+    expect(integrationDisplayName('llm')).toBe('LLM 模型解析');
+    expect(integrationDisplayName('emby')).toBe('Emby 服务');
+    expect(integrationDisplayName('site:pan1-main')).toBe('分享社区站点');
+    expect(integrationDisplayName('notification:tg-main')).toBe('通知渠道');
   });
 
   test('parseIntegrationCheckError extracts structured check result and plain fallbacks', () => {
     const structured = {
-      target: 'telegram' as const,
+      target: 'sources.telegram' as const,
       ok: false,
       checked_at: '2026-12-14T08:00:00Z',
       message: '鉴权失败',
@@ -760,12 +803,12 @@ describe('integration connectivity state helpers', () => {
     });
   });
 
-  test('formatIntegrationCheckDetails renders detail chips for pan1, openai, emby, and telegram', () => {
+  test('formatIntegrationCheckDetails renders detail chips for pan1, llm, emby, and telegram', () => {
     expect(formatIntegrationCheckDetails(null)).toEqual([]);
     expect(formatIntegrationCheckDetails({ kind: 'pan1', uid: 25729 })).toEqual(['UID: 25729']);
     expect(
       formatIntegrationCheckDetails({
-        kind: 'openai',
+        kind: 'llm',
         model: 'gpt-4o-mini',
         listed_models_count: 12,
         model_listed: true,

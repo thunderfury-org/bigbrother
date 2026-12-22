@@ -1,4 +1,5 @@
 import type {
+  BuiltinIntegrationTestTarget,
   ConfigResponse,
   EditableConfigSection,
   IntegrationTestTarget,
@@ -8,10 +9,10 @@ import {
   type DriveAuthMap,
 } from './driveDrafts';
 
-export type SettingsGroupId = 'drives' | 'sources' | 'library' | 'messaging' | 'playback';
+export type SettingsGroupId = 'drives' | 'sources' | 'notifications' | 'metadata' | 'media';
 export type SettingsTabId = SettingsGroupId;
 export type DriveModalTarget = 'new' | string;
-export type ConfigSectionName = EditableConfigSection | 'console';
+export type ConfigSectionName = EditableConfigSection | 'media.emby.proxy' | 'console';
 export type SectionReloadKind = 'live' | 'restart' | 'readonly';
 
 export interface SettingsGroupMeta {
@@ -32,31 +33,31 @@ export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
   },
   {
     id: 'sources',
-    label: '分享来源与解析',
-    sublabel: '123 社区、115 解析',
-    description: '配置 123 分享社区会话凭据与公开 115 分享链接解析限流策略',
-    sections: ['pan1', 'pan115'],
+    label: '来源与解析',
+    sublabel: 'Telegram、分享站点、链接解析',
+    description: '管理 Telegram 入站消息源、多分享社区站点与公开分享链接解析限流策略',
+    sections: ['sources.telegram', 'sources.sites', 'sources.parsers'],
   },
   {
-    id: 'library',
-    label: '媒体库与识别',
-    sublabel: '路径、TMDB、OpenAI',
-    description: '配置本地 STRM 根目录以及影片元数据解析',
-    sections: ['library', 'tmdb', 'openai'],
+    id: 'notifications',
+    label: '通知渠道',
+    sublabel: '多渠道推送与异步通知',
+    description: '配置导入完成与系统异步通知推送渠道，支持复用消息源机器人或独立配置',
+    sections: ['notifications'],
   },
   {
-    id: 'messaging',
-    label: '消息与推送',
-    sublabel: 'Telegram 机器人',
-    description: '配置 Telegram 机器人接收来源与推送导入结果',
-    sections: ['telegram'],
+    id: 'metadata',
+    label: '识别与元数据',
+    sublabel: 'TMDB、模型识别',
+    description: '配置 TMDB 元数据检索与兼容接口的大模型标题解析参数',
+    sections: ['metadata'],
   },
   {
-    id: 'playback',
-    label: 'Emby 与本地服务',
-    sublabel: 'STRM、通知、代理、控制台',
-    description: '配置 STRM 重定向服务、Emby 联动与本机控制台信息',
-    sections: ['media_server', 'emby', 'emby_proxy', 'console'],
+    id: 'media',
+    label: '媒体库与播放',
+    sublabel: '路径、STRM 服务、Emby',
+    description: '配置本地 STRM 根目录、STRM 重定向服务以及 Emby 通知与播放代理',
+    sections: ['media.local', 'media.server', 'media.emby', 'media.emby.proxy'],
   },
 ];
 
@@ -76,13 +77,13 @@ export interface SectionReloadBadge {
 
 const HOT_RELOAD_SECTIONS: ReadonlySet<ConfigSectionName> = new Set<ConfigSectionName>([
   'drives',
-  'pan115',
-  'pan1',
-  'tmdb',
-  'openai',
-  'telegram',
-  'emby',
-  'library',
+  'sources.telegram',
+  'sources.sites',
+  'sources.parsers',
+  'notifications',
+  'metadata',
+  'media.local',
+  'media.emby',
 ]);
 
 export function dirtySectionsInGroup(
@@ -92,15 +93,16 @@ export function dirtySectionsInGroup(
   const group = SETTINGS_GROUPS.find((g) => g.id === groupId);
   if (!group) return [];
   return group.sections.filter(
-    (sec): sec is EditableConfigSection => sec !== 'console' && Boolean(dirtyMap[sec]),
+    (sec): sec is EditableConfigSection =>
+      sec !== 'console' && sec !== 'media.emby.proxy' && Boolean(dirtyMap[sec]),
   );
 }
 
 export function pendingRestartLabel(section: string): string {
   switch (section) {
-    case 'media_server':
+    case 'media.server':
       return 'Media Server';
-    case 'emby_proxy':
+    case 'media.emby.proxy':
       return 'Emby 播放代理';
     case 'console':
       return 'Web 控制台';
@@ -113,20 +115,20 @@ export function sectionGroupId(section: string): SettingsGroupId | null {
   switch (section) {
     case 'drives':
       return 'drives';
-    case 'pan1':
-    case 'pan115':
+    case 'sources.telegram':
+    case 'sources.sites':
+    case 'sources.parsers':
       return 'sources';
-    case 'library':
-    case 'tmdb':
-    case 'openai':
-      return 'library';
-    case 'telegram':
-      return 'messaging';
-    case 'media_server':
-    case 'emby':
-    case 'emby_proxy':
+    case 'notifications':
+      return 'notifications';
+    case 'metadata':
+      return 'metadata';
+    case 'media.local':
+    case 'media.server':
+    case 'media.emby':
+    case 'media.emby.proxy':
+      return 'media';
     case 'console':
-      return 'playback';
     default:
       return null;
   }
@@ -168,6 +170,12 @@ export function saveSectionToast(
       message: `已保存「${label}」配置，需重启 BigBrother 服务后生效`,
     };
   }
+  if (section === 'media.emby' && pendingRestartSections.includes('media.emby.proxy')) {
+    return {
+      kind: 'warning',
+      message: `已保存「${label}」配置；播放代理监听变更需重启 BigBrother 服务后生效`,
+    };
+  }
   if (isHotReloadSection(section)) {
     return {
       kind: 'success',
@@ -183,7 +191,7 @@ export function saveSectionToast(
 export type ReadinessTone = 'ok' | 'warn' | 'danger' | 'muted' | 'optional';
 
 export interface ReadinessItem {
-  id: 'drives' | 'library' | 'tmdb' | 'telegram';
+  id: 'drives' | 'library' | 'tmdb' | 'telegram_source' | 'notifications';
   label: string;
   statusLabel: string;
   tone: ReadinessTone;
@@ -251,9 +259,33 @@ export function computeReadinessItems(
     }
   }
 
-  const libraryReady = config.sections.library.local_path.trim().length > 0;
-  const tmdbReady = config.sections.tmdb.api_key.configured;
-  const telegramReady = config.sections.telegram.bot_token.configured;
+  const libraryReady = config.sections.media.local_path.trim().length > 0;
+  const tmdbReady = config.sections.metadata.tmdb.api_key.configured;
+  const tgSource = config.sections.sources.telegram;
+  let tgTone: ReadinessTone = 'optional';
+  let tgStatus = '未启用';
+  if (tgSource.enabled && tgSource.bot_token.configured) {
+    tgTone = 'ok';
+    tgStatus = '已启用';
+  } else if (tgSource.enabled) {
+    tgTone = 'warn';
+    tgStatus = '待配置';
+  } else if (tgSource.bot_token.configured) {
+    tgTone = 'optional';
+    tgStatus = '已停用';
+  }
+
+  const channels = config.sections.notifications;
+  const enabledChannels = channels.filter((c) => c.enabled);
+  let notifyTone: ReadinessTone = 'optional';
+  let notifyStatus = '未配置';
+  if (enabledChannels.length > 0) {
+    notifyTone = 'ok';
+    notifyStatus = `${enabledChannels.length} 个已启用`;
+  } else if (channels.length > 0) {
+    notifyTone = 'optional';
+    notifyStatus = '已停用';
+  }
 
   return [
     {
@@ -271,8 +303,8 @@ export function computeReadinessItems(
       statusLabel: libraryReady ? '已配置' : '待配置',
       tone: libraryReady ? 'ok' : 'muted',
       required: true,
-      group: 'library',
-      anchorId: 'section-library',
+      group: 'media',
+      anchorId: 'section-media-local',
     },
     {
       id: 'tmdb',
@@ -280,17 +312,26 @@ export function computeReadinessItems(
       statusLabel: tmdbReady ? '已配置' : '待配置',
       tone: tmdbReady ? 'ok' : 'muted',
       required: true,
-      group: 'library',
-      anchorId: 'section-tmdb',
+      group: 'metadata',
+      anchorId: 'section-metadata',
     },
     {
-      id: 'telegram',
-      label: 'Telegram',
-      statusLabel: telegramReady ? '已配置' : '未启用',
-      tone: telegramReady ? 'ok' : 'optional',
+      id: 'telegram_source',
+      label: '消息源',
+      statusLabel: tgStatus,
+      tone: tgTone,
       required: false,
-      group: 'messaging',
-      anchorId: 'section-telegram',
+      group: 'sources',
+      anchorId: 'section-sources-telegram',
+    },
+    {
+      id: 'notifications',
+      label: '通知渠道',
+      statusLabel: notifyStatus,
+      tone: notifyTone,
+      required: false,
+      group: 'notifications',
+      anchorId: 'section-notifications',
     },
   ];
 }
@@ -331,31 +372,36 @@ export function computeGroupIndicator(
   return null;
 }
 
-const INTEGRATION_TEST_TARGETS: ReadonlySet<ConfigSectionName> = new Set<ConfigSectionName>([
-  'pan1',
+const BUILTIN_TEST_TARGETS: ReadonlySet<string> = new Set<BuiltinIntegrationTestTarget>([
+  'sources.telegram',
   'tmdb',
-  'openai',
+  'llm',
   'emby',
-  'telegram',
 ]);
 
 export function isIntegrationTestableSection(
-  section: ConfigSectionName,
-): section is IntegrationTestTarget {
-  return INTEGRATION_TEST_TARGETS.has(section);
+  target: string,
+): target is BuiltinIntegrationTestTarget {
+  return BUILTIN_TEST_TARGETS.has(target);
 }
 
 export function integrationDisplayName(target: IntegrationTestTarget): string {
   switch (target) {
-    case 'pan1':
-      return '123 分享社区';
+    case 'sources.telegram':
+      return 'Telegram 消息源';
     case 'tmdb':
       return 'TMDB';
-    case 'openai':
-      return 'OpenAI';
+    case 'llm':
+      return 'LLM 模型解析';
     case 'emby':
-      return 'Emby 通知';
-    case 'telegram':
-      return 'Telegram 机器人';
+      return 'Emby 服务';
+    default:
+      if (target.startsWith('site:')) {
+        return '分享社区站点';
+      }
+      if (target.startsWith('notification:')) {
+        return '通知渠道';
+      }
+      return target;
   }
 }

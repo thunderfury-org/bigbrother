@@ -1,11 +1,12 @@
 <script lang="ts">
+  import Bell from '@lucide/svelte/icons/bell';
   import Check from '@lucide/svelte/icons/check';
   import Copy from '@lucide/svelte/icons/copy';
-  import FolderCog from '@lucide/svelte/icons/folder-cog';
   import HardDrive from '@lucide/svelte/icons/hard-drive';
   import Link2 from '@lucide/svelte/icons/link-2';
-  import Send from '@lucide/svelte/icons/send';
   import Server from '@lucide/svelte/icons/server';
+  import Sparkles from '@lucide/svelte/icons/sparkles';
+  import type { ConsoleConfigView } from '../api';
   import {
     SETTINGS_GROUPS,
     type GroupIndicator,
@@ -17,11 +18,12 @@
   interface Props {
     activeGroup: SettingsGroupId;
     configPath: string;
+    consoleConfig: ConsoleConfigView;
     indicators: Record<SettingsGroupId, GroupIndicator | null>;
     onSelect: (group: SettingsGroupId) => void;
   }
 
-  let { activeGroup, configPath, indicators, onSelect }: Props = $props();
+  let { activeGroup, configPath, consoleConfig, indicators, onSelect }: Props = $props();
 
   let copied = $state(false);
   let navEl = $state<HTMLDivElement | null>(null);
@@ -69,10 +71,10 @@
             <HardDrive size={16} />
           {:else if group.id === 'sources'}
             <Link2 size={16} />
-          {:else if group.id === 'library'}
-            <FolderCog size={16} />
-          {:else if group.id === 'messaging'}
-            <Send size={16} />
+          {:else if group.id === 'notifications'}
+            <Bell size={16} />
+          {:else if group.id === 'metadata'}
+            <Sparkles size={16} />
           {:else}
             <Server size={16} />
           {/if}
@@ -93,25 +95,45 @@
   </div>
 
   <div class="sidebar-footer">
-    <div class="footer-head">
-      <span class="footer-caption">配置文件</span>
-      <button
-        type="button"
-        class="copy-btn"
-        onclick={() => void copyPath()}
-        title="复制配置文件路径"
-        aria-label="复制配置文件路径"
-      >
-        {#if copied}
-          <Check size={12} />
-          <span>已复制</span>
-        {:else}
-          <Copy size={12} />
-          <span>复制</span>
-        {/if}
-      </button>
+    <div class="console-compact" aria-label="Web 控制台状态">
+      <div class="footer-head">
+        <span class="footer-caption">Web 控制台</span>
+        <div class="console-pills">
+          <span class="console-state-pill" class:is-enabled={consoleConfig.enable}>
+            {consoleConfig.enable ? '已启用' : '未启用'}
+          </span>
+          <span class="console-ro-pill">只读</span>
+        </div>
+      </div>
+      <div class="console-addr mono tabular-nums">
+        {consoleConfig.host}:{consoleConfig.port}
+      </div>
+      <p class="console-compact-hint">
+        监听参数需编辑配置文件并重启生效
+      </p>
     </div>
-    <p class="footer-path mono" title={configPath}>{configPath}</p>
+
+    <div class="config-file-compact">
+      <div class="footer-head">
+        <span class="footer-caption">配置文件</span>
+        <button
+          type="button"
+          class="copy-btn"
+          onclick={() => void copyPath()}
+          title="复制配置文件路径"
+          aria-label="复制配置文件路径"
+        >
+          {#if copied}
+            <Check size={12} />
+            <span>已复制</span>
+          {:else}
+            <Copy size={12} />
+            <span>复制</span>
+          {/if}
+        </button>
+      </div>
+      <p class="footer-path mono" title={configPath}>{configPath}</p>
+    </div>
   </div>
 </aside>
 
@@ -227,7 +249,59 @@
     border-top: 1px solid var(--color-bb-line);
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 12px;
+  }
+
+  .console-compact,
+  .config-file-compact {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .console-compact {
+    padding: 9px 10px;
+    border: 1px solid var(--color-bb-line);
+    border-radius: 8px;
+    background: var(--color-bb-surface-subtle);
+  }
+
+  .console-pills {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .console-state-pill,
+  .console-ro-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--color-bb-line);
+    background: var(--color-bb-surface);
+    color: var(--color-bb-muted);
+  }
+
+  .console-state-pill.is-enabled {
+    color: var(--color-bb-ok-text);
+    background: var(--color-bb-ok-soft);
+    border-color: var(--color-bb-ok-border);
+  }
+
+  .console-addr {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--color-bb-ink-strong);
+    overflow-wrap: anywhere;
+  }
+
+  .console-compact-hint {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--color-bb-subtle);
   }
 
   .footer-head {

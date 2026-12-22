@@ -262,8 +262,10 @@ async fn cli_context_passes_pan115_request_interval_to_client() {
     let data_dir = TempCliDataDir::new();
     data_dir.write_config(
         r#"
-pan115:
-  request_interval_ms: 900
+sources:
+  parsers:
+    pan115:
+      request_interval_ms: 900
 "#,
     );
 
@@ -280,8 +282,10 @@ async fn cli_context_loads_legacy_config_with_pan189_section() {
 pan189:
   username: "legacy@189.cn"
   password: "legacy-password"
-pan115:
-  request_interval_ms: 1200
+sources:
+  parsers:
+    pan115:
+      request_interval_ms: 1200
 "#,
     );
 

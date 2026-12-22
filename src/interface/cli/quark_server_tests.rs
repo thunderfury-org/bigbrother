@@ -154,15 +154,16 @@ console:
   enable: true
   host: "127.0.0.1"
   port: {console_port}
-media_server:
-  host: "127.0.0.1"
-  port: {media_port}
-  strm_download_url: "http://127.0.0.1:{media_port}/d"
-  strm_path_prefix: "/d"
-library:
+metadata:
+  tmdb:
+    api_key: "tmdb-key"
+media:
   local_path: "{}"
-tmdb:
-  api_key: "tmdb-key"
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+    advertise_base_url: "http://127.0.0.1:{media_port}"
+    strm_path_prefix: "/d"
 drives:
   - id: "quark-main"
     name: "夸克主库"

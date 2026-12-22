@@ -7,9 +7,9 @@
   import Skeleton from '../lib/Skeleton.svelte';
   import ErrorState from '../lib/ui/ErrorState.svelte';
   import DrivesGroup from '../lib/settings/DrivesGroup.svelte';
-  import LibraryGroup from '../lib/settings/LibraryGroup.svelte';
-  import MessagingGroup from '../lib/settings/MessagingGroup.svelte';
-  import PlaybackGroup from '../lib/settings/PlaybackGroup.svelte';
+  import MediaGroup from '../lib/settings/MediaGroup.svelte';
+  import MetadataGroup from '../lib/settings/MetadataGroup.svelte';
+  import NotificationsGroup from '../lib/settings/NotificationsGroup.svelte';
   import SettingsReadinessBar from '../lib/settings/SettingsReadinessBar.svelte';
   import SettingsSidebar from '../lib/settings/SettingsSidebar.svelte';
   import SourcesGroup from '../lib/settings/SourcesGroup.svelte';
@@ -151,6 +151,7 @@
       <SettingsSidebar
         activeGroup={ctrl.activeGroup}
         configPath={ctrl.config.config_path}
+        consoleConfig={ctrl.config.sections.console}
         indicators={ctrl.groupIndicators}
         onSelect={(group) => void ctrl.selectGroup(group)}
       />
@@ -198,19 +199,60 @@
               bind:drafts={ctrl.drafts}
               pendingRestartSections={ctrl.pendingRestartSections}
               dirtyMap={ctrl.dirtyMap}
+              dirtySites={ctrl.dirtySites}
               saving={ctrl.saving}
+              savingSites={ctrl.savingSites}
+              deletingSiteId={ctrl.deletingSiteId}
               refreshing={ctrl.refreshing}
               sectionError={ctrl.sectionError}
               fieldErrors={ctrl.fieldErrors}
+              siteErrors={ctrl.siteErrors}
+              siteFieldErrors={ctrl.siteFieldErrors}
+              bind:createSiteDraft={ctrl.createSiteDraft}
+              creatingSite={ctrl.creatingSite}
+              createSiteError={ctrl.createSiteError}
+              createSiteFieldErrors={ctrl.createSiteFieldErrors}
               testingIntegration={ctrl.testingIntegration}
               integrationResults={ctrl.integrationResults}
               onRunTest={(target) => void ctrl.runIntegrationTest(target)}
+              onRunSiteTest={(siteId) => void ctrl.runSiteTest(siteId)}
               onResetSection={ctrl.resetSection}
-              onSubmitPan1={ctrl.submitPan1}
-              onSubmitPan115={ctrl.submitPan115}
+              onSubmitSourcesTelegram={ctrl.submitSourcesTelegram}
+              onSubmitSourcesParsers={ctrl.submitSourcesParsers}
+              onOpenCreateSite={ctrl.openCreateSite}
+              onCancelCreateSite={ctrl.cancelCreateSite}
+              onSubmitCreateSite={ctrl.submitCreateSite}
+              onSubmitSite={(siteId, e) => void ctrl.submitSite(siteId, e)}
+              onResetSite={ctrl.resetSite}
+              onDeleteSite={(siteId) => void ctrl.handleDeleteSite(siteId)}
             />
-          {:else if ctrl.activeGroup === 'library'}
-            <LibraryGroup
+          {:else if ctrl.activeGroup === 'notifications'}
+            <NotificationsGroup
+              bind:drafts={ctrl.drafts}
+              pendingRestartSections={ctrl.pendingRestartSections}
+              dirtyNotifications={ctrl.dirtyNotifications}
+              savingNotifications={ctrl.savingNotifications}
+              deletingNotificationId={ctrl.deletingNotificationId}
+              refreshing={ctrl.refreshing}
+              notificationErrors={ctrl.notificationErrors}
+              notificationFieldErrors={ctrl.notificationFieldErrors}
+              bind:createNotificationDraft={ctrl.createNotificationDraft}
+              creatingNotification={ctrl.creatingNotification}
+              createNotificationError={ctrl.createNotificationError}
+              createNotificationFieldErrors={ctrl.createNotificationFieldErrors}
+              sourceTelegramBotConfigured={ctrl.config.sections.sources.telegram.bot_token.configured}
+              testingIntegration={ctrl.testingIntegration}
+              integrationResults={ctrl.integrationResults}
+              onRunNotificationTest={(channelId) => void ctrl.runNotificationTest(channelId)}
+              onOpenCreateNotification={ctrl.openCreateNotification}
+              onCancelCreateNotification={ctrl.cancelCreateNotification}
+              onSubmitCreateNotification={ctrl.submitCreateNotification}
+              onSubmitNotification={(channelId, e) => void ctrl.submitNotification(channelId, e)}
+              onResetNotification={ctrl.resetNotification}
+              onDeleteNotification={(channelId) => void ctrl.handleDeleteNotification(channelId)}
+            />
+          {:else if ctrl.activeGroup === 'metadata'}
+            <MetadataGroup
               bind:drafts={ctrl.drafts}
               pendingRestartSections={ctrl.pendingRestartSections}
               dirtyMap={ctrl.dirtyMap}
@@ -222,27 +264,10 @@
               integrationResults={ctrl.integrationResults}
               onRunTest={(target) => void ctrl.runIntegrationTest(target)}
               onResetSection={ctrl.resetSection}
-              onSubmitLibrary={ctrl.submitLibrary}
-              onSubmitTmdb={ctrl.submitTmdb}
-              onSubmitOpenai={ctrl.submitOpenai}
-            />
-          {:else if ctrl.activeGroup === 'messaging'}
-            <MessagingGroup
-              bind:drafts={ctrl.drafts}
-              pendingRestartSections={ctrl.pendingRestartSections}
-              dirtyMap={ctrl.dirtyMap}
-              saving={ctrl.saving}
-              refreshing={ctrl.refreshing}
-              sectionError={ctrl.sectionError}
-              fieldErrors={ctrl.fieldErrors}
-              testingIntegration={ctrl.testingIntegration}
-              integrationResults={ctrl.integrationResults}
-              onRunTest={(target) => void ctrl.runIntegrationTest(target)}
-              onResetSection={ctrl.resetSection}
-              onSubmitTelegram={ctrl.submitTelegram}
+              onSubmitMetadata={ctrl.submitMetadata}
             />
           {:else}
-            <PlaybackGroup
+            <MediaGroup
               config={ctrl.config}
               bind:drafts={ctrl.drafts}
               pendingRestartSections={ctrl.pendingRestartSections}
@@ -255,21 +280,34 @@
               integrationResults={ctrl.integrationResults}
               onRunTest={(target) => void ctrl.runIntegrationTest(target)}
               onResetSection={ctrl.resetSection}
+              onSubmitMediaLocal={ctrl.submitMediaLocal}
               onSubmitMediaServer={ctrl.submitMediaServer}
-              onSubmitEmby={ctrl.submitEmby}
-              onSubmitEmbyProxy={ctrl.submitEmbyProxy}
+              onSubmitMediaEmby={ctrl.submitMediaEmby}
             />
           {/if}
         </div>
       </div>
     </div>
 
-    <footer class="mobile-config-bar" aria-label="配置文件位置">
+    <footer class="mobile-config-bar" aria-label="控制台与配置文件信息">
       <div class="mobile-config-meta">
-        <span class="mobile-config-label">配置文件</span>
-        <span class="mobile-config-path mono" title={ctrl.config.config_path}>
-          {ctrl.config.config_path}
-        </span>
+        <div class="mobile-console-row">
+          <div class="mobile-console-head">
+            <span class="mobile-config-label">Web 控制台</span>
+            <span class="mobile-console-state">
+              {ctrl.config.sections.console.enable ? '已启用' : '未启用'} · 只读
+            </span>
+          </div>
+          <span class="mobile-config-addr mono tabular-nums">
+            {ctrl.config.sections.console.host}:{ctrl.config.sections.console.port}
+          </span>
+        </div>
+        <div class="mobile-path-row">
+          <span class="mobile-config-label">配置文件</span>
+          <span class="mobile-config-path mono" title={ctrl.config.config_path}>
+            {ctrl.config.config_path}
+          </span>
+        </div>
       </div>
       <button
         type="button"
@@ -458,15 +496,40 @@
     .mobile-config-meta {
       display: flex;
       flex-direction: column;
-      gap: 2px;
+      gap: 6px;
       min-width: 0;
       flex: 1;
+    }
+
+    .mobile-console-row,
+    .mobile-path-row {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .mobile-console-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .mobile-console-state {
+      font-size: 11px;
+      color: var(--color-bb-subtle);
     }
 
     .mobile-config-label {
       font-size: 11.5px;
       font-weight: 600;
       color: var(--color-bb-muted);
+    }
+
+    .mobile-config-addr {
+      font-size: 12px;
+      color: var(--color-bb-ink-strong);
     }
 
     .mobile-config-path {

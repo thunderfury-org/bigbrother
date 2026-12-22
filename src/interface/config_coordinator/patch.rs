@@ -4,9 +4,11 @@ use crate::{
     domain::drive::DriveProviderKind,
     interface::cli::config::{
         AppConfig, DEFAULT_DRIVE_PRIORITY, DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL,
-        DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL, DriveConfig, DriveProviderSettings,
-        EmbyPathMappingConfig, Pan115DriveConfig, Pan123DriveConfig, QuarkDriveConfig,
-        is_valid_drive_id,
+        DEFAULT_PAN1_BASE_URL, DEFAULT_PAN1_REPLY_MESSAGE, DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL,
+        DriveConfig, DriveProviderSettings, EmbyPathMappingConfig, NotificationChannelConfig,
+        NotificationProviderKind, NotificationProviderSettings, Pan1SiteConfig, Pan115DriveConfig,
+        Pan123DriveConfig, QuarkDriveConfig, SourceSiteConfig, SourceSiteProviderKind,
+        SourceSiteSettings, TelegramNotificationConfig, is_valid_instance_id,
     },
 };
 
@@ -67,18 +69,82 @@ pub(super) struct ReorderDrivesPatch {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Pan115Patch {
+struct SourcesTelegramPatch {
+    enabled: bool,
+    #[serde(default)]
+    bot_token: SecretUpdate,
+    user_id: i64,
+    #[serde(default)]
+    api_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceSitesPatch {
+    sites: Vec<SourceSitePatch>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SourceSitePatch {
+    #[serde(default)]
+    pub(super) id: Option<String>,
+    #[serde(default)]
+    name: String,
+    provider: SourceSiteProviderKind,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    cookie: SecretUpdate,
+    #[serde(default)]
+    reply_message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourcesParsersPatch {
+    pan115: Pan115ParserPatch,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pan115ParserPatch {
     request_interval_ms: i64,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Pan1Patch {
-    base_url: String,
+struct NotificationsPatch {
+    notifications: Vec<NotificationChannelPatch>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NotificationChannelPatch {
     #[serde(default)]
-    cookie: SecretUpdate,
+    pub(super) id: Option<String>,
     #[serde(default)]
-    reply_message: String,
+    name: String,
+    provider: NotificationProviderKind,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    use_source_bot: Option<bool>,
+    #[serde(default)]
+    bot_token: SecretUpdate,
+    #[serde(default)]
+    chat_id: Option<i64>,
+    #[serde(default)]
+    api_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MetadataPatch {
+    tmdb: TmdbPatch,
+    llm: LlmPatch,
 }
 
 #[derive(Debug, Deserialize)]
@@ -90,7 +156,7 @@ struct TmdbPatch {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OpenaiPatch {
+struct LlmPatch {
     #[serde(default)]
     api_key: SecretUpdate,
     #[serde(default)]
@@ -101,38 +167,9 @@ struct OpenaiPatch {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TelegramPatch {
-    #[serde(default)]
-    bot_token: SecretUpdate,
-    user_id: i64,
-    #[serde(default)]
-    api_url: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LibraryPatch {
+struct MediaLocalPatch {
     #[serde(default)]
     local_path: String,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct EmbyPathMappingPatch {
-    local_prefix: String,
-    emby_prefix: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EmbyPatch {
-    enable: bool,
-    #[serde(default)]
-    server_url: Option<String>,
-    #[serde(default)]
-    api_key: SecretUpdate,
-    #[serde(default)]
-    path_mapping: EmbyPathMappingPatch,
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,16 +182,38 @@ struct MediaServerPatch {
     strm_path_prefix: String,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct EmbyPathMappingPatch {
+    local_prefix: String,
+    emby_prefix: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct EmbyNotifyPatch {
+    enable: bool,
+    path_mapping: EmbyPathMappingPatch,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmbyProxyPatch {
     enable: bool,
     host: String,
     port: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaEmbyPatch {
     #[serde(default)]
-    upstream_base_url: Option<String>,
+    server_url: Option<String>,
     #[serde(default)]
     api_key: SecretUpdate,
+    #[serde(default)]
+    notify: EmbyNotifyPatch,
+    proxy: EmbyProxyPatch,
 }
 
 pub(super) fn parse_patch<T: for<'de> Deserialize<'de>>(
@@ -182,7 +241,7 @@ pub(super) fn apply_section_patch(
             for (idx, item) in patch.drives.into_iter().enumerate() {
                 let prefix = format!("drives[{idx}].");
                 let id = item.id.as_deref().map(str::trim).unwrap_or("").to_owned();
-                if !is_valid_drive_id(&id) {
+                if !is_valid_instance_id(&id) {
                     errors.push(FieldValidationError {
                         field: format!("{prefix}id"),
                         message: "网盘 ID 不能为空，须为 1 至 64 位字母/数字/下划线/连字符，且不能为 reorder".to_owned(),
@@ -202,158 +261,192 @@ pub(super) fn apply_section_patch(
                 candidate.drives = updated_drives;
             }
         }
-        EditableSection::Pan115 => {
-            let patch: Pan115Patch = parse_patch(payload)?;
-            if !(0..=MAX_PAN115_REQUEST_INTERVAL_MS).contains(&patch.request_interval_ms) {
-                errors.push(FieldValidationError {
-                    field: "request_interval_ms".to_owned(),
-                    message: format!(
-                        "请求间隔必须在 0 到 {MAX_PAN115_REQUEST_INTERVAL_MS} 毫秒之间"
-                    ),
-                });
-            } else {
-                candidate.pan115.request_interval_ms = patch.request_interval_ms as u64;
-            }
-        }
-        EditableSection::Pan1 => {
-            let patch: Pan1Patch = parse_patch(payload)?;
-            match validate_http_url(&patch.base_url, "base_url", false, true) {
-                Ok(Some(url)) => candidate.pan1.base_url = url,
-                Ok(None) => {}
-                Err(err) => errors.push(err),
-            }
-            apply_secret_update(
-                &mut candidate.pan1.cookie,
-                patch.cookie,
-                "cookie",
-                true,
-                errors,
-            );
-            candidate.pan1.reply_message = patch.reply_message.trim().to_owned();
-        }
-        EditableSection::Tmdb => {
-            let patch: TmdbPatch = parse_patch(payload)?;
-            apply_secret_update(
-                &mut candidate.tmdb.api_key,
-                patch.api_key,
-                "api_key",
-                true,
-                errors,
-            );
-        }
-        EditableSection::Openai => {
-            let patch: OpenaiPatch = parse_patch(payload)?;
-            apply_secret_update(
-                &mut candidate.openai.api_key,
-                patch.api_key,
-                "api_key",
-                true,
-                errors,
-            );
-            match validate_http_url(&patch.base_url, "base_url", true, true) {
-                Ok(Some(url)) => candidate.openai.base_url = url,
-                Ok(None) => candidate.openai.base_url.clear(),
-                Err(err) => errors.push(err),
-            }
-            candidate.openai.model = patch.model.trim().to_owned();
-        }
-        EditableSection::Telegram => {
-            let patch: TelegramPatch = parse_patch(payload)?;
-            apply_secret_update(
-                &mut candidate.telegram.bot_token,
+        EditableSection::SourcesTelegram => {
+            let patch: SourcesTelegramPatch = parse_patch(payload)?;
+            candidate.sources.telegram.enabled = patch.enabled;
+            let secret_ok = apply_secret_update(
+                &mut candidate.sources.telegram.bot_token,
                 patch.bot_token,
                 "bot_token",
                 true,
                 errors,
             );
+            if patch.enabled && secret_ok && candidate.sources.telegram.bot_token.trim().is_empty()
+            {
+                errors.push(FieldValidationError {
+                    field: "bot_token".to_owned(),
+                    message: "启用 Telegram 消息来源时 bot_token 不能为空".to_owned(),
+                });
+            }
             if patch.user_id < 0 {
                 errors.push(FieldValidationError {
                     field: "user_id".to_owned(),
                     message: "user_id 必须大于或等于 0".to_owned(),
                 });
             } else {
-                candidate.telegram.user_id = patch.user_id;
+                candidate.sources.telegram.user_id = patch.user_id;
             }
             let raw_api_url = patch.api_url.as_deref().unwrap_or("");
             match validate_http_url(raw_api_url, "api_url", true, false) {
-                Ok(url) => candidate.telegram.api_url = url,
+                Ok(url) => candidate.sources.telegram.api_url = url,
                 Err(err) => errors.push(err),
             }
         }
-        EditableSection::Library => {
-            let patch: LibraryPatch = parse_patch(payload)?;
+        EditableSection::SourcesSites => {
+            let patch: SourceSitesPatch = parse_patch(payload)?;
+            let mut seen_ids = std::collections::HashSet::with_capacity(patch.sites.len());
+            let mut updated_sites = Vec::with_capacity(patch.sites.len());
+            for (idx, item) in patch.sites.into_iter().enumerate() {
+                let prefix = format!("sites[{idx}].");
+                let id = item.id.as_deref().map(str::trim).unwrap_or("").to_owned();
+                if !is_valid_instance_id(&id) {
+                    errors.push(FieldValidationError {
+                        field: format!("{prefix}id"),
+                        message: "站点 ID 不能为空，须为 1 至 64 位字母/数字/下划线/连字符，且不能为 reorder".to_owned(),
+                    });
+                } else if !seen_ids.insert(id.clone()) {
+                    errors.push(FieldValidationError {
+                        field: format!("{prefix}id"),
+                        message: format!("站点 ID `{id}` 重复"),
+                    });
+                }
+                let existing = candidate.sources.sites.iter().find(|site| site.id == id);
+                if let Some(site) =
+                    build_source_site_from_patch(id, item, existing, &prefix, errors)
+                {
+                    updated_sites.push(site);
+                }
+            }
+            if errors.is_empty() {
+                candidate.sources.sites = updated_sites;
+            }
+        }
+        EditableSection::SourcesParsers => {
+            let patch: SourcesParsersPatch = parse_patch(payload)?;
+            let interval = patch.pan115.request_interval_ms;
+            if !(0..=MAX_PAN115_REQUEST_INTERVAL_MS).contains(&interval) {
+                errors.push(FieldValidationError {
+                    field: "pan115.request_interval_ms".to_owned(),
+                    message: format!(
+                        "请求间隔必须在 0 到 {MAX_PAN115_REQUEST_INTERVAL_MS} 毫秒之间"
+                    ),
+                });
+            } else {
+                candidate.sources.parsers.pan115.request_interval_ms = interval as u64;
+            }
+        }
+        EditableSection::Notifications => {
+            let patch: NotificationsPatch = parse_patch(payload)?;
+            let mut seen_ids = std::collections::HashSet::with_capacity(patch.notifications.len());
+            let mut updated_channels = Vec::with_capacity(patch.notifications.len());
+            for (idx, item) in patch.notifications.into_iter().enumerate() {
+                let prefix = format!("notifications[{idx}].");
+                let id = item.id.as_deref().map(str::trim).unwrap_or("").to_owned();
+                if !is_valid_instance_id(&id) {
+                    errors.push(FieldValidationError {
+                        field: format!("{prefix}id"),
+                        message: "渠道 ID 不能为空，须为 1 至 64 位字母/数字/下划线/连字符，且不能为 reorder".to_owned(),
+                    });
+                } else if !seen_ids.insert(id.clone()) {
+                    errors.push(FieldValidationError {
+                        field: format!("{prefix}id"),
+                        message: format!("渠道 ID `{id}` 重复"),
+                    });
+                }
+                let existing = candidate.notifications.iter().find(|ch| ch.id == id);
+                if let Some(ch) = build_notification_from_patch(id, item, existing, &prefix, errors)
+                {
+                    updated_channels.push(ch);
+                }
+            }
+            if errors.is_empty() {
+                candidate.notifications = updated_channels;
+            }
+        }
+        EditableSection::Metadata => {
+            let patch: MetadataPatch = parse_patch(payload)?;
+            apply_secret_update(
+                &mut candidate.metadata.tmdb.api_key,
+                patch.tmdb.api_key,
+                "tmdb.api_key",
+                true,
+                errors,
+            );
+            apply_secret_update(
+                &mut candidate.metadata.llm.api_key,
+                patch.llm.api_key,
+                "llm.api_key",
+                true,
+                errors,
+            );
+            match validate_http_url(&patch.llm.base_url, "llm.base_url", true, true) {
+                Ok(Some(url)) => candidate.metadata.llm.base_url = url,
+                Ok(None) => candidate.metadata.llm.base_url.clear(),
+                Err(err) => errors.push(err),
+            }
+            candidate.metadata.llm.model = patch.llm.model.trim().to_owned();
+        }
+        EditableSection::MediaLocal => {
+            let patch: MediaLocalPatch = parse_patch(payload)?;
             match validate_path_value(&patch.local_path, "local_path") {
-                Ok(val) => candidate.library.local_path = val,
+                Ok(val) => candidate.media.local_path = val,
                 Err(err) => errors.push(err),
             }
         }
-        EditableSection::Emby => {
-            let patch: EmbyPatch = parse_patch(payload)?;
-            candidate.emby.enable = patch.enable;
+        EditableSection::MediaServer => {
+            let patch: MediaServerPatch = parse_patch(payload)?;
+            match validate_host(&patch.host, "host") {
+                Ok(host) => candidate.media.server.host = Some(host),
+                Err(err) => errors.push(err),
+            }
+            match validate_port(patch.port, "port") {
+                Ok(port) => candidate.media.server.port = Some(port),
+                Err(err) => errors.push(err),
+            }
+            let raw_adv = patch.advertise_base_url.as_deref().unwrap_or("");
+            match validate_http_url(raw_adv, "advertise_base_url", true, true) {
+                Ok(url) => candidate.media.server.advertise_base_url = url,
+                Err(err) => errors.push(err),
+            }
+            match validate_strm_path_prefix(&patch.strm_path_prefix, "strm_path_prefix") {
+                Ok(prefix) => candidate.media.server.strm_path_prefix = Some(prefix),
+                Err(err) => errors.push(err),
+            }
+        }
+        EditableSection::MediaEmby => {
+            let patch: MediaEmbyPatch = parse_patch(payload)?;
+            let needs_server_url = patch.notify.enable || patch.proxy.enable;
             let raw_server_url = patch.server_url.as_deref().unwrap_or("");
-            match validate_http_url(raw_server_url, "server_url", !patch.enable, true) {
-                Ok(url) => candidate.emby.server_url = url,
+            match validate_http_url(raw_server_url, "server_url", !needs_server_url, true) {
+                Ok(url) => candidate.media.emby.server_url = url,
                 Err(err) => errors.push(err),
             }
             let secret_ok = apply_optional_secret_update(
-                &mut candidate.emby.api_key,
+                &mut candidate.media.emby.api_key,
                 patch.api_key,
                 "api_key",
                 errors,
             );
-            if patch.enable && secret_ok && candidate.emby.get_api_key().is_none() {
+            if patch.notify.enable && secret_ok && candidate.media.emby.get_api_key().is_none() {
                 errors.push(FieldValidationError {
                     field: "api_key".to_owned(),
                     message: "启用 Emby 通知时 api_key 不能为空".to_owned(),
                 });
             }
-            candidate.emby.path_mapping = EmbyPathMappingConfig {
-                local_prefix: patch.path_mapping.local_prefix.trim().to_owned(),
-                emby_prefix: patch.path_mapping.emby_prefix.trim().to_owned(),
+            candidate.media.emby.notify.enable = patch.notify.enable;
+            candidate.media.emby.notify.path_mapping = EmbyPathMappingConfig {
+                local_prefix: patch.notify.path_mapping.local_prefix.trim().to_owned(),
+                emby_prefix: patch.notify.path_mapping.emby_prefix.trim().to_owned(),
             };
-        }
-        EditableSection::MediaServer => {
-            let patch: MediaServerPatch = parse_patch(payload)?;
-            match validate_host(&patch.host, "host") {
-                Ok(host) => candidate.media_server.host = Some(host),
+            candidate.media.emby.proxy.enable = patch.proxy.enable;
+            match validate_host(&patch.proxy.host, "proxy.host") {
+                Ok(host) => candidate.media.emby.proxy.host = Some(host),
                 Err(err) => errors.push(err),
             }
-            match validate_port(patch.port, "port") {
-                Ok(port) => candidate.media_server.port = Some(port),
+            match validate_port(patch.proxy.port, "proxy.port") {
+                Ok(port) => candidate.media.emby.proxy.port = Some(port),
                 Err(err) => errors.push(err),
             }
-            let raw_adv = patch.advertise_base_url.as_deref().unwrap_or("");
-            match validate_http_url(raw_adv, "advertise_base_url", true, true) {
-                Ok(url) => candidate.media_server.advertise_base_url = url,
-                Err(err) => errors.push(err),
-            }
-            match validate_strm_path_prefix(&patch.strm_path_prefix, "strm_path_prefix") {
-                Ok(prefix) => candidate.media_server.strm_path_prefix = Some(prefix),
-                Err(err) => errors.push(err),
-            }
-        }
-        EditableSection::EmbyProxy => {
-            let patch: EmbyProxyPatch = parse_patch(payload)?;
-            candidate.emby_proxy.enable = patch.enable;
-            match validate_host(&patch.host, "host") {
-                Ok(host) => candidate.emby_proxy.host = Some(host),
-                Err(err) => errors.push(err),
-            }
-            match validate_port(patch.port, "port") {
-                Ok(port) => candidate.emby_proxy.port = Some(port),
-                Err(err) => errors.push(err),
-            }
-            let raw_upstream = patch.upstream_base_url.as_deref().unwrap_or("");
-            match validate_http_url(raw_upstream, "upstream_base_url", !patch.enable, true) {
-                Ok(url) => candidate.emby_proxy.upstream_base_url = url,
-                Err(err) => errors.push(err),
-            }
-            apply_optional_secret_update(
-                &mut candidate.emby_proxy.api_key,
-                patch.api_key,
-                "api_key",
-                errors,
-            );
         }
     }
 
@@ -516,6 +609,160 @@ pub(super) fn build_drive_from_patch(
             enabled,
             priority,
             remote_path,
+            settings,
+        })
+    }
+}
+
+pub(super) fn build_source_site_from_patch(
+    id: String,
+    patch: SourceSitePatch,
+    existing: Option<&SourceSiteConfig>,
+    field_prefix: &str,
+    errors: &mut Vec<FieldValidationError>,
+) -> Option<SourceSiteConfig> {
+    let start_errors = errors.len();
+    let enabled = patch
+        .enabled
+        .unwrap_or_else(|| existing.map(|s| s.enabled).unwrap_or(true));
+    let name = {
+        let trimmed = patch.name.trim();
+        if trimmed.is_empty() {
+            id.clone()
+        } else {
+            trimmed.to_owned()
+        }
+    };
+
+    let settings = match patch.provider {
+        SourceSiteProviderKind::Pan1 => {
+            let prev = existing.and_then(|s| s.pan1());
+            let base_field = format!("{field_prefix}base_url");
+            let base_url = match patch.base_url {
+                Some(raw) => match validate_http_url(&raw, &base_field, false, true) {
+                    Ok(Some(url)) => url,
+                    Ok(None) => String::new(),
+                    Err(err) => {
+                        errors.push(err);
+                        String::new()
+                    }
+                },
+                None => prev
+                    .map(|p| p.base_url.clone())
+                    .unwrap_or_else(|| DEFAULT_PAN1_BASE_URL.to_owned()),
+            };
+            let mut cookie = prev.map(|p| p.cookie.clone()).unwrap_or_default();
+            apply_secret_update(
+                &mut cookie,
+                patch.cookie,
+                &format!("{field_prefix}cookie"),
+                true,
+                errors,
+            );
+            let reply_message = match patch.reply_message {
+                Some(raw) => raw.trim().to_owned(),
+                None => prev
+                    .map(|p| p.reply_message.clone())
+                    .unwrap_or_else(|| DEFAULT_PAN1_REPLY_MESSAGE.to_owned()),
+            };
+            SourceSiteSettings::Pan1(Pan1SiteConfig {
+                base_url,
+                cookie,
+                reply_message,
+            })
+        }
+    };
+
+    if errors.len() > start_errors {
+        None
+    } else {
+        Some(SourceSiteConfig {
+            id,
+            name,
+            provider: patch.provider,
+            enabled,
+            settings,
+        })
+    }
+}
+
+pub(super) fn build_notification_from_patch(
+    id: String,
+    patch: NotificationChannelPatch,
+    existing: Option<&NotificationChannelConfig>,
+    field_prefix: &str,
+    errors: &mut Vec<FieldValidationError>,
+) -> Option<NotificationChannelConfig> {
+    let start_errors = errors.len();
+    let enabled = patch
+        .enabled
+        .unwrap_or_else(|| existing.map(|c| c.enabled).unwrap_or(true));
+    let name = {
+        let trimmed = patch.name.trim();
+        if trimmed.is_empty() {
+            id.clone()
+        } else {
+            trimmed.to_owned()
+        }
+    };
+
+    let settings = match patch.provider {
+        NotificationProviderKind::Telegram => {
+            let prev = existing.and_then(|c| c.telegram());
+            let use_source_bot = patch
+                .use_source_bot
+                .unwrap_or_else(|| prev.map(|p| p.use_source_bot).unwrap_or(false));
+            let mut bot_token = prev.map(|p| p.bot_token.clone()).unwrap_or_default();
+            let secret_ok = apply_secret_update(
+                &mut bot_token,
+                patch.bot_token,
+                &format!("{field_prefix}bot_token"),
+                true,
+                errors,
+            );
+            let chat_id = patch
+                .chat_id
+                .unwrap_or_else(|| prev.map(|p| p.chat_id).unwrap_or(0));
+            let api_field = format!("{field_prefix}api_url");
+            let raw_api_url = patch.api_url.as_deref().unwrap_or("");
+            let api_url = match validate_http_url(raw_api_url, &api_field, true, false) {
+                Ok(url) => url,
+                Err(err) => {
+                    errors.push(err);
+                    None
+                }
+            };
+            if enabled && !use_source_bot {
+                if secret_ok && bot_token.trim().is_empty() {
+                    errors.push(FieldValidationError {
+                        field: format!("{field_prefix}bot_token"),
+                        message: "启用独立 Telegram 通知渠道时 bot_token 不能为空".to_owned(),
+                    });
+                }
+                if chat_id == 0 {
+                    errors.push(FieldValidationError {
+                        field: format!("{field_prefix}chat_id"),
+                        message: "启用独立 Telegram 通知渠道时 chat_id 不能为 0".to_owned(),
+                    });
+                }
+            }
+            NotificationProviderSettings::Telegram(TelegramNotificationConfig {
+                use_source_bot,
+                bot_token,
+                chat_id,
+                api_url,
+            })
+        }
+    };
+
+    if errors.len() > start_errors {
+        None
+    } else {
+        Some(NotificationChannelConfig {
+            id,
+            name,
+            provider: patch.provider,
+            enabled,
             settings,
         })
     }

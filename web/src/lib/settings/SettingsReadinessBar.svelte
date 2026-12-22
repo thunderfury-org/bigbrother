@@ -121,11 +121,11 @@
               <span>将字段改回启动时的值并保存后提醒会自动消除。</span>
             </div>
           </div>
-          {#if activeGroup !== 'playback'}
+          {#if activeGroup !== 'media' && pendingRestartLabels.some((label) => label !== 'Web 控制台')}
             <button
               type="button"
               class="btn btn-ghost btn-sm"
-              onclick={() => onNavigate('playback', 'section-media-server')}
+              onclick={() => onNavigate('media', 'section-media-server')}
             >
               查看服务项
             </button>

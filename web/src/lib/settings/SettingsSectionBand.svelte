@@ -33,6 +33,7 @@
     testAction?: TestActionConfig;
     onSubmit?: (e: SubmitEvent) => void;
     onReset?: () => void;
+    extraActions?: Snippet;
     children: Snippet;
   }
 
@@ -51,6 +52,7 @@
     testAction,
     onSubmit,
     onReset,
+    extraActions,
     children,
   }: Props = $props();
 
@@ -135,6 +137,9 @@
               {#if dirty}
                 <span class="s-dirty-lock-hint">请先保存更改后再测试</span>
               {/if}
+            {/if}
+            {#if extraActions}
+              {@render extraActions()}
             {/if}
           </div>
 

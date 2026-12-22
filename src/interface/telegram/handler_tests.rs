@@ -32,7 +32,7 @@ use crate::{
         },
     },
     interface::{
-        cli::config::TelegramConfig,
+        cli::config::TelegramSourceConfig,
         telegram::{
             TelegramDocumentStage, TelegramRuntimeHandle,
             file_index::{MediaSource, ProcessMediaSources, SourceContext, TelegramSourceContext},
@@ -567,14 +567,16 @@ async fn on_process_media_sources_uses_refreshed_bot_snapshot_for_tg_document_do
         .mount(&mock_b)
         .await;
 
-    let telegram = TelegramRuntimeHandle::from_config(&TelegramConfig {
+    let telegram = TelegramRuntimeHandle::from_config(&TelegramSourceConfig {
+        enabled: true,
         bot_token: "111:token_a".to_owned(),
         user_id: 1001,
         api_url: Some(mock_a.uri()),
     })
     .unwrap();
     telegram
-        .apply_config(&TelegramConfig {
+        .apply_config(&TelegramSourceConfig {
+            enabled: true,
             bot_token: "222:token_b".to_owned(),
             user_id: 2002,
             api_url: Some(mock_b.uri()),
@@ -664,14 +666,16 @@ async fn on_process_media_sources_uses_originating_bot_for_queued_tg_document_af
         .mount(&mock_b)
         .await;
 
-    let telegram = TelegramRuntimeHandle::from_config(&TelegramConfig {
+    let telegram = TelegramRuntimeHandle::from_config(&TelegramSourceConfig {
+        enabled: true,
         bot_token: "111:token_a".to_owned(),
         user_id: 1001,
         api_url: Some(mock_a.uri()),
     })
     .unwrap();
     telegram
-        .apply_config(&TelegramConfig {
+        .apply_config(&TelegramSourceConfig {
+            enabled: true,
             bot_token: "222:token_b".to_owned(),
             user_id: 2002,
             api_url: Some(mock_b.uri()),
@@ -768,14 +772,16 @@ async fn on_process_media_sources_skips_tg_document_when_bot_token_is_cleared() 
         .mount(&mock_b)
         .await;
 
-    let telegram = TelegramRuntimeHandle::from_config(&TelegramConfig {
+    let telegram = TelegramRuntimeHandle::from_config(&TelegramSourceConfig {
+        enabled: true,
         bot_token: "222:token_b".to_owned(),
         user_id: 2002,
         api_url: Some(mock_b.uri()),
     })
     .unwrap();
     telegram
-        .apply_config(&TelegramConfig {
+        .apply_config(&TelegramSourceConfig {
+            enabled: true,
             bot_token: String::new(),
             user_id: 2002,
             api_url: Some(mock_b.uri()),
@@ -843,7 +849,8 @@ async fn on_process_media_sources_uses_staged_document_after_restart_without_bot
         .unwrap();
 
     // Fresh handle after simulated restart: only token_b exists in config
-    let restarted_telegram = TelegramRuntimeHandle::from_config(&TelegramConfig {
+    let restarted_telegram = TelegramRuntimeHandle::from_config(&TelegramSourceConfig {
+        enabled: true,
         bot_token: "222:token_b".to_owned(),
         user_id: 2002,
         api_url: Some(mock_b.uri()),
@@ -921,7 +928,8 @@ async fn on_process_media_sources_removes_staged_file_on_invalid_json_error() {
     let stage = TelegramDocumentStage::new(stage_root.path());
     let stage_key = stage.write_bytes(b"{not-valid-json").await.unwrap();
 
-    let telegram = TelegramRuntimeHandle::from_config(&TelegramConfig {
+    let telegram = TelegramRuntimeHandle::from_config(&TelegramSourceConfig {
+        enabled: true,
         bot_token: "222:token_b".to_owned(),
         user_id: 2002,
         api_url: Some(mock_b.uri()),
@@ -996,7 +1004,7 @@ async fn on_process_media_sources_preserves_staged_file_on_retryable_process_err
         .await
         .unwrap();
 
-    let telegram = TelegramRuntimeHandle::from_config(&TelegramConfig::default()).unwrap();
+    let telegram = TelegramRuntimeHandle::from_config(&TelegramSourceConfig::default()).unwrap();
     let attempts = Arc::new(AtomicUsize::new(0));
     let attempts_clone = attempts.clone();
     let (db, handler) =
@@ -1051,7 +1059,8 @@ async fn on_process_media_sources_rejects_invalid_staged_key_without_calling_bot
         .mount(&mock_b)
         .await;
 
-    let telegram = TelegramRuntimeHandle::from_config(&TelegramConfig {
+    let telegram = TelegramRuntimeHandle::from_config(&TelegramSourceConfig {
+        enabled: true,
         bot_token: "222:token_b".to_owned(),
         user_id: 2002,
         api_url: Some(mock_b.uri()),
@@ -1131,14 +1140,16 @@ async fn on_process_media_sources_missing_staged_file_falls_back_to_origin_bot_o
         .await;
 
     // Case 1: in-process hot-reload retains token_a -> falls back to mock_a when stage file is absent
-    let telegram_retained = TelegramRuntimeHandle::from_config(&TelegramConfig {
+    let telegram_retained = TelegramRuntimeHandle::from_config(&TelegramSourceConfig {
+        enabled: true,
         bot_token: "111:token_a".to_owned(),
         user_id: 1001,
         api_url: Some(mock_a.uri()),
     })
     .unwrap();
     telegram_retained
-        .apply_config(&TelegramConfig {
+        .apply_config(&TelegramSourceConfig {
+            enabled: true,
             bot_token: "222:token_b".to_owned(),
             user_id: 2002,
             api_url: Some(mock_b.uri()),
@@ -1174,7 +1185,8 @@ async fn on_process_media_sources_missing_staged_file_falls_back_to_origin_bot_o
     assert_eq!(*recorded_versions.lock().unwrap(), vec![1]);
 
     // Case 2: restarted runtime lacks token_a and stage file is absent -> skips cleanly without calling mock_b
-    let telegram_restarted = TelegramRuntimeHandle::from_config(&TelegramConfig {
+    let telegram_restarted = TelegramRuntimeHandle::from_config(&TelegramSourceConfig {
+        enabled: true,
         bot_token: "222:token_b".to_owned(),
         user_id: 2002,
         api_url: Some(mock_b.uri()),

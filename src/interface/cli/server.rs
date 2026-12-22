@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use tracing::{error, info};
 
@@ -14,10 +14,12 @@ use crate::{
     error::{AppError, AppResult},
     infrastructure::{
         cache::Cache,
+        client,
         event::publisher::EventBusPublisher,
         event_bus::EventBus,
         integration_check::{
-            EmbyProbeConfig, IntegrationProbeSnapshot, OpenaiProbeConfig, RuntimeIntegrationProbe,
+            EmbyProbeConfig, IntegrationProbeSnapshot, LlmProbeConfig, NotificationProbeConfig,
+            NotificationTelegramProbeConfig, RuntimeIntegrationProbe, SourceSiteProbeConfig,
             TelegramProbeConfig,
         },
         repo::media_library::SeaOrmMediaLibraryRepository,
@@ -31,14 +33,18 @@ use crate::{
         runtime::{MediaDownloadUrlService, ObservationProcessor},
         telegram::{
             self,
-            delivery::TelegramDeliveryContext,
+            delivery::NotificationDeliveryContext,
             handler::{ProcessMediaSourcesHandler, on_process_media_sources},
         },
     },
     util::signal::shutdown_signal,
 };
 
-use super::{context::CliContext, logger};
+use super::{
+    config::{NotificationProviderSettings, SourceSiteSettings},
+    context::CliContext,
+    logger,
+};
 
 pub(super) async fn run(data_dir: &str) -> AppResult<()> {
     run_with_shutdown(data_dir, shutdown_signal("server")).await
@@ -119,27 +125,22 @@ async fn run_with_shutdown_ctx(
 
     // Telegram
     let telegram_runtime =
-        telegram::TelegramRuntimeHandle::from_config(config.get_telegram_config())?;
+        telegram::TelegramRuntimeHandle::from_config(config.get_telegram_source_config())?;
     let telegram_document_stage = telegram::TelegramDocumentStage::new(config.get_cache_dir());
 
     // Emby proxy
-    let emby_proxy_config = if config.get_emby_proxy_config().is_enabled() {
-        let upstream_base_url = config
-            .get_emby_proxy_config()
-            .get_upstream_base_url()
-            .ok_or_else(|| {
-                AppError::InvalidParameter(
-                    "emby_proxy.upstream_base_url is required when emby_proxy.enable is true"
-                        .to_string(),
-                )
-            })?;
+    let emby_config = config.get_emby_config();
+    let emby_proxy_config = if emby_config.is_proxy_enabled() {
+        let upstream_base_url = emby_config.get_server_url().ok_or_else(|| {
+            AppError::InvalidParameter(
+                "media.emby.server_url is required when media.emby.proxy.enable is true"
+                    .to_string(),
+            )
+        })?;
         Some(EmbyProxyConfig {
-            addr: config.get_emby_proxy_config().get_addr(),
+            addr: emby_config.proxy.get_addr(),
             upstream_base_url,
-            api_key: config
-                .get_emby_proxy_config()
-                .get_api_key()
-                .map(str::to_owned),
+            api_key: emby_config.get_api_key().map(str::to_owned),
             advertise_base_url: config.get_media_server_config().get_advertise_base_url(),
             strm_path_prefix: config
                 .get_media_server_config()
@@ -178,7 +179,11 @@ async fn run_with_shutdown_ctx(
     });
 
     // Event delivery
-    let event_delivery_telegram = TelegramDeliveryContext::new(telegram_runtime.clone());
+    let notification_delivery = NotificationDeliveryContext::new(
+        telegram_runtime.clone(),
+        event_bus.clone(),
+        config.app_config(),
+    );
     let subscription_repo = ctx.subscription_repo().await?;
     let notify_service = EventBusPublisher::new(event_bus.clone());
     let telegram_db = ctx.db().await?.clone();
@@ -209,29 +214,35 @@ async fn run_with_shutdown_ctx(
     };
 
     // Emby proxy server
-    let emby_proxy_router = emby_proxy_config.as_ref().map(|config| {
-        http::emby_proxy::new_router(
-            http::emby_proxy::EmbyProxyContext::new(
-                config.upstream_base_url.clone(),
-                config.api_key.clone(),
-                config.advertise_base_url.clone(),
-                config.strm_path_prefix.clone(),
-                http::emby_proxy::DbFirstDownloadUrlResolver {
-                    resolver: download_url_service.clone(),
-                },
-            )
-            .expect("validated emby proxy config"),
+    let emby_proxy_ctx = emby_proxy_config.as_ref().map(|proxy_cfg| {
+        http::emby_proxy::EmbyProxyContext::new(
+            proxy_cfg.upstream_base_url.clone(),
+            proxy_cfg.api_key.clone(),
+            proxy_cfg.advertise_base_url.clone(),
+            proxy_cfg.strm_path_prefix.clone(),
+            http::emby_proxy::DbFirstDownloadUrlResolver {
+                resolver: download_url_service.clone(),
+            },
         )
+        .expect("validated emby proxy config")
     });
+    let emby_proxy_router = emby_proxy_ctx
+        .as_ref()
+        .cloned()
+        .map(http::emby_proxy::new_router);
     let emby_proxy_addr = emby_proxy_config.map(|config| config.addr);
 
     // Console
     let drive_auth = ctx.drive_auth_service();
-    let config_coordinator =
+    let mut config_coordinator =
         ConfigCoordinator::new(config.config_file_path(), config.app_config().clone())
             .with_reload_handler(Arc::new(business_runtime.clone()))
             .with_reload_handler(Arc::new(DriveAuthReloadHandler(drive_auth.clone())))
-            .with_reload_handler(Arc::new(telegram_runtime));
+            .with_reload_handler(Arc::new(telegram_runtime))
+            .with_reload_handler(Arc::new(notification_delivery.clone()));
+    if let Some(proxy_ctx) = emby_proxy_ctx {
+        config_coordinator = config_coordinator.with_reload_handler(Arc::new(proxy_ctx));
+    }
     let (console_addr, console_router) = if config.get_console_config().is_enabled() {
         let repo = ctx.import_record_repository().await?;
         let file_index_service = ctx.file_index_service().await?;
@@ -267,26 +278,78 @@ async fn run_with_shutdown_ctx(
             let coordinator = config_coordinator.clone();
             Arc::new(move || {
                 let cfg = coordinator.current_config();
-                let emby_server_url = cfg.emby.get_server_url();
-                let emby_api_key = cfg.emby.get_api_key().map(str::to_owned);
-                let emby_enable = cfg.emby.is_enabled();
-                let telegram_api_url = cfg.telegram.get_api_url().map(str::to_owned);
+                let sites: HashMap<String, SourceSiteProbeConfig> = cfg
+                    .sources
+                    .sites
+                    .iter()
+                    .map(|site| match &site.settings {
+                        SourceSiteSettings::Pan1(pan1) => (
+                            site.id.clone(),
+                            SourceSiteProbeConfig::Pan1(client::pan1::Client::new(
+                                &pan1.base_url,
+                                &pan1.cookie,
+                                &pan1.reply_message,
+                            )),
+                        ),
+                    })
+                    .collect();
+                let notifications: HashMap<String, NotificationProbeConfig> = cfg
+                    .notifications
+                    .iter()
+                    .map(|channel| match &channel.settings {
+                        NotificationProviderSettings::Telegram(tg) => {
+                            let (bot_token, api_url, chat_id) = if tg.use_source_bot {
+                                let chat_id = if tg.chat_id != 0 {
+                                    tg.chat_id
+                                } else {
+                                    cfg.sources.telegram.user_id
+                                };
+                                (
+                                    cfg.sources.telegram.bot_token.clone(),
+                                    cfg.sources.telegram.get_api_url().map(str::to_owned),
+                                    chat_id,
+                                )
+                            } else {
+                                (
+                                    tg.bot_token.clone(),
+                                    tg.get_api_url().map(str::to_owned),
+                                    tg.chat_id,
+                                )
+                            };
+                            (
+                                channel.id.clone(),
+                                NotificationProbeConfig::Telegram(
+                                    NotificationTelegramProbeConfig {
+                                        bot_token,
+                                        api_url,
+                                        chat_id,
+                                    },
+                                ),
+                            )
+                        }
+                    })
+                    .collect();
+                let emby_server_url = cfg.media.emby.get_server_url();
+                let emby_api_key = cfg.media.emby.get_api_key().map(str::to_owned);
+                let emby_enable = cfg.media.emby.is_notify_enabled();
+                let source_telegram_api_url = cfg.sources.telegram.get_api_url().map(str::to_owned);
                 IntegrationProbeSnapshot {
-                    pan1: runtime.pan1_snapshot(),
+                    sites,
+                    notifications,
+                    source_telegram: TelegramProbeConfig {
+                        bot_token: cfg.sources.telegram.bot_token,
+                        api_url: source_telegram_api_url,
+                    },
                     tmdb: runtime.tmdb_snapshot(),
-                    openai: OpenaiProbeConfig {
-                        api_key: cfg.openai.api_key,
-                        base_url: cfg.openai.base_url,
-                        model: cfg.openai.model,
+                    llm: LlmProbeConfig {
+                        api_key: cfg.metadata.llm.api_key,
+                        base_url: cfg.metadata.llm.base_url,
+                        model: cfg.metadata.llm.model,
                     },
                     emby: EmbyProbeConfig {
                         enable: emby_enable,
                         server_url: emby_server_url,
                         api_key: emby_api_key,
-                    },
-                    telegram: TelegramProbeConfig {
-                        bot_token: cfg.telegram.bot_token,
-                        api_url: telegram_api_url,
                     },
                 }
             })
@@ -366,7 +429,7 @@ async fn run_with_shutdown_ctx(
         async move {
             event_bus_for_delivery
                 .subscribe(
-                    event_delivery_telegram,
+                    notification_delivery,
                     crate::interface::telegram::delivery::on_send_telegram_message,
                 )
                 .await?;

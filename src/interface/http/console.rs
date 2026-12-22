@@ -159,8 +159,8 @@ impl ConsoleContext {
             .map(|coordinator| {
                 let cfg = coordinator.current_config();
                 (
-                    cfg.library.local_path,
-                    cfg.media_server.get_strm_download_url(),
+                    cfg.media.local_path,
+                    cfg.media.server.get_strm_download_url(),
                 )
             })
             .unwrap_or_else(|| ("./library".to_owned(), "http://127.0.0.1:3100/d".to_owned()));
@@ -432,6 +432,30 @@ pub(crate) fn new_router(ctx: ConsoleContext) -> Router {
         .route(
             "/api/drives/{drive_id}",
             put(super::config::update_drive).delete(super::config::delete_drive),
+        )
+        .route(
+            "/api/sources/sites",
+            get(super::config::list_source_sites).post(super::config::create_source_site),
+        )
+        .route(
+            "/api/sources/sites/{site_id}",
+            put(super::config::update_source_site).delete(super::config::delete_source_site),
+        )
+        .route(
+            "/api/sources/sites/{site_id}/test",
+            post(super::integration_check::test_source_site),
+        )
+        .route(
+            "/api/notifications",
+            get(super::config::list_notifications).post(super::config::create_notification),
+        )
+        .route(
+            "/api/notifications/{channel_id}",
+            put(super::config::update_notification).delete(super::config::delete_notification),
+        )
+        .route(
+            "/api/notifications/{channel_id}/test",
+            post(super::integration_check::test_notification_channel),
         )
         .route(
             "/api/drives/{drive_id}/auth",

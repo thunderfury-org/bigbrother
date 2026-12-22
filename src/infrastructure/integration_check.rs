@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use crate::{
     application::ports::{
@@ -12,7 +12,7 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Default)]
-pub struct OpenaiProbeConfig {
+pub struct LlmProbeConfig {
     pub api_key: String,
     pub base_url: String,
     pub model: String,
@@ -31,13 +31,31 @@ pub struct TelegramProbeConfig {
     pub api_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct NotificationTelegramProbeConfig {
+    pub bot_token: String,
+    pub api_url: Option<String>,
+    pub chat_id: i64,
+}
+
+#[derive(Clone)]
+pub enum SourceSiteProbeConfig {
+    Pan1(client::pan1::Client),
+}
+
+#[derive(Clone)]
+pub enum NotificationProbeConfig {
+    Telegram(NotificationTelegramProbeConfig),
+}
+
 #[derive(Clone)]
 pub struct IntegrationProbeSnapshot {
-    pub pan1: client::pan1::Client,
+    pub sites: HashMap<String, SourceSiteProbeConfig>,
+    pub notifications: HashMap<String, NotificationProbeConfig>,
+    pub source_telegram: TelegramProbeConfig,
     pub tmdb: client::tmdb::Client,
-    pub openai: OpenaiProbeConfig,
+    pub llm: LlmProbeConfig,
     pub emby: EmbyProbeConfig,
-    pub telegram: TelegramProbeConfig,
 }
 
 #[derive(Clone)]
@@ -55,13 +73,32 @@ impl RuntimeIntegrationProbe {
 impl IntegrationProbe for RuntimeIntegrationProbe {
     async fn probe(&self, target: IntegrationTarget) -> AppResult<IntegrationProbeSuccess> {
         let snapshot = (self.snapshot_fn)();
-        tracing::debug!(target = target.as_str(), "probing integration connectivity");
+        tracing::debug!(target = %target.as_str(), "probing integration connectivity");
         match target {
-            IntegrationTarget::Pan1 => probe_pan1(snapshot.pan1).await,
+            IntegrationTarget::SourceTelegram => probe_telegram(snapshot.source_telegram).await,
+            IntegrationTarget::SourceSite { site_id } => {
+                let Some(site) = snapshot.sites.get(&site_id).cloned() else {
+                    return Err(AppError::NotFound(format!(
+                        "未找到社区来源站点 `{site_id}`，请刷新页面或先保存配置"
+                    )));
+                };
+                match site {
+                    SourceSiteProbeConfig::Pan1(pan1) => probe_pan1(pan1).await,
+                }
+            }
+            IntegrationTarget::NotificationChannel { channel_id } => {
+                let Some(channel) = snapshot.notifications.get(&channel_id).cloned() else {
+                    return Err(AppError::NotFound(format!(
+                        "未找到通知渠道 `{channel_id}`，请刷新页面或先保存配置"
+                    )));
+                };
+                match channel {
+                    NotificationProbeConfig::Telegram(tg) => probe_notification_telegram(tg).await,
+                }
+            }
             IntegrationTarget::Tmdb => probe_tmdb(snapshot.tmdb).await,
-            IntegrationTarget::Openai => probe_openai(snapshot.openai).await,
+            IntegrationTarget::Llm => probe_llm(snapshot.llm).await,
             IntegrationTarget::Emby => probe_emby(snapshot.emby).await,
-            IntegrationTarget::Telegram => probe_telegram(snapshot.telegram).await,
         }
     }
 }
@@ -118,7 +155,7 @@ async fn probe_tmdb(tmdb: client::tmdb::Client) -> AppResult<IntegrationProbeSuc
     })
 }
 
-async fn probe_openai(cfg: OpenaiProbeConfig) -> AppResult<IntegrationProbeSuccess> {
+async fn probe_llm(cfg: LlmProbeConfig) -> AppResult<IntegrationProbeSuccess> {
     let base_url = cfg.base_url.trim();
     let api_key = cfg.api_key.trim();
     let model = cfg.model.trim();
@@ -135,7 +172,7 @@ async fn probe_openai(cfg: OpenaiProbeConfig) -> AppResult<IntegrationProbeSucce
     }
     if !missing.is_empty() {
         return Err(AppError::InvalidParameter(format!(
-            "未完整配置 OpenAI（缺少：{}），请先补全并保存配置",
+            "未完整配置 LLM（缺少：{}），请先补全并保存配置",
             missing.join("、")
         )));
     }
@@ -144,31 +181,31 @@ async fn probe_openai(cfg: OpenaiProbeConfig) -> AppResult<IntegrationProbeSucce
     let models = client
         .probe_models()
         .await
-        .map_err(|err| map_probe_error("OpenAI", |msg| client.redact_sensitive(msg), err))?;
+        .map_err(|err| map_probe_error("LLM", |msg| client.redact_sensitive(msg), err))?;
 
     let listed_count = models.len();
     let (model_listed, message) = if models.is_empty() {
         (
             None,
-            format!("OpenAI 接口连接成功，但返回模型列表为空，暂无法校验模型「{model}」"),
+            format!("LLM 接口连接成功，但返回模型列表为空，暂无法校验模型「{model}」"),
         )
     } else if models.iter().any(|item| item == model) {
         (
             Some(true),
-            format!("OpenAI 连接正常，模型「{model}」可用（共发现 {listed_count} 个模型）"),
+            format!("LLM 连接正常，模型「{model}」可用（共发现 {listed_count} 个模型）"),
         )
     } else {
         (
             Some(false),
             format!(
-                "OpenAI 接口认证与连通正常，但返回列表中未包含已配置模型「{model}」（共 {listed_count} 个模型）"
+                "LLM 接口认证与连通正常，但返回列表中未包含已配置模型「{model}」（共 {listed_count} 个模型）"
             ),
         )
     };
 
     Ok(IntegrationProbeSuccess {
         message,
-        details: Some(IntegrationProbeDetails::Openai {
+        details: Some(IntegrationProbeDetails::Llm {
             model: model.to_owned(),
             listed_models_count: Some(listed_count),
             model_listed,
@@ -246,6 +283,68 @@ async fn probe_emby(cfg: EmbyProbeConfig) -> AppResult<IntegrationProbeSuccess> 
             notify_enabled: cfg.enable,
         }),
     })
+}
+
+async fn probe_notification_telegram(
+    cfg: NotificationTelegramProbeConfig,
+) -> AppResult<IntegrationProbeSuccess> {
+    let mut missing = Vec::new();
+    if cfg.bot_token.trim().is_empty() {
+        missing.push("Bot Token");
+    }
+    if cfg.chat_id == 0 {
+        missing.push("目标 Chat ID");
+    }
+    if !missing.is_empty() {
+        return Err(AppError::InvalidParameter(format!(
+            "未完整配置 Telegram 通知渠道（缺少：{}），请先配置并保存",
+            missing.join("、")
+        )));
+    }
+
+    let token = cfg.bot_token.trim();
+    let api_url = cfg
+        .api_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    let mut result = probe_telegram(TelegramProbeConfig {
+        bot_token: token.to_owned(),
+        api_url: api_url.map(str::to_owned),
+    })
+    .await?;
+
+    let chat = client::telegram::probe_get_chat(token, api_url, cfg.chat_id)
+        .await
+        .map_err(|err| match err {
+            RequestError::BadRequest(msg) | RequestError::NotFound(msg) => {
+                let sanitized = client::sanitize_error_message(&msg, &[token]);
+                AppError::ExternalService(
+                    format!(
+                        "Telegram 目标 Chat ID ({}) 不可用或机器人无权访问：{sanitized}",
+                        cfg.chat_id
+                    ),
+                    false,
+                )
+            }
+            other => map_probe_error(
+                "Telegram",
+                |msg| client::sanitize_error_message(msg, &[token]),
+                other,
+            ),
+        })?;
+
+    let chat_label = clean_opt(chat.title)
+        .or_else(|| clean_opt(chat.username).map(|handle| format!("@{handle}")));
+    result.message = match chat_label {
+        Some(label) => format!(
+            "{}，目标会话: {label} (Chat ID: {})",
+            result.message, chat.id
+        ),
+        None => format!("{}，目标 Chat ID: {}", result.message, chat.id),
+    };
+    Ok(result)
 }
 
 async fn probe_telegram(cfg: TelegramProbeConfig) -> AppResult<IntegrationProbeSuccess> {

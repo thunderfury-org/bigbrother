@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::interface::cli::config::{
     AppConfig, DriveConfig, DriveProviderSettings, EmbyPathMappingConfig,
+    NotificationChannelConfig, NotificationProviderSettings, SourceSiteConfig, SourceSiteSettings,
 };
 
 const READONLY_SECTIONS: &[&str] = &["console"];
@@ -25,15 +26,10 @@ pub(crate) struct ConfigView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ConfigSectionsView {
     pub drives: Vec<DriveConfigView>,
-    pub pan115: Pan115ConfigView,
-    pub pan1: Pan1ConfigView,
-    pub tmdb: TmdbConfigView,
-    pub openai: OpenaiConfigView,
-    pub telegram: TelegramConfigView,
-    pub library: LibraryConfigView,
-    pub emby: EmbyConfigView,
-    pub media_server: MediaServerConfigView,
-    pub emby_proxy: EmbyProxyConfigView,
+    pub sources: SourcesConfigView,
+    pub notifications: Vec<NotificationChannelView>,
+    pub metadata: MetadataConfigView,
+    pub media: MediaConfigView,
     pub console: ConsoleConfigView,
 }
 
@@ -70,15 +66,73 @@ pub(crate) enum DriveProviderView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct Pan115ConfigView {
+pub(crate) struct SourcesConfigView {
+    pub telegram: TelegramSourceConfigView,
+    pub sites: Vec<SourceSiteView>,
+    pub parsers: SourceParsersConfigView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct TelegramSourceConfigView {
+    pub enabled: bool,
+    pub bot_token: SecretStatus,
+    pub user_id: i64,
+    pub api_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct SourceSiteView {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    #[serde(flatten)]
+    pub settings: SourceSiteProviderView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "provider", rename_all = "snake_case")]
+pub(crate) enum SourceSiteProviderView {
+    Pan1 {
+        base_url: String,
+        cookie: SecretStatus,
+        reply_message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct SourceParsersConfigView {
+    pub pan115: Pan115ParserConfigView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Pan115ParserConfigView {
     pub request_interval_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct Pan1ConfigView {
-    pub base_url: String,
-    pub cookie: SecretStatus,
-    pub reply_message: String,
+pub(crate) struct NotificationChannelView {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    #[serde(flatten)]
+    pub settings: NotificationProviderView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "provider", rename_all = "snake_case")]
+pub(crate) enum NotificationProviderView {
+    Telegram {
+        use_source_bot: bool,
+        bot_token: SecretStatus,
+        chat_id: i64,
+        api_url: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct MetadataConfigView {
+    pub tmdb: TmdbConfigView,
+    pub llm: LlmConfigView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -87,30 +141,17 @@ pub(crate) struct TmdbConfigView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct OpenaiConfigView {
+pub(crate) struct LlmConfigView {
     pub api_key: SecretStatus,
     pub base_url: String,
     pub model: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct TelegramConfigView {
-    pub bot_token: SecretStatus,
-    pub user_id: i64,
-    pub api_url: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct LibraryConfigView {
+pub(crate) struct MediaConfigView {
     pub local_path: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct EmbyConfigView {
-    pub enable: bool,
-    pub server_url: Option<String>,
-    pub api_key: SecretStatus,
-    pub path_mapping: EmbyPathMappingConfig,
+    pub server: MediaServerConfigView,
+    pub emby: EmbyConfigView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -123,12 +164,24 @@ pub(crate) struct MediaServerConfigView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct EmbyConfigView {
+    pub server_url: Option<String>,
+    pub api_key: SecretStatus,
+    pub notify: EmbyNotifyConfigView,
+    pub proxy: EmbyProxyConfigView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct EmbyNotifyConfigView {
+    pub enable: bool,
+    pub path_mapping: EmbyPathMappingConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct EmbyProxyConfigView {
     pub enable: bool,
     pub host: String,
     pub port: u16,
-    pub upstream_base_url: Option<String>,
-    pub api_key: SecretStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -150,49 +203,62 @@ pub(super) fn build_config_view(
         readonly_sections: READONLY_SECTIONS.iter().map(|s| (*s).to_owned()).collect(),
         sections: ConfigSectionsView {
             drives: config.drives.iter().map(drive_config_view).collect(),
-            pan115: Pan115ConfigView {
-                request_interval_ms: config.pan115.request_interval_ms,
+            sources: SourcesConfigView {
+                telegram: TelegramSourceConfigView {
+                    enabled: config.sources.telegram.enabled,
+                    bot_token: mask_secret(&config.sources.telegram.bot_token),
+                    user_id: config.sources.telegram.user_id,
+                    api_url: config.sources.telegram.get_api_url().map(str::to_owned),
+                },
+                sites: config
+                    .sources
+                    .sites
+                    .iter()
+                    .map(source_site_config_view)
+                    .collect(),
+                parsers: SourceParsersConfigView {
+                    pan115: Pan115ParserConfigView {
+                        request_interval_ms: config.sources.parsers.pan115.request_interval_ms,
+                    },
+                },
             },
-            pan1: Pan1ConfigView {
-                base_url: config.pan1.base_url.clone(),
-                cookie: mask_secret(&config.pan1.cookie),
-                reply_message: config.pan1.reply_message.clone(),
+            notifications: config
+                .notifications
+                .iter()
+                .map(notification_channel_view)
+                .collect(),
+            metadata: MetadataConfigView {
+                tmdb: TmdbConfigView {
+                    api_key: mask_secret(&config.metadata.tmdb.api_key),
+                },
+                llm: LlmConfigView {
+                    api_key: mask_secret(&config.metadata.llm.api_key),
+                    base_url: config.metadata.llm.base_url.clone(),
+                    model: config.metadata.llm.model.clone(),
+                },
             },
-            tmdb: TmdbConfigView {
-                api_key: mask_secret(&config.tmdb.api_key),
-            },
-            openai: OpenaiConfigView {
-                api_key: mask_secret(&config.openai.api_key),
-                base_url: config.openai.base_url.clone(),
-                model: config.openai.model.clone(),
-            },
-            telegram: TelegramConfigView {
-                bot_token: mask_secret(&config.telegram.bot_token),
-                user_id: config.telegram.user_id,
-                api_url: config.telegram.get_api_url().map(str::to_owned),
-            },
-            library: LibraryConfigView {
-                local_path: config.library.local_path.clone(),
-            },
-            emby: EmbyConfigView {
-                enable: config.emby.is_enabled(),
-                server_url: config.emby.get_server_url(),
-                api_key: mask_secret(config.emby.get_api_key().unwrap_or("")),
-                path_mapping: config.emby.path_mapping.clone(),
-            },
-            media_server: MediaServerConfigView {
-                host: config.media_server.get_host().to_owned(),
-                port: config.media_server.get_port(),
-                advertise_base_url: config.media_server.get_custom_advertise_base_url(),
-                effective_advertise_base_url: config.media_server.get_advertise_base_url(),
-                strm_path_prefix: config.media_server.get_strm_path_prefix().to_owned(),
-            },
-            emby_proxy: EmbyProxyConfigView {
-                enable: config.emby_proxy.is_enabled(),
-                host: config.emby_proxy.get_host().to_owned(),
-                port: config.emby_proxy.get_port(),
-                upstream_base_url: config.emby_proxy.get_upstream_base_url(),
-                api_key: mask_secret(config.emby_proxy.get_api_key().unwrap_or("")),
+            media: MediaConfigView {
+                local_path: config.media.local_path.clone(),
+                server: MediaServerConfigView {
+                    host: config.media.server.get_host().to_owned(),
+                    port: config.media.server.get_port(),
+                    advertise_base_url: config.media.server.get_custom_advertise_base_url(),
+                    effective_advertise_base_url: config.media.server.get_advertise_base_url(),
+                    strm_path_prefix: config.media.server.get_strm_path_prefix().to_owned(),
+                },
+                emby: EmbyConfigView {
+                    server_url: config.media.emby.get_server_url(),
+                    api_key: mask_secret(config.media.emby.get_api_key().unwrap_or("")),
+                    notify: EmbyNotifyConfigView {
+                        enable: config.media.emby.is_notify_enabled(),
+                        path_mapping: config.media.emby.notify.path_mapping.clone(),
+                    },
+                    proxy: EmbyProxyConfigView {
+                        enable: config.media.emby.is_proxy_enabled(),
+                        host: config.media.emby.proxy.get_host().to_owned(),
+                        port: config.media.emby.proxy.get_port(),
+                    },
+                },
             },
             console: ConsoleConfigView {
                 enable: config.console.is_enabled(),
@@ -233,13 +299,48 @@ pub(super) fn drive_config_view(drive: &DriveConfig) -> DriveConfigView {
     }
 }
 
+pub(super) fn source_site_config_view(site: &SourceSiteConfig) -> SourceSiteView {
+    let settings = match &site.settings {
+        SourceSiteSettings::Pan1(cfg) => SourceSiteProviderView::Pan1 {
+            base_url: cfg.base_url.clone(),
+            cookie: mask_secret(&cfg.cookie),
+            reply_message: cfg.reply_message.clone(),
+        },
+    };
+    SourceSiteView {
+        id: site.id.clone(),
+        name: site.name.clone(),
+        enabled: site.enabled,
+        settings,
+    }
+}
+
+pub(super) fn notification_channel_view(
+    channel: &NotificationChannelConfig,
+) -> NotificationChannelView {
+    let settings = match &channel.settings {
+        NotificationProviderSettings::Telegram(cfg) => NotificationProviderView::Telegram {
+            use_source_bot: cfg.use_source_bot,
+            bot_token: mask_secret(&cfg.bot_token),
+            chat_id: cfg.chat_id,
+            api_url: cfg.get_api_url().map(str::to_owned),
+        },
+    };
+    NotificationChannelView {
+        id: channel.id.clone(),
+        name: channel.name.clone(),
+        enabled: channel.enabled,
+        settings,
+    }
+}
+
 fn pending_restart_sections(startup_snapshot: &AppConfig, current: &AppConfig) -> Vec<String> {
     let mut pending = Vec::new();
     if media_server_restart_key(startup_snapshot) != media_server_restart_key(current) {
-        pending.push("media_server".to_owned());
+        pending.push("media.server".to_owned());
     }
     if emby_proxy_restart_key(startup_snapshot) != emby_proxy_restart_key(current) {
-        pending.push("emby_proxy".to_owned());
+        pending.push("media.emby.proxy".to_owned());
     }
     if console_restart_key(startup_snapshot) != console_restart_key(current) {
         pending.push("console".to_owned());
@@ -248,7 +349,7 @@ fn pending_restart_sections(startup_snapshot: &AppConfig, current: &AppConfig) -
 }
 
 fn media_server_restart_key(config: &AppConfig) -> (String, u16, String, String) {
-    let ms = &config.media_server;
+    let ms = &config.media.server;
     (
         ms.get_host().to_owned(),
         ms.get_port(),
@@ -257,17 +358,9 @@ fn media_server_restart_key(config: &AppConfig) -> (String, u16, String, String)
     )
 }
 
-fn emby_proxy_restart_key(
-    config: &AppConfig,
-) -> (bool, String, u16, Option<String>, Option<String>) {
-    let ep = &config.emby_proxy;
-    (
-        ep.is_enabled(),
-        ep.get_host().to_owned(),
-        ep.get_port(),
-        ep.get_upstream_base_url(),
-        ep.get_api_key().map(str::to_owned),
-    )
+fn emby_proxy_restart_key(config: &AppConfig) -> (bool, String, u16) {
+    let ep = &config.media.emby.proxy;
+    (ep.enable, ep.get_host().to_owned(), ep.get_port())
 }
 
 fn console_restart_key(config: &AppConfig) -> (bool, String, u16) {

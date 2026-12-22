@@ -16,21 +16,27 @@ use tokio::sync::Mutex;
 
 use crate::{
     error::{AppError, AppResult},
-    interface::cli::config::{AppConfig, DEFAULT_DRIVE_PRIORITY, is_valid_drive_id},
+    interface::cli::config::{
+        AppConfig, DEFAULT_DRIVE_PRIORITY, is_valid_instance_id, parse_app_config_yaml,
+    },
 };
 
 use self::{
     patch::{
-        DrivePatch, ReorderDrivesPatch, apply_section_patch, build_drive_from_patch, parse_patch,
+        DrivePatch, NotificationChannelPatch, ReorderDrivesPatch, SourceSitePatch,
+        apply_section_patch, build_drive_from_patch, build_notification_from_patch,
+        build_source_site_from_patch, parse_patch,
     },
-    views::{build_config_view, drive_config_view},
+    views::{
+        build_config_view, drive_config_view, notification_channel_view, source_site_config_view,
+    },
 };
 
 #[cfg(test)]
 use self::views::{SecretStatus, mask_password, mask_secret};
 pub(crate) use self::{
     validate::FieldValidationError,
-    views::{ConfigView, DriveConfigView},
+    views::{ConfigView, DriveConfigView, NotificationChannelView, SourceSiteView},
 };
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -53,15 +59,14 @@ impl From<AppError> for ConfigUpdateError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EditableSection {
     Drives,
-    Pan115,
-    Pan1,
-    Tmdb,
-    Openai,
-    Telegram,
-    Library,
-    Emby,
+    SourcesTelegram,
+    SourcesSites,
+    SourcesParsers,
+    Notifications,
+    Metadata,
+    MediaLocal,
     MediaServer,
-    EmbyProxy,
+    MediaEmby,
 }
 
 #[async_trait::async_trait]
@@ -79,15 +84,14 @@ impl EditableSection {
         match raw {
             "console" => Err(ConfigUpdateError::ReadOnlySection(raw.to_owned())),
             "drives" => Ok(Self::Drives),
-            "pan115" => Ok(Self::Pan115),
-            "pan1" => Ok(Self::Pan1),
-            "tmdb" => Ok(Self::Tmdb),
-            "openai" => Ok(Self::Openai),
-            "telegram" => Ok(Self::Telegram),
-            "library" => Ok(Self::Library),
-            "emby" => Ok(Self::Emby),
-            "media_server" => Ok(Self::MediaServer),
-            "emby_proxy" => Ok(Self::EmbyProxy),
+            "sources.telegram" => Ok(Self::SourcesTelegram),
+            "sources.sites" => Ok(Self::SourcesSites),
+            "sources.parsers" => Ok(Self::SourcesParsers),
+            "notifications" => Ok(Self::Notifications),
+            "metadata" => Ok(Self::Metadata),
+            "media.local" => Ok(Self::MediaLocal),
+            "media.server" => Ok(Self::MediaServer),
+            "media.emby" => Ok(Self::MediaEmby),
             _ => Err(ConfigUpdateError::UnknownSection(raw.to_owned())),
         }
     }
@@ -135,6 +139,25 @@ impl ConfigCoordinator {
         Ok(disk_config.drives.iter().map(drive_config_view).collect())
     }
 
+    pub(crate) fn list_source_sites(&self) -> AppResult<Vec<SourceSiteView>> {
+        let disk_config = self.load_from_disk()?;
+        Ok(disk_config
+            .sources
+            .sites
+            .iter()
+            .map(source_site_config_view)
+            .collect())
+    }
+
+    pub(crate) fn list_notifications(&self) -> AppResult<Vec<NotificationChannelView>> {
+        let disk_config = self.load_from_disk()?;
+        Ok(disk_config
+            .notifications
+            .iter()
+            .map(notification_channel_view)
+            .collect())
+    }
+
     pub(crate) async fn update_section(
         &self,
         section: &str,
@@ -155,7 +178,7 @@ impl ConfigCoordinator {
         self.mutate_config(EditableSection::Drives, move |candidate, errors| {
             let patch: DrivePatch = parse_patch(payload)?;
             let id = patch.id.as_deref().map(str::trim).unwrap_or("").to_owned();
-            if !is_valid_drive_id(&id) {
+            if !is_valid_instance_id(&id) {
                 errors.push(FieldValidationError {
                     field: "id".to_owned(),
                     message:
@@ -285,6 +308,195 @@ impl ConfigCoordinator {
         .await
     }
 
+    pub(crate) async fn create_source_site(
+        &self,
+        payload: serde_json::Value,
+    ) -> Result<ConfigView, ConfigUpdateError> {
+        self.mutate_config(EditableSection::SourcesSites, move |candidate, errors| {
+            let patch: SourceSitePatch = parse_patch(payload)?;
+            let id = patch.id.as_deref().map(str::trim).unwrap_or("").to_owned();
+            if !is_valid_instance_id(&id) {
+                errors.push(FieldValidationError {
+                    field: "id".to_owned(),
+                    message:
+                        "站点 ID 不能为空，须为 1 至 64 位字母/数字/下划线/连字符，且不能为 reorder"
+                            .to_owned(),
+                });
+            } else if candidate
+                .sources
+                .sites
+                .iter()
+                .any(|existing| existing.id == id)
+            {
+                errors.push(FieldValidationError {
+                    field: "id".to_owned(),
+                    message: format!("站点 ID `{id}` 已存在"),
+                });
+            }
+
+            if let Some(site) = build_source_site_from_patch(id, patch, None, "", errors) {
+                candidate.sources.sites.push(site);
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn update_source_site(
+        &self,
+        site_id: &str,
+        payload: serde_json::Value,
+    ) -> Result<ConfigView, ConfigUpdateError> {
+        let target_id = site_id.trim().to_owned();
+        self.mutate_config(EditableSection::SourcesSites, move |candidate, errors| {
+            let patch: SourceSitePatch = parse_patch(payload)?;
+            let Some(idx) = candidate
+                .sources
+                .sites
+                .iter()
+                .position(|existing| existing.id == target_id)
+            else {
+                return Err(ConfigUpdateError::NotFound(format!(
+                    "source site `{target_id}` not found"
+                )));
+            };
+
+            if let Some(body_id) = patch.id.as_deref().map(str::trim)
+                && !body_id.is_empty()
+                && body_id != target_id
+            {
+                errors.push(FieldValidationError {
+                    field: "id".to_owned(),
+                    message: "请求体中的站点 ID 与路径中的 ID 不一致".to_owned(),
+                });
+            }
+
+            let existing = candidate.sources.sites[idx].clone();
+            if let Some(updated) =
+                build_source_site_from_patch(target_id, patch, Some(&existing), "", errors)
+            {
+                candidate.sources.sites[idx] = updated;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn delete_source_site(
+        &self,
+        site_id: &str,
+    ) -> Result<ConfigView, ConfigUpdateError> {
+        let target_id = site_id.trim().to_owned();
+        self.mutate_config(EditableSection::SourcesSites, move |candidate, _errors| {
+            let Some(idx) = candidate
+                .sources
+                .sites
+                .iter()
+                .position(|existing| existing.id == target_id)
+            else {
+                return Err(ConfigUpdateError::NotFound(format!(
+                    "source site `{target_id}` not found"
+                )));
+            };
+            candidate.sources.sites.remove(idx);
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn create_notification(
+        &self,
+        payload: serde_json::Value,
+    ) -> Result<ConfigView, ConfigUpdateError> {
+        self.mutate_config(EditableSection::Notifications, move |candidate, errors| {
+            let patch: NotificationChannelPatch = parse_patch(payload)?;
+            let id = patch.id.as_deref().map(str::trim).unwrap_or("").to_owned();
+            if !is_valid_instance_id(&id) {
+                errors.push(FieldValidationError {
+                    field: "id".to_owned(),
+                    message:
+                        "渠道 ID 不能为空，须为 1 至 64 位字母/数字/下划线/连字符，且不能为 reorder"
+                            .to_owned(),
+                });
+            } else if candidate
+                .notifications
+                .iter()
+                .any(|existing| existing.id == id)
+            {
+                errors.push(FieldValidationError {
+                    field: "id".to_owned(),
+                    message: format!("渠道 ID `{id}` 已存在"),
+                });
+            }
+
+            if let Some(ch) = build_notification_from_patch(id, patch, None, "", errors) {
+                candidate.notifications.push(ch);
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn update_notification(
+        &self,
+        channel_id: &str,
+        payload: serde_json::Value,
+    ) -> Result<ConfigView, ConfigUpdateError> {
+        let target_id = channel_id.trim().to_owned();
+        self.mutate_config(EditableSection::Notifications, move |candidate, errors| {
+            let patch: NotificationChannelPatch = parse_patch(payload)?;
+            let Some(idx) = candidate
+                .notifications
+                .iter()
+                .position(|existing| existing.id == target_id)
+            else {
+                return Err(ConfigUpdateError::NotFound(format!(
+                    "notification channel `{target_id}` not found"
+                )));
+            };
+
+            if let Some(body_id) = patch.id.as_deref().map(str::trim)
+                && !body_id.is_empty()
+                && body_id != target_id
+            {
+                errors.push(FieldValidationError {
+                    field: "id".to_owned(),
+                    message: "请求体中的渠道 ID 与路径中的 ID 不一致".to_owned(),
+                });
+            }
+
+            let existing = candidate.notifications[idx].clone();
+            if let Some(updated) =
+                build_notification_from_patch(target_id, patch, Some(&existing), "", errors)
+            {
+                candidate.notifications[idx] = updated;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn delete_notification(
+        &self,
+        channel_id: &str,
+    ) -> Result<ConfigView, ConfigUpdateError> {
+        let target_id = channel_id.trim().to_owned();
+        self.mutate_config(EditableSection::Notifications, move |candidate, _errors| {
+            let Some(idx) = candidate
+                .notifications
+                .iter()
+                .position(|existing| existing.id == target_id)
+            else {
+                return Err(ConfigUpdateError::NotFound(format!(
+                    "notification channel `{target_id}` not found"
+                )));
+            };
+            candidate.notifications.remove(idx);
+            Ok(())
+        })
+        .await
+    }
+
     async fn mutate_config<F>(
         &self,
         section: EditableSection,
@@ -305,6 +517,28 @@ impl ConfigCoordinator {
         {
             errors.push(FieldValidationError {
                 field: "drives".to_owned(),
+                message: msg,
+            });
+        }
+        if section == EditableSection::SourcesSites
+            && errors.is_empty()
+            && let Err(msg) = crate::interface::cli::config::validate_source_sites_config(
+                &candidate.sources.sites,
+            )
+        {
+            errors.push(FieldValidationError {
+                field: "sites".to_owned(),
+                message: msg,
+            });
+        }
+        if section == EditableSection::Notifications
+            && errors.is_empty()
+            && let Err(msg) = crate::interface::cli::config::validate_notifications_config(
+                &candidate.notifications,
+            )
+        {
+            errors.push(FieldValidationError {
+                field: "notifications".to_owned(),
                 message: msg,
             });
         }
@@ -344,11 +578,12 @@ impl ConfigCoordinator {
             return Ok(AppConfig::default());
         }
         let raw = fs::read_to_string(&self.config_path)?;
-        serde_yaml::from_str(&raw).map_err(|err| {
-            AppError::InvalidParameter(format!(
-                "parse config file {} error, {err}",
+        parse_app_config_yaml(&raw).map_err(|err| match err {
+            AppError::InvalidParameter(msg) => AppError::InvalidParameter(format!(
+                "config file {} error: {msg}",
                 self.config_path.display()
-            ))
+            )),
+            other => other,
         })
     }
 
