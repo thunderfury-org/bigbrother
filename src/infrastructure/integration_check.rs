@@ -302,12 +302,48 @@ async fn probe_notification_telegram(
         )));
     }
 
+    let token = cfg.bot_token.trim();
+    let api_url = cfg
+        .api_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
     let mut result = probe_telegram(TelegramProbeConfig {
-        bot_token: cfg.bot_token,
-        api_url: cfg.api_url,
+        bot_token: token.to_owned(),
+        api_url: api_url.map(str::to_owned),
     })
     .await?;
-    result.message = format!("{}，目标 Chat ID: {}", result.message, cfg.chat_id);
+
+    let chat = client::telegram::probe_get_chat(token, api_url, cfg.chat_id)
+        .await
+        .map_err(|err| match err {
+            RequestError::BadRequest(msg) | RequestError::NotFound(msg) => {
+                let sanitized = client::sanitize_error_message(&msg, &[token]);
+                AppError::ExternalService(
+                    format!(
+                        "Telegram 目标 Chat ID ({}) 不可用或机器人无权访问：{sanitized}",
+                        cfg.chat_id
+                    ),
+                    false,
+                )
+            }
+            other => map_probe_error(
+                "Telegram",
+                |msg| client::sanitize_error_message(msg, &[token]),
+                other,
+            ),
+        })?;
+
+    let chat_label = clean_opt(chat.title)
+        .or_else(|| clean_opt(chat.username).map(|handle| format!("@{handle}")));
+    result.message = match chat_label {
+        Some(label) => format!(
+            "{}，目标会话: {label} (Chat ID: {})",
+            result.message, chat.id
+        ),
+        None => format!("{}，目标 Chat ID: {}", result.message, chat.id),
+    };
     Ok(result)
 }
 

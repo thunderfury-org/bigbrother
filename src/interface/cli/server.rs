@@ -179,8 +179,11 @@ async fn run_with_shutdown_ctx(
     });
 
     // Event delivery
-    let notification_delivery =
-        NotificationDeliveryContext::new(telegram_runtime.clone(), config.app_config());
+    let notification_delivery = NotificationDeliveryContext::new(
+        telegram_runtime.clone(),
+        event_bus.clone(),
+        config.app_config(),
+    );
     let subscription_repo = ctx.subscription_repo().await?;
     let notify_service = EventBusPublisher::new(event_bus.clone());
     let telegram_db = ctx.db().await?.clone();

@@ -4385,6 +4385,20 @@ media:
         .expect(2)
         .mount(&telegram_mock)
         .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/bot{tg_secret_v2}/getChat")))
+        .and(query_param("chat_id", "-1001234567890"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ok": true,
+            "result": {
+                "id": -1001234567890_i64,
+                "type": "supergroup",
+                "title": "E2E Alerts"
+            }
+        })))
+        .expect(1)
+        .mount(&telegram_mock)
+        .await;
     Mock::given(method("POST"))
         .and(path(format!("/bot{tg_secret_v2}/GetWebhookInfo")))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({

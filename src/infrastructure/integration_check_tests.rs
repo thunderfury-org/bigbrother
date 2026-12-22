@@ -519,6 +519,29 @@ async fn telegram_probe_covers_success_auth_failure_and_redaction() {
         })))
         .mount(&server)
         .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/bot{secret}/getChat")))
+        .and(query_param("chat_id", "-100123456"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ok": true,
+            "result": {
+                "id": -100123456,
+                "type": "supergroup",
+                "title": "Ops Group"
+            }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/bot{secret}/getChat")))
+        .and(query_param("chat_id", "-100999"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "ok": false,
+            "error_code": 403,
+            "description": "Forbidden: bot is not a member of the supergroup chat"
+        })))
+        .mount(&server)
+        .await;
 
     let mut snap = empty_snapshot();
     snap.source_telegram = TelegramProbeConfig {
@@ -531,6 +554,14 @@ async fn telegram_probe_covers_success_auth_failure_and_redaction() {
             bot_token: secret.to_owned(),
             api_url: Some(server.uri()),
             chat_id: -100123456,
+        }),
+    );
+    snap.notifications.insert(
+        "tg-inaccessible".to_owned(),
+        NotificationProbeConfig::Telegram(NotificationTelegramProbeConfig {
+            bot_token: secret.to_owned(),
+            api_url: Some(server.uri()),
+            chat_id: -100999,
         }),
     );
     snap.notifications.insert(
@@ -561,7 +592,22 @@ async fn telegram_probe_covers_success_auth_failure_and_redaction() {
         .await
         .unwrap();
     assert!(channel_ok.message.contains("@test_bot"));
+    assert!(channel_ok.message.contains("Ops Group"));
     assert!(channel_ok.message.contains("-100123456"));
+
+    let inaccessible_err = probe_with(snap.clone())
+        .probe(IntegrationTarget::NotificationChannel {
+            channel_id: "tg-inaccessible".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        inaccessible_err,
+        AppError::ExternalService(_, false)
+    ));
+    let inaccessible_msg = inaccessible_err.to_string();
+    assert!(inaccessible_msg.contains("-100999"));
+    assert!(!inaccessible_msg.contains(secret));
 
     let missing_chat_err = probe_with(snap)
         .probe(IntegrationTarget::NotificationChannel {

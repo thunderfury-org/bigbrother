@@ -6,6 +6,8 @@ use crate::error::AppResult;
 pub struct Message {
     pub message: String,
     pub reply_to: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
 }
 
 impl Message {
@@ -13,6 +15,15 @@ impl Message {
         Self {
             message: text.into(),
             reply_to,
+            channel_id: None,
+        }
+    }
+
+    pub fn for_channel<T: Into<String>>(text: T, channel_id: impl Into<String>) -> Self {
+        Self {
+            message: text.into(),
+            reply_to: None,
+            channel_id: Some(channel_id.into()),
         }
     }
 }
@@ -42,6 +53,7 @@ mod tests {
             self.payloads.lock().unwrap().push(Message {
                 message: payload.message.clone(),
                 reply_to: payload.reply_to,
+                channel_id: payload.channel_id.clone(),
             });
             Ok(())
         }
@@ -83,10 +95,7 @@ mod tests {
 
     #[test]
     fn message_serializes_stably() {
-        let payload = Message {
-            message: "hi".to_string(),
-            reply_to: None,
-        };
+        let payload = Message::new("hi", None);
 
         let json = serde_json::to_string(&payload).unwrap();
         assert_eq!(json, r#"{"message":"hi","reply_to":null}"#);
