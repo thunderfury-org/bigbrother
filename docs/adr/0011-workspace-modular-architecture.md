@@ -87,7 +87,7 @@ domain ◄───────────────┬───────�
 - **`bigbrother-infra` (`crates/infra`)**: Absorbs `src/migration/`, `infrastructure/{db,entity,repo,cache,event,event_bus}`, and all port adapters (`import`, `share`, `community`, `drive_auth`, `library_update`, `ntfy`, `telegram`, `fs`, `integration_check`, `title_extractor`). It is the **only** workspace crate allowed to depend on `sea-orm`.
   - Database and external adapters deliberately remain together inside `infra` because `TmdbMetadataGateway` uses the SQLite `Cache` and `TitleExtractorService` directly reads/writes `file_location_description`.
   - To satisfy Rust's orphan rule once `AppError` moves to `bigbrother-domain` (and align with `CODING_STANDARDS.md`), replace the four cross-crate `impl From<...> for AppError` in `src/infrastructure/error_conversions.rs` (`sea_orm::DbErr`, `teloxide::RequestError`, `teloxide::DownloadError`, `client::RequestError`) with explicit boundary mapping helpers or an extension trait inside `infra`.
-- **`bigbrother-web-assets` (`crates/web-assets`)**: Minimal (~50 LOC) crate containing `build.rs` (`cargo:rerun-if-changed=web/dist`) and the `rust-embed` `Assets` lookup. Has zero business dependencies, so rebuilding `web/dist` only invalidates `web-assets` and the final binary link, and editing Rust business logic never re-runs asset embedding.
+- **`bigbrother-web-assets` (`crates/web-assets`)**: Minimal (~50 LOC) crate containing `build.rs` (creating and watching `../../web/dist`, resolved against `CARGO_MANIFEST_DIR`, and emitting `cargo:rerun-if-changed=../../web/dist`) and the `rust-embed` `Assets` lookup using `#[folder = "../../web/dist"]`. Has zero business dependencies, so rebuilding `web/dist` only invalidates `web-assets` and the final binary link, and editing Rust business logic never re-runs asset embedding.
 - **`bigbrother-http` (`crates/http`)**: Hosts the Web Console API (grouped under `console/{imports,files,library,subscriptions,settings,community,share}`), the Media 302 server, and the Emby Proxy. Depends **only** on `domain`, `application`, `config`, and `web-assets` (zero `infra`, zero `sea-orm`, zero `teloxide`).
   - Replace the 15-parameter `ConsoleContext` and its 10 `new_with_*` test constructors with per-slice Axum 0.8 sub-routers composed via independent `.with_state(...)` states, backed exclusively by `application::ports` traits (`ImportRecordRepo`, `SubscriptionRepo`, etc.) with zero concrete `SeaOrm*Repository` imports.
   - Migrate HTTP unit tests away from SQLite `fresh_db()` fixtures to fast in-memory port fakes so `bigbrother-http` has zero `infra`/`sea-orm` dependency even in `[dev-dependencies]`.
@@ -158,7 +158,7 @@ Each phase is designed to land as one or more independently mergeable, CI-green 
 ### Phase 1 — Workspace Bootstrap and Zero-Dependency High-Leverage Crates
 
 1. Convert root `Cargo.toml` to a root-package Cargo Workspace with `[workspace.package]` version management.
-2. Extract `crates/web-assets` (move `build.rs` and `rust-embed` asset lookup).
+2. Extract `crates/web-assets` (move `build.rs` and `rust-embed` asset lookup, keeping both paths workspace-root-relative via `../../web/dist` for `build.rs` and `#[folder = "../../web/dist"]`).
 3. Extract `crates/clients` (move `src/infrastructure/client/`).
 4. Extract `crates/domain` (move `error` + `domain` + Phase 0 pure helpers).
 5. Update `Dockerfile`, `Makefile`, `tools/release.sh`, and `tools/check_arch.sh` for workspace layout.
