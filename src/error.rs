@@ -31,3 +31,41 @@ impl AppError {
         }
     }
 }
+
+impl From<std::io::Error> for AppError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Internal(e.to_string())
+    }
+}
+
+impl From<serde_json::Error> for AppError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Internal(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn io_error_maps_to_non_retryable_internal() {
+        let error = AppError::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "permission denied",
+        ));
+
+        assert!(matches!(error, AppError::Internal(_)));
+        assert!(!error.is_retryable());
+        assert!(error.to_string().contains("permission denied"));
+    }
+
+    #[test]
+    fn serde_json_error_maps_to_non_retryable_internal() {
+        let json_err = serde_json::from_str::<serde_json::Value>("{bad").unwrap_err();
+        let error = AppError::from(json_err);
+
+        assert!(matches!(error, AppError::Internal(_)));
+        assert!(!error.is_retryable());
+    }
+}

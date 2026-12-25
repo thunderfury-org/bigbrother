@@ -3,7 +3,7 @@ use sea_orm::DatabaseConnection;
 use crate::{
     application::ports::{TelegramExportStateRecord, TelegramExportStateRepository},
     error::AppResult,
-    infrastructure::entity,
+    infrastructure::{entity, error_conversions::map_db_err},
 };
 
 #[derive(Clone)]
@@ -24,11 +24,15 @@ impl TelegramExportStateRepository for SeaOrmTelegramExportStateRepository {
         source_type: &str,
         source_value: &str,
     ) -> AppResult<Option<TelegramExportStateRecord>> {
-        Ok(entity::telegram_export_state::get(&self.db, source_type, source_value).await?)
+        entity::telegram_export_state::get(&self.db, source_type, source_value)
+            .await
+            .map_err(map_db_err)
     }
 
     async fn upsert(&self, record: &TelegramExportStateRecord) -> AppResult<()> {
-        entity::telegram_export_state::upsert(&self.db, record).await?;
+        entity::telegram_export_state::upsert(&self.db, record)
+            .await
+            .map_err(map_db_err)?;
         Ok(())
     }
 }

@@ -7,10 +7,9 @@ use url::Url;
 
 use crate::{
     application::import::ImportedMedia,
-    application::ports::{Message as OutboundMessage, MessageSender},
+    application::ports::{Event, Message as OutboundMessage, MessageSender},
+    domain::share::{ShareFileParser, is_supported_share_url},
     error::AppError,
-    infrastructure::share::file_parser::ShareFileParser,
-    infrastructure::{event_bus::Event, share::is_supported_share_url},
     interface::import::{NO_NEW_MEDIA_MESSAGE, format_imported_media},
 };
 

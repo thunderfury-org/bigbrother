@@ -11,12 +11,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     application::{
+        library_sync::{LibrarySyncState, StartSync},
         ports::{DriveSyncStateRecord, PersistedDriveSyncStatus},
         sync_strm::{MediaConflictCandidate, MediaSyncConflict, SyncReport, SyncTarget},
     },
     domain::drive::DriveProviderKind,
     error::AppError,
-    interface::library_sync::{LibrarySyncState, StartSync},
 };
 
 use super::console::{ConsoleContext, app_error_to_response, json_response};

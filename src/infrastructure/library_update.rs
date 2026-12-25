@@ -1,7 +1,10 @@
 use crate::{
     application::ports::{LibraryMediaUpdate, LibraryMediaUpdateKind, LibraryUpdateNotifier},
     error::AppResult,
-    infrastructure::client::emby::{self, Client},
+    infrastructure::{
+        client::emby::{self, Client},
+        error_conversions::map_client_request_err,
+    },
 };
 
 #[derive(Clone)]
@@ -44,7 +47,10 @@ impl LibraryUpdateNotifier for EmbyLibraryUpdateNotifier {
                 update_type: update_type(update.kind).to_owned(),
             })
             .collect::<Vec<_>>();
-        self.client.report_media_updated(&payload).await?;
+        self.client
+            .report_media_updated(&payload)
+            .await
+            .map_err(map_client_request_err)?;
         tracing::info!(
             count = updates.len(),
             "Notified Emby of library media updates"

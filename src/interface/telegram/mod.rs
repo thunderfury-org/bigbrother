@@ -6,10 +6,12 @@ use tracing::{error, info, warn};
 use crate::{
     application::{
         delete_media::DeleteMediaService,
-        ports::{Message as OutboundMessage, MessageSender},
+        ports::{
+            EventPublisher, EventPublisherHandle, Message as OutboundMessage, MessageSender,
+            publish_event,
+        },
     },
     error::{AppError, AppResult},
-    infrastructure::event_bus::EventBus,
     interface::{
         cli::config::{AppConfig, TelegramSourceConfig},
         config_coordinator::{ConfigReloadHandler, EditableSection},
@@ -17,7 +19,6 @@ use crate::{
     },
 };
 pub(crate) mod delete;
-pub(crate) mod delivery;
 pub(crate) mod document_stage;
 pub mod export;
 pub mod file_index;
@@ -296,7 +297,7 @@ pub(crate) type DeleteMediaServiceFactory = Arc<dyn Fn() -> DeleteMediaService +
 pub(crate) struct BotRuntime {
     pub telegram: TelegramRuntimeHandle,
     notify: NotifyService,
-    event_bus: EventBus,
+    event_bus: EventPublisherHandle,
     document_stage: TelegramDocumentStage,
     delete_media_factory: Option<DeleteMediaServiceFactory>,
 }
@@ -304,7 +305,7 @@ pub(crate) struct BotRuntime {
 pub(crate) struct BotRuntimeArgs {
     pub telegram: TelegramRuntimeHandle,
     pub notify_service: NotifyService,
-    pub event_bus: EventBus,
+    pub event_bus: EventPublisherHandle,
     pub document_stage: TelegramDocumentStage,
     pub delete_media_factory: Option<DeleteMediaServiceFactory>,
 }
@@ -328,8 +329,8 @@ impl BotRuntime {
         &self.notify
     }
 
-    fn event_bus(&self) -> &EventBus {
-        &self.event_bus
+    fn event_bus(&self) -> &dyn EventPublisher {
+        self.event_bus.as_ref()
     }
 
     fn document_stage(&self) -> &TelegramDocumentStage {
@@ -776,7 +777,7 @@ async fn stage_and_publish_sources(
             staged_document = event.staged_document_key.is_some(),
             "Publishing ProcessMediaSources event"
         );
-        match runtime.event_bus().publish(&event).await {
+        match publish_event(runtime.event_bus(), &event).await {
             Ok(()) => published_sources.push(source),
             Err(err) => {
                 if let Some(stage_key) = staged_document_key.as_deref() {

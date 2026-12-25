@@ -31,6 +31,7 @@ use crate::{
                 drive_file, drive_sync_state, library_file, media_episode, media_item, media_season,
             },
         },
+        error_conversions::map_db_err as map_raw_db_err,
     },
 };
 
@@ -60,7 +61,9 @@ impl SeaOrmMediaLibraryRepository {
             _ => {}
         }
 
-        let txn = begin_write_transaction(&self.db).await?;
+        let txn = begin_write_transaction(&self.db)
+            .await
+            .map_err(map_raw_db_err)?;
         let item_model = upsert_media_item(&txn, &input.media_item).await?;
         let episode_model = match &input.episode {
             Some(ep) => {
@@ -91,17 +94,15 @@ impl SeaOrmMediaLibraryRepository {
                     Some(ep) => q.filter(library_file::Column::MediaEpisodeId.eq(ep.id)),
                     None => q.filter(library_file::Column::MediaEpisodeId.is_null()),
                 };
-                q.one(&txn).await?
+                q.one(&txn).await.map_err(map_raw_db_err)?
             }
-            LibraryFileRole::Subtitle => {
-                library_file::Entity::find()
-                    .filter(
-                        library_file::Column::LogicalRelPath
-                            .eq(&input.library_file.logical_rel_path),
-                    )
-                    .one(&txn)
-                    .await?
-            }
+            LibraryFileRole::Subtitle => library_file::Entity::find()
+                .filter(
+                    library_file::Column::LogicalRelPath.eq(&input.library_file.logical_rel_path),
+                )
+                .one(&txn)
+                .await
+                .map_err(map_raw_db_err)?,
         };
 
         let now = Utc::now();
@@ -110,7 +111,8 @@ impl SeaOrmMediaLibraryRepository {
             let replaced = if old_drive_id != new_drive_model.id {
                 if let Some(old_df) = drive_file::Entity::find_by_id(old_drive_id)
                     .one(&txn)
-                    .await?
+                    .await
+                    .map_err(map_raw_db_err)?
                 {
                     let mut active_old: drive_file::ActiveModel = old_df.into();
                     active_old.media_item_id = Set(Some(item_model.id));
@@ -157,7 +159,7 @@ impl SeaOrmMediaLibraryRepository {
             library_file: library_file_to_record(lf_model)?,
             drive_file: drive_file_to_record(new_drive_model)?,
         };
-        txn.commit().await?;
+        txn.commit().await.map_err(map_raw_db_err)?;
         Ok(CommitLibraryFileResult {
             record,
             replaced_drive_file,
@@ -171,7 +173,8 @@ impl SeaOrmMediaLibraryRepository {
     ) -> AppResult<()> {
         let existing = drive_file::Entity::find_by_id(drive_file_id)
             .one(&self.db)
-            .await?
+            .await
+            .map_err(map_raw_db_err)?
             .ok_or_else(|| AppError::NotFound(format!("drive_file {drive_file_id} not found")))?;
         let mut active: drive_file::ActiveModel = existing.into();
         active.is_orphaned = Set(true);
@@ -214,7 +217,9 @@ impl SeaOrmMediaLibraryRepository {
             .collect();
 
         let now = Utc::now();
-        let txn = begin_write_transaction(&self.db).await?;
+        let txn = begin_write_transaction(&self.db)
+            .await
+            .map_err(map_raw_db_err)?;
         batch_upsert_drive_files(&txn, &entries, None, true, now).await?;
 
         let remote_ids: Vec<String> = dirs.iter().map(|d| d.remote_file_id.clone()).collect();
@@ -224,13 +229,14 @@ impl SeaOrmMediaLibraryRepository {
                 .filter(drive_file::Column::DriveId.eq(drive_id))
                 .filter(drive_file::Column::RemoteFileId.is_in(chunk.iter().cloned()))
                 .all(&txn)
-                .await?;
+                .await
+                .map_err(map_raw_db_err)?;
             for row in rows {
                 let rec = drive_file_to_record(row)?;
                 by_remote_id.insert(rec.remote_file_id.clone(), rec);
             }
         }
-        txn.commit().await?;
+        txn.commit().await.map_err(map_raw_db_err)?;
 
         Ok(dirs
             .iter()
@@ -244,7 +250,9 @@ impl SeaOrmMediaLibraryRepository {
         remote_path: &str,
     ) -> AppResult<u64> {
         let normalized = normalize_remote_path(remote_path);
-        let txn = begin_write_transaction(&self.db).await?;
+        let txn = begin_write_transaction(&self.db)
+            .await
+            .map_err(map_raw_db_err)?;
         let result = if normalized == "/" {
             drive_file::Entity::delete_many()
                 .filter(drive_file::Column::DriveId.eq(drive_id))
@@ -270,7 +278,7 @@ impl SeaOrmMediaLibraryRepository {
                 .map_err(map_db_err)?
                 .rows_affected()
         };
-        txn.commit().await?;
+        txn.commit().await.map_err(map_raw_db_err)?;
         Ok(result)
     }
 
@@ -290,7 +298,9 @@ impl SeaOrmMediaLibraryRepository {
         }
 
         let now = Utc::now();
-        let txn = begin_write_transaction(&self.db).await?;
+        let txn = begin_write_transaction(&self.db)
+            .await
+            .map_err(map_raw_db_err)?;
         batch_upsert_drive_files(&txn, entries, Some(sync_generation), false, now).await?;
         let upserted_count = entries.len() as u64;
 
@@ -303,7 +313,8 @@ impl SeaOrmMediaLibraryRepository {
             )
             .order_by_asc(drive_file::Column::Id)
             .all(&txn)
-            .await?;
+            .await
+            .map_err(map_raw_db_err)?;
 
         let mut pruned_drive_file_ids = Vec::new();
         let mut missing_bound_drive_files = Vec::new();
@@ -318,7 +329,8 @@ impl SeaOrmMediaLibraryRepository {
                     .column(library_file::Column::ActiveDriveFileId)
                     .into_tuple::<i64>()
                     .all(&txn)
-                    .await?;
+                    .await
+                    .map_err(map_raw_db_err)?;
                 bound_ids.extend(ids);
             }
 
@@ -359,7 +371,7 @@ impl SeaOrmMediaLibraryRepository {
             pruned_drive_file_ids = unbound_ids;
         }
 
-        txn.commit().await?;
+        txn.commit().await.map_err(map_raw_db_err)?;
         Ok(ReconcileInventoryResult {
             upserted_count,
             pruned_drive_file_ids,
@@ -371,17 +383,21 @@ impl SeaOrmMediaLibraryRepository {
         &self,
         library_file_id: i64,
     ) -> AppResult<Option<DriveFileRecord>> {
-        let txn = begin_write_transaction(&self.db).await?;
+        let txn = begin_write_transaction(&self.db)
+            .await
+            .map_err(map_raw_db_err)?;
         let Some(lf) = library_file::Entity::find_by_id(library_file_id)
             .one(&txn)
-            .await?
+            .await
+            .map_err(map_raw_db_err)?
         else {
-            txn.commit().await?;
+            txn.commit().await.map_err(map_raw_db_err)?;
             return Ok(None);
         };
         let bound_df = drive_file::Entity::find_by_id(lf.active_drive_file_id)
             .one(&txn)
-            .await?
+            .await
+            .map_err(map_raw_db_err)?
             .map(drive_file_to_record)
             .transpose()?;
         clear_shadowed_links_for_library_files(&txn, &[library_file_id]).await?;
@@ -389,14 +405,16 @@ impl SeaOrmMediaLibraryRepository {
             .exec(&txn)
             .await
             .map_err(map_db_err)?;
-        txn.commit().await?;
+        txn.commit().await.map_err(map_raw_db_err)?;
         Ok(bound_df)
     }
 
     pub(super) async fn prune_empty_media_nodes_impl(&self) -> AppResult<u64> {
-        let txn = begin_write_transaction(&self.db).await?;
+        let txn = begin_write_transaction(&self.db)
+            .await
+            .map_err(map_raw_db_err)?;
         let pruned = prune_empty_media_nodes_in_txn(&txn).await?;
-        txn.commit().await?;
+        txn.commit().await.map_err(map_raw_db_err)?;
         Ok(pruned)
     }
 
@@ -404,14 +422,17 @@ impl SeaOrmMediaLibraryRepository {
         &self,
         media_item_id: i64,
     ) -> AppResult<Vec<DriveFileRecord>> {
-        let txn = begin_write_transaction(&self.db).await?;
+        let txn = begin_write_transaction(&self.db)
+            .await
+            .map_err(map_raw_db_err)?;
         let drive_file_ids = library_file::Entity::find()
             .filter(library_file::Column::MediaItemId.eq(media_item_id))
             .select_only()
             .column(library_file::Column::ActiveDriveFileId)
             .into_tuple::<i64>()
             .all(&txn)
-            .await?;
+            .await
+            .map_err(map_raw_db_err)?;
 
         let bound_drive_files = load_drive_files_by_ids(&txn, &drive_file_ids).await?;
 
@@ -436,7 +457,7 @@ impl SeaOrmMediaLibraryRepository {
 
         delete_drive_files_by_ids(&txn, &drive_file_ids).await?;
 
-        txn.commit().await?;
+        txn.commit().await.map_err(map_raw_db_err)?;
         Ok(bound_drive_files)
     }
 
@@ -448,7 +469,9 @@ impl SeaOrmMediaLibraryRepository {
             return Ok(Vec::new());
         }
         let now = Utc::now();
-        let txn = begin_write_transaction(&self.db).await?;
+        let txn = begin_write_transaction(&self.db)
+            .await
+            .map_err(map_raw_db_err)?;
         let on_conflict = OnConflict::columns([drive_sync_state::Column::DriveId])
             .update_columns([
                 drive_sync_state::Column::Status,
@@ -483,8 +506,9 @@ impl SeaOrmMediaLibraryRepository {
             .filter(drive_sync_state::Column::DriveId.is_in(drive_ids))
             .order_by_asc(drive_sync_state::Column::DriveId)
             .all(&txn)
-            .await?;
-        txn.commit().await?;
+            .await
+            .map_err(map_raw_db_err)?;
+        txn.commit().await.map_err(map_raw_db_err)?;
 
         rows.into_iter().map(drive_sync_state_to_record).collect()
     }
@@ -495,14 +519,17 @@ impl SeaOrmMediaLibraryRepository {
         season_number: u32,
     ) -> AppResult<Vec<DriveFileRecord>> {
         let season_i32 = to_i32(season_number, "season_number")?;
-        let txn = begin_write_transaction(&self.db).await?;
+        let txn = begin_write_transaction(&self.db)
+            .await
+            .map_err(map_raw_db_err)?;
         let Some(season) = media_season::Entity::find()
             .filter(media_season::Column::MediaItemId.eq(media_item_id))
             .filter(media_season::Column::SeasonNumber.eq(season_i32))
             .one(&txn)
-            .await?
+            .await
+            .map_err(map_raw_db_err)?
         else {
-            txn.commit().await?;
+            txn.commit().await.map_err(map_raw_db_err)?;
             return Ok(Vec::new());
         };
 
@@ -512,7 +539,8 @@ impl SeaOrmMediaLibraryRepository {
             .column(media_episode::Column::Id)
             .into_tuple::<i64>()
             .all(&txn)
-            .await?;
+            .await
+            .map_err(map_raw_db_err)?;
 
         let mut library_file_ids = Vec::new();
         let mut drive_file_ids = Vec::new();
@@ -524,7 +552,8 @@ impl SeaOrmMediaLibraryRepository {
                 .column(library_file::Column::ActiveDriveFileId)
                 .into_tuple::<(i64, i64)>()
                 .all(&txn)
-                .await?;
+                .await
+                .map_err(map_raw_db_err)?;
             for (lf_id, df_id) in rows {
                 library_file_ids.push(lf_id);
                 drive_file_ids.push(df_id);
@@ -540,7 +569,7 @@ impl SeaOrmMediaLibraryRepository {
         delete_drive_files_by_ids(&txn, &drive_file_ids).await?;
         prune_empty_media_nodes_in_txn(&txn).await?;
 
-        txn.commit().await?;
+        txn.commit().await.map_err(map_raw_db_err)?;
         Ok(bound_drive_files)
     }
 
@@ -552,15 +581,18 @@ impl SeaOrmMediaLibraryRepository {
     ) -> AppResult<Vec<DriveFileRecord>> {
         let season_i32 = to_i32(season_number, "season_number")?;
         let ep_i32 = to_i32(episode_number, "episode_number")?;
-        let txn = begin_write_transaction(&self.db).await?;
+        let txn = begin_write_transaction(&self.db)
+            .await
+            .map_err(map_raw_db_err)?;
         let Some(episode) = media_episode::Entity::find()
             .filter(media_episode::Column::MediaItemId.eq(media_item_id))
             .filter(media_episode::Column::SeasonNumber.eq(season_i32))
             .filter(media_episode::Column::EpisodeNumber.eq(ep_i32))
             .one(&txn)
-            .await?
+            .await
+            .map_err(map_raw_db_err)?
         else {
-            txn.commit().await?;
+            txn.commit().await.map_err(map_raw_db_err)?;
             return Ok(Vec::new());
         };
 
@@ -571,7 +603,8 @@ impl SeaOrmMediaLibraryRepository {
             .column(library_file::Column::ActiveDriveFileId)
             .into_tuple::<(i64, i64)>()
             .all(&txn)
-            .await?;
+            .await
+            .map_err(map_raw_db_err)?;
         let library_file_ids: Vec<i64> = lf_rows.iter().map(|(lf_id, _)| *lf_id).collect();
         let drive_file_ids: Vec<i64> = lf_rows.iter().map(|(_, df_id)| *df_id).collect();
 
@@ -584,7 +617,7 @@ impl SeaOrmMediaLibraryRepository {
         delete_drive_files_by_ids(&txn, &drive_file_ids).await?;
         prune_empty_media_nodes_in_txn(&txn).await?;
 
-        txn.commit().await?;
+        txn.commit().await.map_err(map_raw_db_err)?;
         Ok(bound_drive_files)
     }
 
@@ -593,7 +626,9 @@ impl SeaOrmMediaLibraryRepository {
         shadowed_links: &[ShadowedDriveFileLink],
         orphan_links: &[OrphanMediaItemLink],
     ) -> AppResult<()> {
-        let txn = begin_write_transaction(&self.db).await?;
+        let txn = begin_write_transaction(&self.db)
+            .await
+            .map_err(map_raw_db_err)?;
         txn.execute_unprepared(
             r#"
             UPDATE "drive_file"
@@ -635,7 +670,7 @@ impl SeaOrmMediaLibraryRepository {
                 .map_err(map_db_err)?;
         }
 
-        txn.commit().await?;
+        txn.commit().await.map_err(map_raw_db_err)?;
         Ok(())
     }
 }
@@ -712,7 +747,8 @@ async fn load_drive_files_by_ids<C: ConnectionTrait>(
             .filter(drive_file::Column::Id.is_in(chunk.iter().copied()))
             .order_by_asc(drive_file::Column::Id)
             .all(txn)
-            .await?;
+            .await
+            .map_err(map_raw_db_err)?;
         for row in rows {
             bound_drive_files.push(drive_file_to_record(row)?);
         }
@@ -797,7 +833,8 @@ async fn upsert_single_drive_file<C: ConnectionTrait>(
         .filter(drive_file::Column::DriveId.eq(&input.drive_id))
         .filter(drive_file::Column::RemoteFileId.eq(&input.remote_file_id))
         .one(db)
-        .await?
+        .await
+        .map_err(map_raw_db_err)?
         .ok_or_else(|| {
             AppError::Database(
                 format!(
@@ -819,7 +856,8 @@ async fn upsert_media_item<C: ConnectionTrait>(
         .filter(media_item::Column::MediaType.eq(input.media_type.as_str()))
         .filter(media_item::Column::TmdbId.eq(tmdb_id))
         .one(db)
-        .await?;
+        .await
+        .map_err(map_raw_db_err)?;
     let mut active: media_item::ActiveModel = match existing {
         Some(model) => model.into(),
         None => media_item::ActiveModel {
@@ -855,7 +893,8 @@ async fn upsert_media_season<C: ConnectionTrait>(
         .filter(media_season::Column::MediaItemId.eq(media_item_id))
         .filter(media_season::Column::SeasonNumber.eq(season_i32))
         .one(db)
-        .await?;
+        .await
+        .map_err(map_raw_db_err)?;
     let mut active: media_season::ActiveModel = match existing {
         Some(model) => model.into(),
         None => media_season::ActiveModel {
@@ -893,7 +932,8 @@ async fn upsert_media_episode<C: ConnectionTrait>(
         .filter(media_episode::Column::SeasonNumber.eq(season_i32))
         .filter(media_episode::Column::EpisodeNumber.eq(ep_i32))
         .one(db)
-        .await?;
+        .await
+        .map_err(map_raw_db_err)?;
     let mut active: media_episode::ActiveModel = match existing {
         Some(model) => model.into(),
         None => media_episode::ActiveModel {

@@ -370,7 +370,7 @@ async fn run_does_not_panic_and_retries_on_network_failure() {
     let runtime = BotRuntime::new(BotRuntimeArgs {
         telegram: TelegramRuntimeHandle::from_bot_for_test(bot.clone(), 123),
         notify_service,
-        event_bus,
+        event_bus: std::sync::Arc::new(event_bus),
         document_stage: TelegramDocumentStage::new(stage_root.path()),
         delete_media_factory: None,
     });
@@ -487,7 +487,7 @@ async fn run_deletes_configured_webhook_before_polling() {
     let runtime = BotRuntime::new(BotRuntimeArgs {
         telegram: TelegramRuntimeHandle::from_bot_for_test(bot.clone(), 123),
         notify_service,
-        event_bus,
+        event_bus: std::sync::Arc::new(event_bus),
         document_stage: TelegramDocumentStage::new(stage_root.path()),
         delete_media_factory: None,
     });
@@ -548,7 +548,7 @@ async fn run_shutdown_cancels_in_flight_stalled_request_promptly() {
     let runtime = BotRuntime::new(BotRuntimeArgs {
         telegram: TelegramRuntimeHandle::from_bot_for_test(bot.clone(), 123),
         notify_service,
-        event_bus,
+        event_bus: std::sync::Arc::new(event_bus),
         document_stage: TelegramDocumentStage::new(stage_root.path()),
         delete_media_factory: None,
     });
@@ -609,7 +609,7 @@ async fn run_stays_idle_without_polling_when_bot_token_is_empty() {
         let runtime = BotRuntime::new(BotRuntimeArgs {
             telegram: TelegramRuntimeHandle::from_bot_for_test(bot.clone(), 123),
             notify_service,
-            event_bus,
+            event_bus: std::sync::Arc::new(event_bus),
             document_stage: TelegramDocumentStage::new(stage_root.path()),
             delete_media_factory: None,
         });
@@ -660,7 +660,7 @@ async fn test_bot_runtime(
     let runtime = BotRuntime::new(BotRuntimeArgs {
         telegram: handle.clone(),
         notify_service,
-        event_bus,
+        event_bus: std::sync::Arc::new(event_bus),
         document_stage: TelegramDocumentStage::new(stage_root.path()),
         delete_media_factory: None,
     });
@@ -1086,7 +1086,7 @@ async fn test_ingress_env(
     let runtime = BotRuntime::new(BotRuntimeArgs {
         telegram: handle,
         notify_service,
-        event_bus,
+        event_bus: std::sync::Arc::new(event_bus),
         document_stage: stage.clone(),
         delete_media_factory: None,
     });
@@ -1138,7 +1138,8 @@ fn channel_document_message(file_id: &str, file_name: &str) -> Message {
 
 #[tokio::test]
 async fn ingress_stages_private_and_channel_documents_before_publishing() {
-    use crate::infrastructure::{event::store::SeaOrmEventStore, event_bus::Event};
+    use crate::application::ports::Event;
+    use crate::infrastructure::event::store::SeaOrmEventStore;
     use crate::interface::telegram::file_index::ProcessMediaSources;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
@@ -1219,7 +1220,8 @@ async fn ingress_stages_private_and_channel_documents_before_publishing() {
 
 #[tokio::test]
 async fn ingress_skips_publishing_and_notifies_on_permanent_tg_document_error() {
-    use crate::infrastructure::{event::store::SeaOrmEventStore, event_bus::Event};
+    use crate::application::ports::Event;
+    use crate::infrastructure::event::store::SeaOrmEventStore;
     use crate::interface::telegram::file_index::ProcessMediaSources;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
@@ -1282,7 +1284,8 @@ async fn ingress_skips_publishing_and_notifies_on_permanent_tg_document_error() 
 
 #[tokio::test]
 async fn ingress_falls_back_to_deferred_fetch_when_retryable_download_exhausts_retries() {
-    use crate::infrastructure::{event::store::SeaOrmEventStore, event_bus::Event};
+    use crate::application::ports::Event;
+    use crate::infrastructure::event::store::SeaOrmEventStore;
     use crate::interface::telegram::file_index::ProcessMediaSources;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,

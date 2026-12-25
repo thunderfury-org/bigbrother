@@ -12,6 +12,7 @@ use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    application::library_sync::LibrarySyncController,
     application::{
         delete_media::DeleteMediaService,
         drive_auth::DriveAuthorizationService,
@@ -37,7 +38,6 @@ use crate::{
     interface::config_coordinator::ConfigCoordinator,
     interface::http::console_assets::{AssetFile, resolve_asset},
     interface::import::format_episodes,
-    interface::library_sync::LibrarySyncController,
     interface::runtime::{IdentifyService, MediaDownloadUrlService, SubscriptionService},
 };
 

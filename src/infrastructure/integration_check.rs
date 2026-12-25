@@ -4,15 +4,12 @@ use crate::{
     application::ports::{
         IntegrationProbe, IntegrationProbeDetails, IntegrationProbeSuccess, IntegrationTarget,
     },
+    domain::ntfy::{
+        NtfyAuthConfigError, is_valid_ntfy_topic, resolve_ntfy_auth, validate_ntfy_server_url,
+    },
     error::{AppError, AppResult},
     infrastructure::{
-        client::{
-            self, RequestError,
-            ntfy::{
-                NtfyAuthConfigError, NtfyPublishRequest, is_valid_ntfy_topic, resolve_ntfy_auth,
-                validate_ntfy_server_url,
-            },
-        },
+        client::{self, RequestError, ntfy::NtfyPublishRequest},
         community::parse,
     },
 };

@@ -13,8 +13,11 @@ use crate::{
         share::FileHash,
     },
     error::{AppError, AppResult},
-    infrastructure::entity::model::{
-        drive_file, drive_sync_state, library_file, media_episode, media_item, media_season,
+    infrastructure::{
+        entity::model::{
+            drive_file, drive_sync_state, library_file, media_episode, media_item, media_season,
+        },
+        error_conversions,
     },
 };
 
@@ -23,7 +26,7 @@ pub fn map_db_err(err: DbErr) -> AppError {
     if msg.contains("UNIQUE") || msg.contains("FOREIGN KEY") || msg.contains("CHECK") {
         AppError::InvalidParameter(msg)
     } else {
-        AppError::from(err)
+        error_conversions::map_db_err(err)
     }
 }
 

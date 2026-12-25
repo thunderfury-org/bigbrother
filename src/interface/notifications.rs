@@ -4,17 +4,13 @@ use futures::future::join_all;
 use tracing::{debug, error, info, warn};
 
 use crate::{
-    application::ports::{Message, MessageSender},
-    error::{AppError, AppResult},
-    infrastructure::{
-        client::ntfy::{
-            MAX_NTFY_PRIORITY, MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic,
-            resolve_ntfy_auth, validate_ntfy_server_url,
-        },
-        event_bus::EventBus,
-        ntfy::sender::NtfySender,
-        telegram::sender::TelegramBotSender,
+    application::ports::{EventPublisherHandle, Message, MessageSender, publish_event},
+    domain::ntfy::{
+        MAX_NTFY_PRIORITY, MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic,
+        resolve_ntfy_auth, validate_ntfy_server_url,
     },
+    error::{AppError, AppResult},
+    infrastructure::{ntfy::sender::NtfySender, telegram::sender::TelegramBotSender},
     interface::{
         cli::config::{AppConfig, NotificationProviderSettings},
         config_coordinator::{ConfigReloadHandler, EditableSection},
@@ -47,14 +43,14 @@ struct PreparedNotificationChannel {
 #[derive(Clone)]
 pub(crate) struct NotificationDeliveryContext {
     telegram: TelegramRuntimeHandle,
-    event_bus: EventBus,
+    event_bus: EventPublisherHandle,
     channels: Arc<StdRwLock<Vec<PreparedNotificationChannel>>>,
 }
 
 impl NotificationDeliveryContext {
     pub(crate) fn new(
         telegram: TelegramRuntimeHandle,
-        event_bus: EventBus,
+        event_bus: EventPublisherHandle,
         config: &AppConfig,
     ) -> Self {
         let prepared = build_prepared_channels(config);
@@ -365,7 +361,7 @@ pub(crate) async fn on_send_telegram_message(
             continue;
         }
         let targeted = Message::for_channel(payload.message.clone(), channel_id.clone());
-        match ctx.event_bus.publish(&targeted).await {
+        match publish_event(ctx.event_bus.as_ref(), &targeted).await {
             Ok(()) => {
                 published_any = true;
             }
@@ -391,5 +387,5 @@ pub(crate) async fn on_send_telegram_message(
 }
 
 #[cfg(test)]
-#[path = "delivery_tests.rs"]
+#[path = "notifications_tests.rs"]
 mod tests;

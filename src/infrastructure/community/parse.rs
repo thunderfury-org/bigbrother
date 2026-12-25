@@ -4,7 +4,7 @@ use regex::Regex;
 use url::Url;
 
 use crate::application::ports::CommunityThread;
-use crate::infrastructure::share::is_supported_share_url;
+use crate::domain::share::is_supported_share_url;
 
 static TID_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"data-tid="(\d+)""#).expect("tid regex"));

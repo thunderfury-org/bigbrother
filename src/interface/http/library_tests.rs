@@ -11,6 +11,7 @@ use crate::{
     application::{
         file_index::FileIndexService,
         library_locks::LibraryLockCoordinator,
+        library_sync::LibrarySyncController,
         ports::{
             DriveRegistry, DriveRegistryHandle, FileStore, LibraryGateway, LocalEntry,
             MediaLibraryRepo, RegisteredDrive,
@@ -23,10 +24,7 @@ use crate::{
         file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
         media_library::SeaOrmMediaLibraryRepository,
     },
-    interface::{
-        http::console::{ConsoleContext, new_router},
-        library_sync::LibrarySyncController,
-    },
+    interface::http::console::{ConsoleContext, new_router},
     migration::{Migrator, MigratorTrait},
 };
 

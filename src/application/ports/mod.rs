@@ -1,6 +1,7 @@
 pub mod community;
 pub mod drive;
 pub mod drive_auth;
+pub mod event_bus;
 pub mod import;
 pub mod integration_check;
 pub mod library_update;
@@ -17,6 +18,7 @@ pub use drive_auth::{
     DriveAuthSession, DriveAuthSessionHandle, DriveAuthTokenSnapshot, DriveAuthVerifyOutput,
     DriveAuthorizationState, DriveQrAuthMode, DriveQrPollOutcome, DriveQrSessionStart,
 };
+pub use event_bus::{Event, EventPublisher, EventPublisherHandle, publish_event};
 #[allow(unused_imports)]
 pub use import::TransferSavedFile;
 pub use import::{

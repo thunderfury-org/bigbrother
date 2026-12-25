@@ -7,6 +7,7 @@ use teloxide::{
 use crate::{
     application::ports::{Message, MessageSender},
     error::AppResult,
+    infrastructure::error_conversions::map_teloxide_request_err,
 };
 
 #[derive(Clone)]
@@ -31,12 +32,14 @@ impl MessageSender for TelegramBotSender {
                 self.bot
                     .send_message(self.chat_id, payload.message.as_str())
                     .reply_to(MessageId(reply_to))
-                    .await?;
+                    .await
+                    .map_err(map_teloxide_request_err)?;
             }
             None => {
                 self.bot
                     .send_message(self.chat_id, payload.message.as_str())
-                    .await?;
+                    .await
+                    .map_err(map_teloxide_request_err)?;
             }
         };
         Ok(())

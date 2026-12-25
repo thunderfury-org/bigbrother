@@ -11,7 +11,10 @@ use teloxide::{net::Download, prelude::Requester};
 use tokio::io::AsyncWrite;
 use tracing::warn;
 
-use crate::error::{AppError, AppResult};
+use crate::{
+    error::{AppError, AppResult},
+    infrastructure::error_conversions::{map_teloxide_download_err, map_teloxide_request_err},
+};
 
 pub(crate) const MAX_TELEGRAM_DOCUMENT_BYTES: u64 = 10 * 1024 * 1024;
 pub(crate) const DEFAULT_INGRESS_RETRY_DELAYS: &[Duration] =
@@ -147,7 +150,8 @@ pub(crate) async fn download_tg_document_bytes(
 ) -> AppResult<Vec<u8>> {
     let file = bot
         .get_file(teloxide::types::FileId(file_id.to_owned()))
-        .await?;
+        .await
+        .map_err(map_teloxide_request_err)?;
     let size = u64::from(file.meta.size);
     if size > MAX_TELEGRAM_DOCUMENT_BYTES {
         return Err(AppError::InvalidParameter(format!(
@@ -166,7 +170,7 @@ pub(crate) async fn download_tg_document_bytes(
                 "Telegram document too large ({file_name}): exceeds 10MB limit"
             )));
         }
-        return Err(err.into());
+        return Err(map_teloxide_download_err(err));
     }
 
     Ok(writer.into_inner())

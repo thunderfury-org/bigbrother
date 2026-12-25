@@ -8,7 +8,10 @@ use crate::{
         DownloadUrlRequest, DownloadUrlSource, LibraryGateway, ShareSaveFileRequest,
         TransferSavedFile,
     },
-    domain::{import::LibraryFile, share::FileHash},
+    domain::{
+        import::LibraryFile,
+        share::{FileHash, parse_quark_share_parts as parse_share_parts},
+    },
     error::{AppError, AppResult},
     infrastructure::{
         client::{
@@ -16,7 +19,6 @@ use crate::{
             quark::{QuarkDriveClient, QuarkFile},
         },
         drive_auth::map_quark_request_error,
-        share::quark::parse_share_parts,
     },
 };
 

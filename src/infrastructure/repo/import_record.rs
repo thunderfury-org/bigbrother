@@ -6,7 +6,7 @@ use crate::{
         ImportRecordPaging, ImportRecordRepository, ImportRecordView,
     },
     error::AppResult,
-    infrastructure::entity,
+    infrastructure::{entity, error_conversions::map_db_err},
 };
 
 #[derive(Clone)]
@@ -23,16 +23,22 @@ impl SeaOrmImportRecordRepository {
 #[async_trait::async_trait]
 impl ImportRecordRepository for SeaOrmImportRecordRepository {
     async fn create(&self, input: &ImportRecordCreate) -> AppResult<i64> {
-        Ok(entity::import_record::insert(&self.db, input).await?)
+        entity::import_record::insert(&self.db, input)
+            .await
+            .map_err(map_db_err)
     }
 
     async fn finalize(&self, id: i64, update: &ImportRecordFinalize) -> AppResult<()> {
-        entity::import_record::finalize(&self.db, id, update).await?;
+        entity::import_record::finalize(&self.db, id, update)
+            .await
+            .map_err(map_db_err)?;
         Ok(())
     }
 
     async fn get(&self, id: i64) -> AppResult<Option<ImportRecordView>> {
-        Ok(entity::import_record::find_by_id(&self.db, id).await?)
+        entity::import_record::find_by_id(&self.db, id)
+            .await
+            .map_err(map_db_err)
     }
 
     async fn list(
@@ -40,7 +46,9 @@ impl ImportRecordRepository for SeaOrmImportRecordRepository {
         filter: &ImportRecordFilter,
         paging: ImportRecordPaging,
     ) -> AppResult<ImportRecordPage> {
-        Ok(entity::import_record::list(&self.db, filter, paging).await?)
+        entity::import_record::list(&self.db, filter, paging)
+            .await
+            .map_err(map_db_err)
     }
 }
 

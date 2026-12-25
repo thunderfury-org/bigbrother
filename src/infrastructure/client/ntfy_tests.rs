@@ -8,54 +8,7 @@ use wiremock::{
 };
 
 use super::*;
-use crate::infrastructure::client::RequestError;
-
-#[test]
-fn debug_auth_redacts_secrets() {
-    let bearer = format!("{:?}", NtfyAuth::Bearer("super-secret-tok".to_owned()));
-    assert!(!bearer.contains("super-secret-tok"));
-    assert!(bearer.contains("[REDACTED]"));
-
-    let basic = format!(
-        "{:?}",
-        NtfyAuth::Basic {
-            username: "alice".to_owned(),
-            password: "super-secret-password".to_owned(),
-        }
-    );
-    assert!(basic.contains("alice"));
-    assert!(!basic.contains("super-secret-password"));
-    assert!(basic.contains("[REDACTED]"));
-}
-
-#[test]
-fn topic_tags_and_url_helpers_validate_and_normalize() {
-    assert!(is_valid_ntfy_topic("bigbrother_alerts-1"));
-    assert!(!is_valid_ntfy_topic(""));
-    assert!(!is_valid_ntfy_topic("bad topic"));
-    assert!(!is_valid_ntfy_topic("bad/topic"));
-    assert!(!is_valid_ntfy_topic("bad?topic"));
-    assert!(!is_valid_ntfy_topic("bad#topic"));
-
-    assert_eq!(
-        normalize_ntfy_tags(vec![
-            "  film ".to_owned(),
-            "".to_owned(),
-            "   ".to_owned(),
-            "warning".to_owned()
-        ]),
-        vec!["film".to_owned(), "warning".to_owned()]
-    );
-
-    assert_eq!(
-        validate_ntfy_server_url(" https://example.com/ntfy/ ").unwrap(),
-        "https://example.com/ntfy"
-    );
-    assert!(validate_ntfy_server_url("").is_err());
-    assert!(validate_ntfy_server_url("///").is_err());
-    assert!(validate_ntfy_server_url("ftp://example.com").is_err());
-    assert!(validate_ntfy_server_url("not-a-url").is_err());
-}
+use crate::{domain::ntfy::NtfyAuth, infrastructure::client::RequestError};
 
 #[tokio::test]
 async fn publish_sends_utf8_json_without_auth_and_omits_empty_tags() {

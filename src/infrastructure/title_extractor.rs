@@ -7,6 +7,7 @@ use crate::{
     infrastructure::{
         client::openai::{ChatMessage, Client as OpenaiClient},
         entity::model::file_description,
+        error_conversions::{map_client_request_err, map_db_err},
     },
 };
 
@@ -50,7 +51,8 @@ impl TitleExtractor for TitleExtractorService {
         if let Some(record) = file_description::Entity::find()
             .filter(file_description::Column::ContentHash.eq(&content_hash))
             .one(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
         {
             if let Some(title) = record.extracted_title
                 && !title.is_empty()
@@ -80,7 +82,8 @@ impl TitleExtractor for TitleExtractorService {
                     content: trimmed.to_string(),
                 },
             ])
-            .await?;
+            .await
+            .map_err(map_client_request_err)?;
 
         let Some(content) = response else {
             write_cache(&self.db, &content_hash, None).await?;
@@ -127,7 +130,8 @@ async fn write_cache(
     if let Some(record) = file_description::Entity::find()
         .filter(file_description::Column::ContentHash.eq(content_hash))
         .one(db)
-        .await?
+        .await
+        .map_err(map_db_err)?
     {
         let mut active: file_description::ActiveModel = record.into();
         active.extracted_title = ActiveValue::Set(title.map(|t| t.title.clone()));
@@ -135,7 +139,7 @@ async fn write_cache(
         // so extract_title can distinguish "never processed" from "processed, no result".
         active.extracted_language =
             ActiveValue::Set(Some(title.map(|t| t.language.clone()).unwrap_or_default()));
-        active.update(db).await?;
+        active.update(db).await.map_err(map_db_err)?;
     }
     Ok(())
 }

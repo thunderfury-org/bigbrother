@@ -2,7 +2,7 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::{
-    infrastructure::share::{file_parser::ShareFileParser, is_supported_share_url},
+    domain::share::{ShareFileParser, is_supported_share_url},
     interface::telegram::file_index::MediaSource,
 };
 

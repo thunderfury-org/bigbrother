@@ -4,7 +4,7 @@ use crate::{
     application::ports::{SubscriptionCreateInput, SubscriptionRecord, SubscriptionRepository},
     domain::subscription::SubscriptionMediaType,
     error::{AppError, AppResult},
-    infrastructure::entity,
+    infrastructure::{entity, error_conversions::map_db_err},
 };
 
 #[derive(Clone)]
@@ -22,7 +22,8 @@ impl SeaOrmSubscriptionRepository {
 impl SubscriptionRepository for SeaOrmSubscriptionRepository {
     async fn list_all(&self) -> AppResult<Vec<SubscriptionRecord>> {
         Ok(entity::subscription::list_all(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
             .into_iter()
             .filter_map(to_record)
             .collect())
@@ -30,7 +31,8 @@ impl SubscriptionRepository for SeaOrmSubscriptionRepository {
 
     async fn get_by_id(&self, id: i64) -> AppResult<Option<SubscriptionRecord>> {
         Ok(entity::subscription::get_by_id(&self.db, id)
-            .await?
+            .await
+            .map_err(map_db_err)?
             .and_then(to_record))
     }
 
@@ -46,7 +48,8 @@ impl SubscriptionRepository for SeaOrmSubscriptionRepository {
             tmdb_id,
             media_type.as_str(),
         )
-        .await?
+        .await
+        .map_err(map_db_err)?
         .and_then(to_record))
     }
 
@@ -95,7 +98,9 @@ impl SubscriptionRepository for SeaOrmSubscriptionRepository {
     }
 
     async fn delete(&self, id: i64) -> AppResult<()> {
-        entity::subscription::delete_by_id(&self.db, id).await?;
+        entity::subscription::delete_by_id(&self.db, id)
+            .await
+            .map_err(map_db_err)?;
         Ok(())
     }
 }

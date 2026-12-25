@@ -753,10 +753,7 @@ async fn on_process_media_sources_uses_originating_bot_for_queued_tg_document_af
     mock_b.verify().await;
 
     let pending = SeaOrmEventStore::new(db)
-        .list_pending(
-            <Message as crate::infrastructure::event_bus::Event>::NAME,
-            10,
-        )
+        .list_pending(<Message as crate::application::ports::Event>::NAME, 10)
         .await
         .unwrap();
     assert_eq!(pending.len(), 3);
@@ -816,10 +813,7 @@ async fn on_process_media_sources_skips_tg_document_when_bot_token_is_cleared() 
 
     mock_b.verify().await;
     let pending = SeaOrmEventStore::new(db)
-        .list_pending(
-            <Message as crate::infrastructure::event_bus::Event>::NAME,
-            10,
-        )
+        .list_pending(<Message as crate::application::ports::Event>::NAME, 10)
         .await
         .unwrap();
     assert_eq!(pending.len(), 1);
@@ -905,10 +899,7 @@ async fn on_process_media_sources_uses_staged_document_after_restart_without_bot
     mock_b.verify().await;
 
     let pending = SeaOrmEventStore::new(db)
-        .list_pending(
-            <Message as crate::infrastructure::event_bus::Event>::NAME,
-            10,
-        )
+        .list_pending(<Message as crate::application::ports::Event>::NAME, 10)
         .await
         .unwrap();
     assert_eq!(pending.len(), 1);
@@ -967,10 +958,7 @@ async fn on_process_media_sources_removes_staged_file_on_invalid_json_error() {
     mock_b.verify().await;
 
     let pending = SeaOrmEventStore::new(db)
-        .list_pending(
-            <Message as crate::infrastructure::event_bus::Event>::NAME,
-            10,
-        )
+        .list_pending(<Message as crate::application::ports::Event>::NAME, 10)
         .await
         .unwrap();
     assert_eq!(pending.len(), 1);
@@ -1040,10 +1028,7 @@ async fn on_process_media_sources_preserves_staged_file_on_retryable_process_err
     assert_eq!(stage.read_bytes(&stage_key).await.unwrap(), None);
 
     let pending = SeaOrmEventStore::new(db)
-        .list_pending(
-            <Message as crate::infrastructure::event_bus::Event>::NAME,
-            10,
-        )
+        .list_pending(<Message as crate::application::ports::Event>::NAME, 10)
         .await
         .unwrap();
     assert_eq!(pending.len(), 1);
@@ -1095,10 +1080,7 @@ async fn on_process_media_sources_rejects_invalid_staged_key_without_calling_bot
 
     mock_b.verify().await;
     let pending = SeaOrmEventStore::new(db)
-        .list_pending(
-            <Message as crate::infrastructure::event_bus::Event>::NAME,
-            10,
-        )
+        .list_pending(<Message as crate::application::ports::Event>::NAME, 10)
         .await
         .unwrap();
     assert_eq!(pending.len(), 1);
@@ -1221,10 +1203,7 @@ async fn on_process_media_sources_missing_staged_file_falls_back_to_origin_bot_o
     mock_a.verify().await;
     mock_b.verify().await;
     let pending2 = SeaOrmEventStore::new(db2)
-        .list_pending(
-            <Message as crate::infrastructure::event_bus::Event>::NAME,
-            10,
-        )
+        .list_pending(<Message as crate::application::ports::Event>::NAME, 10)
         .await
         .unwrap();
     assert_eq!(pending2.len(), 1);

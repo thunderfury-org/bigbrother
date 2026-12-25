@@ -5,7 +5,6 @@ use std::{
 };
 
 use sea_orm::DatabaseConnection;
-use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{
     RwLock,
     watch::{self, Receiver, Sender},
@@ -14,15 +13,12 @@ use tokio::task::JoinHandle;
 use tracing::{error, info};
 
 use crate::{
+    application::ports::{Event, EventPublisher, publish_event},
     error::{AppError, AppResult},
     infrastructure::event::store::SeaOrmEventStore,
 };
 
 pub(crate) mod worker;
-
-pub trait Event: Serialize + DeserializeOwned + Send + 'static {
-    const NAME: &'static str;
-}
 
 #[derive(Clone)]
 pub struct EventBus {
@@ -49,15 +45,7 @@ impl EventBus {
     }
 
     pub async fn publish<E: Event>(&self, payload: &E) -> AppResult<()> {
-        let payload_json = serde_json::to_string(payload)?;
-        self.store.append(E::NAME, &payload_json).await?;
-
-        let notifiers = self.notifiers.read().await;
-        if let Some(tx) = notifiers.get(E::NAME) {
-            let _ = tx.send(());
-        }
-
-        Ok(())
+        publish_event(self, payload).await
     }
 
     pub async fn subscribe<S, E, Func, Fut>(&self, state: S, handler: Func) -> AppResult<()>
@@ -153,6 +141,20 @@ impl EventBus {
     }
 }
 
+#[async_trait::async_trait]
+impl EventPublisher for EventBus {
+    async fn publish_raw(&self, event_name: &'static str, payload_json: String) -> AppResult<()> {
+        self.store.append(event_name, &payload_json).await?;
+
+        let notifiers = self.notifiers.read().await;
+        if let Some(tx) = notifiers.get(event_name) {
+            let _ = tx.send(());
+        }
+
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -227,6 +229,36 @@ mod tests {
         }
 
         assert_eq!(received.lock().unwrap().as_slice(), ["hello chain"]);
+    }
+
+    #[tokio::test]
+    async fn event_publisher_port_delivers_to_subscribed_handler() {
+        let bus = test_bus().await;
+        let received = Arc::new(Mutex::new(Vec::new()));
+
+        bus.subscribe::<Arc<Mutex<Vec<String>>>, crate::application::ports::Message, _, _>(
+            received.clone(),
+            |received, payload| async move {
+                received.lock().unwrap().push(payload.message);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+
+        let port: crate::application::ports::EventPublisherHandle = Arc::new(bus);
+        publish_event(port.as_ref(), &Message::new("via port", Some(9)))
+            .await
+            .unwrap();
+
+        for _ in 0..20 {
+            if received.lock().unwrap().len() == 1 {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(received.lock().unwrap().as_slice(), ["via port"]);
     }
 
     #[tokio::test]

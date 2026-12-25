@@ -3,10 +3,8 @@ use serde::{Deserialize, de::Deserializer};
 use std::path::Path;
 use tracing::info;
 
-use crate::{
-    domain::share::RawFile,
-    error::{AppError, AppResult},
-};
+use super::RawFile;
+use crate::error::{AppError, AppResult};
 
 pub struct ShareFileParser;
 
@@ -267,8 +265,9 @@ fn first_non_empty<const N: usize>(values: [String; N]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::FileHash;
     use super::ShareFileParser;
-    use crate::{domain::share::FileHash, error::AppError};
+    use crate::error::AppError;
     use base64::{Engine, engine::general_purpose};
 
     #[test]

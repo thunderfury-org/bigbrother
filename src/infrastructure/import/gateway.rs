@@ -16,6 +16,7 @@ use crate::{
     infrastructure::{
         cache::Cache,
         client::{RequestError, pan123, tmdb},
+        error_conversions::map_client_request_err,
     },
 };
 
@@ -77,7 +78,7 @@ impl PanLibraryGateway {
                 match self.pan123.mkdir(parent_num, &part).await {
                     Ok(id) => MkdirOutcome::Created(id.to_string()),
                     Err(RequestError::AlreadyExists) => MkdirOutcome::AlreadyExists,
-                    Err(err) => MkdirOutcome::Err(err.into()),
+                    Err(err) => MkdirOutcome::Err(map_client_request_err(err)),
                 }
             },
         )
@@ -86,7 +87,11 @@ impl PanLibraryGateway {
 
     async fn list_and_cache(&self, dir_id: &str) -> AppResult<Vec<pan123::File>> {
         let dir_num = parse_pan123_id(dir_id, "dir_id")?;
-        let files = self.pan123.list(dir_num).await?;
+        let files = self
+            .pan123
+            .list(dir_num)
+            .await
+            .map_err(map_client_request_err)?;
         let dirs = files
             .iter()
             .filter(|file| file.is_dir())
@@ -296,7 +301,10 @@ impl LibraryGateway for PanLibraryGateway {
             .iter()
             .map(|id| parse_pan123_id(id, "file_id"))
             .collect::<AppResult<Vec<_>>>()?;
-        self.pan123.trash_files(&numeric_ids).await?;
+        self.pan123
+            .trash_files(&numeric_ids)
+            .await
+            .map_err(map_client_request_err)?;
         self.dir_cache.write().await.remove_ids(file_ids);
         Ok(())
     }
@@ -310,23 +318,26 @@ impl LibraryGateway for PanLibraryGateway {
     ) -> AppResult<Option<String>> {
         let parent_num = parse_pan123_id(parent_dir_id, "parent_dir_id")?;
         let uploaded = match hash {
-            FileHash::Md5(value) => {
-                self.pan123
-                    .fast_upload(parent_num, file_name, value, size)
-                    .await?
-            }
-            FileHash::Sha1(value) => {
-                self.pan123
-                    .fast_upload_with_sha1(parent_num, file_name, value, size)
-                    .await?
-            }
+            FileHash::Md5(value) => self
+                .pan123
+                .fast_upload(parent_num, file_name, value, size)
+                .await
+                .map_err(map_client_request_err)?,
+            FileHash::Sha1(value) => self
+                .pan123
+                .fast_upload_with_sha1(parent_num, file_name, value, size)
+                .await
+                .map_err(map_client_request_err)?,
         };
         Ok(uploaded.map(|id| id.to_string()))
     }
 
     async fn download_library_file(&self, file_id: &str, local_path: &str) -> AppResult<()> {
         let file_num = parse_pan123_id(file_id, "file_id")?;
-        Ok(self.pan123.download_file(file_num, local_path).await?)
+        self.pan123
+            .download_file(file_num, local_path)
+            .await
+            .map_err(map_client_request_err)
     }
 
     async fn invalidate_dir_cache(&self, dir_id: &str, remote_path: &str) {
@@ -342,7 +353,11 @@ impl MetadataCatalog for TmdbMetadataGateway {
             return Ok(cached.into_iter().map(Into::into).collect());
         }
 
-        let results = self.tmdb.search_movie(title, year).await?;
+        let results = self
+            .tmdb
+            .search_movie(title, year)
+            .await
+            .map_err(map_client_request_err)?;
         let ttl = if results.is_empty() {
             TMDB_EMPTY_TTL
         } else {
@@ -358,7 +373,11 @@ impl MetadataCatalog for TmdbMetadataGateway {
             return Ok(cached.map(Into::into));
         }
 
-        let detail = self.tmdb.get_movie_detail(id).await?;
+        let detail = self
+            .tmdb
+            .get_movie_detail(id)
+            .await
+            .map_err(map_client_request_err)?;
         let ttl = if detail.is_some() {
             TMDB_MOVIE_DETAIL_TTL
         } else {
@@ -374,7 +393,11 @@ impl MetadataCatalog for TmdbMetadataGateway {
             return Ok(cached.into_iter().map(Into::into).collect());
         }
 
-        let results = self.tmdb.search_tv(title, year).await?;
+        let results = self
+            .tmdb
+            .search_tv(title, year)
+            .await
+            .map_err(map_client_request_err)?;
         let ttl = if results.is_empty() {
             TMDB_EMPTY_TTL
         } else {
@@ -390,7 +413,11 @@ impl MetadataCatalog for TmdbMetadataGateway {
             return Ok(cached.map(Into::into));
         }
 
-        let detail = self.tmdb.get_tv_detail(id).await?;
+        let detail = self
+            .tmdb
+            .get_tv_detail(id)
+            .await
+            .map_err(map_client_request_err)?;
         let ttl = if detail.is_some() {
             TMDB_TV_DETAIL_TTL
         } else {

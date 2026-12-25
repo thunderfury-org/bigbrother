@@ -4,7 +4,7 @@ pub mod community;
 pub mod db;
 pub mod drive_auth;
 pub mod entity;
-mod error_conversions;
+pub(crate) mod error_conversions;
 pub mod event;
 pub mod event_bus;
 pub mod fs;

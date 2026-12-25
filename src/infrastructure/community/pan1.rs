@@ -1,7 +1,7 @@
 use crate::{
     application::ports::{CommunityCatalog, CommunityThread, CommunityThreadShares},
     error::{AppError, AppResult},
-    infrastructure::client::pan1,
+    infrastructure::{client::pan1, error_conversions::map_client_request_err},
 };
 
 use super::parse::{parse_search_html, parse_thread_html, search_url, thread_url};
@@ -28,7 +28,10 @@ impl CommunityCatalog for Pan1CommunityCatalog {
             ));
         }
         let url = search_url(&base_url, keyword);
-        let html = client.get_html(&url).await?;
+        let html = client
+            .get_html(&url)
+            .await
+            .map_err(map_client_request_err)?;
         let mut threads = parse_search_html(&html, &base_url);
         if limit > 0 && threads.len() > limit as usize {
             threads.truncate(limit as usize);
@@ -44,7 +47,10 @@ impl CommunityCatalog for Pan1CommunityCatalog {
                 "未配置或未启用 123 分享社区站点，请在系统设置中启用来源站点".into(),
             ));
         }
-        let html = client.get_html(&thread_url(&base_url, tid)).await?;
+        let html = client
+            .get_html(&thread_url(&base_url, tid))
+            .await
+            .map_err(map_client_request_err)?;
         let mut page = parse_thread_html(&html, tid, &base_url);
         if !page.logged_in {
             return Err(AppError::Unauthorized(
@@ -53,8 +59,11 @@ impl CommunityCatalog for Pan1CommunityCatalog {
         }
 
         if page.hidden {
-            client.reply(tid).await?;
-            let html = client.get_html(&thread_url(&base_url, tid)).await?;
+            client.reply(tid).await.map_err(map_client_request_err)?;
+            let html = client
+                .get_html(&thread_url(&base_url, tid))
+                .await
+                .map_err(map_client_request_err)?;
             page = parse_thread_html(&html, tid, &base_url);
         }
 
