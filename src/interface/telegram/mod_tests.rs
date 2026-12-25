@@ -355,15 +355,10 @@ fn runtime_handle_retains_origin_bots_across_token_switches_and_purges_on_clear(
 
 #[tokio::test]
 async fn run_does_not_panic_and_retries_on_network_failure() {
-    use sea_orm_migration::MigratorTrait;
-
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    crate::migration::Migrator::up(&db, None).await.unwrap();
-    let event_bus = crate::infrastructure::event_bus::EventBus::new(db);
+    let db = bigbrother_infra::test_support::fresh_db().await;
+    let event_bus = bigbrother_infra::event_bus::EventBus::new(db);
     let notify_service =
-        crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
+        bigbrother_infra::event::publisher::EventBusPublisher::new(event_bus.clone());
     let stage_root = TempStageRoot::new();
     let bot = teloxide::Bot::new("123456:dummy_token")
         .set_api_url(reqwest::Url::parse("http://127.0.0.1:1/").unwrap());
@@ -413,19 +408,15 @@ async fn run_does_not_panic_and_retries_on_network_failure() {
 
 #[tokio::test]
 async fn run_deletes_configured_webhook_before_polling() {
-    use sea_orm_migration::MigratorTrait;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
     };
 
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    crate::migration::Migrator::up(&db, None).await.unwrap();
-    let event_bus = crate::infrastructure::event_bus::EventBus::new(db);
+    let db = bigbrother_infra::test_support::fresh_db().await;
+    let event_bus = bigbrother_infra::event_bus::EventBus::new(db);
     let notify_service =
-        crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
+        bigbrother_infra::event::publisher::EventBusPublisher::new(event_bus.clone());
 
     let server = MockServer::start().await;
 
@@ -515,15 +506,10 @@ async fn run_deletes_configured_webhook_before_polling() {
 
 #[tokio::test]
 async fn run_shutdown_cancels_in_flight_stalled_request_promptly() {
-    use sea_orm_migration::MigratorTrait;
-
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    crate::migration::Migrator::up(&db, None).await.unwrap();
-    let event_bus = crate::infrastructure::event_bus::EventBus::new(db);
+    let db = bigbrother_infra::test_support::fresh_db().await;
+    let event_bus = bigbrother_infra::event_bus::EventBus::new(db);
     let notify_service =
-        crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
+        bigbrother_infra::event::publisher::EventBusPublisher::new(event_bus.clone());
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -584,17 +570,13 @@ async fn run_shutdown_cancels_in_flight_stalled_request_promptly() {
 
 #[tokio::test]
 async fn run_stays_idle_without_polling_when_bot_token_is_empty() {
-    use sea_orm_migration::MigratorTrait;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
 
     for empty_token in ["", "   "] {
-        let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-        options.sqlx_logging(false);
-        let db = sea_orm::Database::connect(options).await.unwrap();
-        crate::migration::Migrator::up(&db, None).await.unwrap();
-        let event_bus = crate::infrastructure::event_bus::EventBus::new(db);
+        let db = bigbrother_infra::test_support::fresh_db().await;
+        let event_bus = bigbrother_infra::event_bus::EventBus::new(db);
         let notify_service =
-            crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
+            bigbrother_infra::event::publisher::EventBusPublisher::new(event_bus.clone());
 
         let server = MockServer::start().await;
         Mock::given(any())
@@ -646,15 +628,10 @@ async fn run_stays_idle_without_polling_when_bot_token_is_empty() {
 async fn test_bot_runtime(
     config: &TelegramSourceConfig,
 ) -> (TelegramRuntimeHandle, BotRuntime, TempStageRoot) {
-    use sea_orm_migration::MigratorTrait;
-
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    crate::migration::Migrator::up(&db, None).await.unwrap();
-    let event_bus = crate::infrastructure::event_bus::EventBus::new(db);
+    let db = bigbrother_infra::test_support::fresh_db().await;
+    let event_bus = bigbrother_infra::event_bus::EventBus::new(db);
     let notify_service =
-        crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
+        bigbrother_infra::event::publisher::EventBusPublisher::new(event_bus.clone());
     let handle = TelegramRuntimeHandle::from_config(config).unwrap();
     let stage_root = TempStageRoot::new();
     let runtime = BotRuntime::new(BotRuntimeArgs {
@@ -1057,22 +1034,17 @@ async fn test_ingress_env(
     user_id: i64,
     api_url: String,
 ) -> (
-    sea_orm::DatabaseConnection,
+    bigbrother_infra::DatabaseConnection,
     teloxide::Bot,
     BotRuntime,
     TelegramDocumentStage,
     TempStageRoot,
 ) {
-    use sea_orm_migration::MigratorTrait;
+    let db = bigbrother_infra::test_support::fresh_db().await;
 
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    crate::migration::Migrator::up(&db, None).await.unwrap();
-
-    let event_bus = crate::infrastructure::event_bus::EventBus::new(db.clone());
+    let event_bus = bigbrother_infra::event_bus::EventBus::new(db.clone());
     let notify_service =
-        crate::infrastructure::event::publisher::EventBusPublisher::new(event_bus.clone());
+        bigbrother_infra::event::publisher::EventBusPublisher::new(event_bus.clone());
     let handle = TelegramRuntimeHandle::from_config(&TelegramSourceConfig {
         enabled: true,
         bot_token: bot_token.to_owned(),
@@ -1138,9 +1110,9 @@ fn channel_document_message(file_id: &str, file_name: &str) -> Message {
 
 #[tokio::test]
 async fn ingress_stages_private_and_channel_documents_before_publishing() {
-    use crate::infrastructure::event::store::SeaOrmEventStore;
     use crate::interface::telegram::file_index::ProcessMediaSources;
     use bigbrother_application::ports::Event;
+    use bigbrother_infra::event::store::SeaOrmEventStore;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
@@ -1220,9 +1192,9 @@ async fn ingress_stages_private_and_channel_documents_before_publishing() {
 
 #[tokio::test]
 async fn ingress_skips_publishing_and_notifies_on_permanent_tg_document_error() {
-    use crate::infrastructure::event::store::SeaOrmEventStore;
     use crate::interface::telegram::file_index::ProcessMediaSources;
     use bigbrother_application::ports::Event;
+    use bigbrother_infra::event::store::SeaOrmEventStore;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
@@ -1284,9 +1256,9 @@ async fn ingress_skips_publishing_and_notifies_on_permanent_tg_document_error() 
 
 #[tokio::test]
 async fn ingress_falls_back_to_deferred_fetch_when_retryable_download_exhausts_retries() {
-    use crate::infrastructure::event::store::SeaOrmEventStore;
     use crate::interface::telegram::file_index::ProcessMediaSources;
     use bigbrother_application::ports::Event;
+    use bigbrother_infra::event::store::SeaOrmEventStore;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},

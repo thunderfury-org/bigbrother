@@ -13,9 +13,6 @@ use wiremock::{
 };
 
 use super::*;
-use crate::infrastructure::{
-    cache::Cache, db::connect_in_memory_test_db, repo::media_library::SeaOrmMediaLibraryRepository,
-};
 use bigbrother_application::{
     playback::resolve_download_url::ResolveDownloadUrlService,
     ports::{
@@ -27,6 +24,9 @@ use bigbrother_application::{
 use bigbrother_domain::{
     drive::DriveProviderKind, import::LibraryFile, library::LibraryFileRole, media::MediaType,
     share::FileHash,
+};
+use bigbrother_infra::{
+    cache::Cache, db::connect_in_memory_test_db, repo::media_library::SeaOrmMediaLibraryRepository,
 };
 
 #[derive(Clone)]

@@ -9,15 +9,10 @@ use wiremock::{
 };
 
 use super::*;
-use crate::infrastructure::{
-    event::publisher::EventBusPublisher, event_bus::EventBus,
-    repo::media_library::SeaOrmMediaLibraryRepository,
-};
 use crate::interface::cli::config::TelegramSourceConfig;
 use crate::interface::telegram::{
     BotRuntime, BotRuntimeArgs, TelegramDocumentStage, TelegramRuntimeHandle, handle_message,
 };
-use crate::migration::{Migrator, MigratorTrait};
 use bigbrother_application::{
     library::delete_media::DeleteMediaService,
     library::library_locks::LibraryLockCoordinator,
@@ -31,6 +26,10 @@ use bigbrother_domain::error::AppResult;
 use bigbrother_domain::{
     drive::DriveProviderKind, import::LibraryFile, library::LibraryFileRole, media::MediaType,
     share::FileHash,
+};
+use bigbrother_infra::{
+    DatabaseConnection, event::publisher::EventBusPublisher, event_bus::EventBus,
+    repo::media_library::SeaOrmMediaLibraryRepository, test_support::fresh_db,
 };
 
 #[derive(Clone, Default)]
@@ -185,16 +184,13 @@ async fn setup_runtime_with_seeded_tv() -> (
     CapturedBotCalls,
     teloxide::Bot,
     BotRuntime,
-    sea_orm::DatabaseConnection,
+    DatabaseConnection,
     FakeLibraryGateway,
     FakeLibraryGateway,
     RecordingFileStore,
     i64,
 ) {
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
+    let db = fresh_db().await;
 
     let repo = SeaOrmMediaLibraryRepository::new(db.clone());
     let ep1 = repo

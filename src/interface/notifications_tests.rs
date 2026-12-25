@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use sea_orm::{ConnectOptions, Database};
 use serde_json::json;
 use tokio::time::sleep;
 use wiremock::{
@@ -11,26 +10,22 @@ use wiremock::{
 };
 
 use super::{NotificationDeliveryContext, on_send_telegram_message};
-use crate::{
-    infrastructure::{event::store::SeaOrmEventStore, event_bus::EventBus},
-    interface::{
-        cli::config::{
-            AppConfig, NotificationChannelConfig, NotificationProviderKind,
-            NotificationProviderSettings, NtfyNotificationConfig, TelegramNotificationConfig,
-            TelegramSourceConfig,
-        },
-        config_coordinator::{ConfigReloadHandler, EditableSection},
-        telegram::TelegramRuntimeHandle,
+use crate::interface::{
+    cli::config::{
+        AppConfig, NotificationChannelConfig, NotificationProviderKind,
+        NotificationProviderSettings, NtfyNotificationConfig, TelegramNotificationConfig,
+        TelegramSourceConfig,
     },
-    migration::{Migrator, MigratorTrait},
+    config_coordinator::{ConfigReloadHandler, EditableSection},
+    telegram::TelegramRuntimeHandle,
 };
 use bigbrother_application::ports::{Event, Message};
+use bigbrother_infra::{
+    event::store::SeaOrmEventStore, event_bus::EventBus, test_support::fresh_db,
+};
 
 async fn test_bus() -> (EventBus, SeaOrmEventStore) {
-    let mut options = ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
+    let db = fresh_db().await;
     let store = SeaOrmEventStore::new(db.clone());
     (EventBus::new(db), store)
 }

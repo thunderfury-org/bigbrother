@@ -87,24 +87,15 @@ pub(super) async fn import_share(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        infrastructure::repo::{
-            file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
-        },
-        migration::{Migrator, MigratorTrait},
-    };
     use axum::body::to_bytes;
     use bigbrother_application::file_index::index::FileIndexService;
-    use sea_orm::{ConnectOptions, Database};
+    use bigbrother_infra::{
+        repo::{
+            file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
+        },
+        test_support::fresh_db,
+    };
     use tower::ServiceExt;
-
-    async fn fresh_db() -> sea_orm::DatabaseConnection {
-        let mut options = ConnectOptions::new("sqlite::memory:");
-        options.sqlx_logging(false);
-        let db = Database::connect(options).await.unwrap();
-        Migrator::up(&db, None).await.unwrap();
-        db
-    }
 
     async fn router_without_import() -> axum::Router {
         let db = fresh_db().await;
@@ -157,18 +148,8 @@ mod tests {
     async fn import_share_rejects_pan189_url_with_400() {
         use std::sync::Arc;
 
-        use crate::{
-            infrastructure::{
-                fs::tokio_file_store::TokioFileStore,
-                import::gateway::{PanLibraryGateway, TmdbMetadataGateway},
-                repo::media_library::SeaOrmMediaLibraryRepository,
-                share::{
-                    pan115::Pan115ShareService, pan123::Pan123ShareService,
-                    resolver::ShareResolverService,
-                },
-                title_extractor::TitleExtractorService,
-            },
-            interface::runtime::{IdentifyService, ImportService, ShareResolverRuntimeService},
+        use crate::interface::runtime::{
+            IdentifyService, ImportService, ShareResolverRuntimeService,
         };
         use bigbrother_application::{
             import::local_store::ImportLocalStore,
@@ -181,6 +162,16 @@ mod tests {
         };
         use bigbrother_clients::{pan115, pan123, tmdb};
         use bigbrother_domain::drive::DriveProviderKind;
+        use bigbrother_infra::{
+            fs::tokio_file_store::TokioFileStore,
+            import::gateway::{PanLibraryGateway, TmdbMetadataGateway},
+            repo::media_library::SeaOrmMediaLibraryRepository,
+            share::{
+                pan115::Pan115ShareService, pan123::Pan123ShareService,
+                resolver::ShareResolverService,
+            },
+            title_extractor::TitleExtractorService,
+        };
 
         struct SinglePan123DriveRegistry(RegisteredDrive);
         impl DriveRegistry for SinglePan123DriveRegistry {
@@ -228,7 +219,7 @@ mod tests {
         let share_resolver: Arc<ShareResolverRuntimeService> = Arc::new(ShareResolverService::new(
             Pan123ShareService::new(pan123_client),
             Pan115ShareService::new(pan115_client),
-            crate::infrastructure::share::quark::QuarkShareService::new(
+            bigbrother_infra::share::quark::QuarkShareService::new(
                 bigbrother_clients::quark::QuarkShareClient::default(),
             ),
         ));

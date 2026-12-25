@@ -7,11 +7,7 @@ use axum::{Router, body::to_bytes, http::StatusCode};
 use serde_json::Value;
 use tower::ServiceExt;
 
-use crate::{
-    infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
-    interface::http::console::LibraryWorkbenchDeps,
-    migration::{Migrator, MigratorTrait},
-};
+use crate::interface::http::console::LibraryWorkbenchDeps;
 use bigbrother_application::{
     library::library_locks::LibraryLockCoordinator,
     library::library_sync::LibrarySyncController,
@@ -23,6 +19,9 @@ use bigbrother_application::{
 };
 use bigbrother_domain::{
     drive::DriveProviderKind, error::AppResult, import::LibraryFile, share::FileHash,
+};
+use bigbrother_infra::{
+    DatabaseConnection, repo::media_library::SeaOrmMediaLibraryRepository, test_support::fresh_db,
 };
 
 use super::{LibrarySyncState, router};
@@ -127,20 +126,12 @@ impl FileStore for FakeFileStore {
     }
 }
 
-async fn fresh_db() -> sea_orm::DatabaseConnection {
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
-    db
-}
-
 async fn router_without_sync() -> Router {
     router(LibrarySyncState::default())
 }
 
 async fn router_with_drives_and_db(
-    db: sea_orm::DatabaseConnection,
+    db: DatabaseConnection,
     drives: Vec<RegisteredDrive>,
 ) -> (Router, SyncStrmService) {
     let media_library: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));

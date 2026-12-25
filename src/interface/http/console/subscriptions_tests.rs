@@ -1,16 +1,8 @@
 use std::sync::Arc;
 
 use axum::{Router, body::to_bytes, http::StatusCode};
-use sea_orm::{ConnectOptions, Database};
 use tower::ServiceExt;
 
-use crate::{
-    infrastructure::{
-        import::gateway::TmdbMetadataGateway,
-        repo::{file_index::SeaOrmFileIndexRepository, subscription::SeaOrmSubscriptionRepository},
-    },
-    migration::{Migrator, MigratorTrait},
-};
 use bigbrother_application::{
     file_index::index::FileIndexService,
     ports::{SubscriptionCreateInput, SubscriptionRepo, SubscriptionRepository},
@@ -18,16 +10,14 @@ use bigbrother_application::{
 };
 use bigbrother_clients::tmdb;
 use bigbrother_domain::subscription::SubscriptionMediaType;
+use bigbrother_infra::{
+    DatabaseConnection,
+    import::gateway::TmdbMetadataGateway,
+    repo::{file_index::SeaOrmFileIndexRepository, subscription::SeaOrmSubscriptionRepository},
+    test_support::fresh_db,
+};
 
 use super::*;
-
-async fn fresh_db() -> sea_orm::DatabaseConnection {
-    let mut options = ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
-    db
-}
 
 fn request(uri: &str) -> axum::http::Request<axum::body::Body> {
     axum::http::Request::builder()
@@ -49,7 +39,7 @@ async fn router_without_service() -> Router {
 }
 
 async fn subscription_router_with(
-    db: sea_orm::DatabaseConnection,
+    db: DatabaseConnection,
 ) -> (Router, SeaOrmSubscriptionRepository) {
     let file_service = Arc::new(FileIndexService::new(SeaOrmFileIndexRepository::new(
         db.clone(),

@@ -8,11 +8,7 @@ use axum::{Router, body::to_bytes, http::StatusCode};
 use serde_json::Value;
 use tower::ServiceExt;
 
-use crate::{
-    infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
-    interface::http::console::LibraryWorkbenchDeps,
-    migration::{Migrator, MigratorTrait},
-};
+use crate::interface::http::console::LibraryWorkbenchDeps;
 use bigbrother_application::{
     library::delete_media::DeleteMediaService,
     library::library_locks::LibraryLockCoordinator,
@@ -32,6 +28,7 @@ use bigbrother_domain::{
     media::MediaType,
     share::FileHash,
 };
+use bigbrother_infra::{repo::media_library::SeaOrmMediaLibraryRepository, test_support::fresh_db};
 
 use super::{LibraryWorkbenchState, router};
 
@@ -177,14 +174,6 @@ impl DownloadUrlSource for FakeDownloadUrlSource {
             ))),
         }
     }
-}
-
-async fn fresh_db() -> sea_orm::DatabaseConnection {
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
-    db
 }
 
 struct TestEnv {

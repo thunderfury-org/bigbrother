@@ -3,13 +3,10 @@ use std::sync::{Arc, RwLock as StdRwLock};
 use futures::future::join_all;
 use tracing::{debug, error, info, warn};
 
-use crate::{
-    infrastructure::{ntfy::sender::NtfySender, telegram::sender::TelegramBotSender},
-    interface::{
-        cli::config::{AppConfig, NotificationProviderSettings},
-        config_coordinator::{ConfigReloadHandler, EditableSection},
-        telegram::TelegramRuntimeHandle,
-    },
+use crate::interface::{
+    cli::config::{AppConfig, NotificationProviderSettings},
+    config_coordinator::{ConfigReloadHandler, EditableSection},
+    telegram::TelegramRuntimeHandle,
 };
 use bigbrother_application::ports::{EventPublisherHandle, Message, MessageSender, publish_event};
 use bigbrother_domain::{
@@ -19,6 +16,7 @@ use bigbrother_domain::{
         resolve_ntfy_auth, validate_ntfy_server_url,
     },
 };
+use bigbrother_infra::{ntfy::sender::NtfySender, telegram::sender::TelegramBotSender};
 
 #[derive(Clone)]
 enum PreparedNotificationTarget {

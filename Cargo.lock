@@ -530,6 +530,7 @@ dependencies = [
  "bigbrother-application",
  "bigbrother-clients",
  "bigbrother-domain",
+ "bigbrother-infra",
  "bigbrother-web-assets",
  "chrono",
  "clap",
@@ -538,8 +539,6 @@ dependencies = [
  "qrcode",
  "regex",
  "reqwest 0.13.5",
- "sea-orm",
- "sea-orm-migration",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -608,6 +607,32 @@ dependencies = [
  "thiserror",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "bigbrother-infra"
+version = "0.8.2"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bigbrother-application",
+ "bigbrother-clients",
+ "bigbrother-domain",
+ "chrono",
+ "hex",
+ "qrcode",
+ "regex",
+ "sea-orm",
+ "sea-orm-migration",
+ "serde",
+ "serde_json",
+ "sha2",
+ "teloxide",
+ "time",
+ "tokio",
+ "tracing",
+ "url",
+ "wiremock",
 ]
 
 [[package]]
