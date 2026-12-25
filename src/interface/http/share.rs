@@ -1,15 +1,37 @@
+use std::sync::Arc;
+
 use axum::{
+    Router,
     extract::State,
     http::StatusCode,
     response::{IntoResponse, Response},
+    routing::post,
 };
 use serde::Deserialize;
 
 use crate::{
-    application::share_import::ShareImportService, interface::import::source_for_share_url,
+    application::{
+        file_index::FileIndexService, ports::ShareResolverHandle,
+        recorded_import::RecordedImportService, share_import::ShareImportService,
+    },
+    interface::import::source_for_share_url,
 };
 
-use super::console::{ConsoleContext, app_error_to_response, json_response};
+use super::console::{ImportPipelineFactory, app_error_to_response, json_response};
+
+#[derive(Clone)]
+pub(crate) struct ShareState {
+    pub(crate) file_index_service: Arc<FileIndexService>,
+    pub(crate) import_pipeline_factory: Option<ImportPipelineFactory>,
+    pub(crate) recorded_import: Option<Arc<RecordedImportService>>,
+    pub(crate) share_resolver: Option<ShareResolverHandle>,
+}
+
+pub(crate) fn router(state: ShareState) -> Router {
+    Router::new()
+        .route("/api/shares/import", post(import_share))
+        .with_state(state)
+}
 
 #[derive(Debug, Deserialize)]
 pub(super) struct ImportShareRequest {
@@ -19,7 +41,7 @@ pub(super) struct ImportShareRequest {
 }
 
 pub(super) async fn import_share(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<ShareState>,
     axum::Json(body): axum::Json<ImportShareRequest>,
 ) -> Response {
     let url = body.url.trim();
@@ -27,9 +49,11 @@ pub(super) async fn import_share(
         return (StatusCode::BAD_REQUEST, "url must not be empty").into_response();
     }
 
-    let Some(((identify_service, import_service), recorded_import)) = ctx
-        .snapshot_import_pipeline()
-        .zip(ctx.recorded_import.as_ref())
+    let Some(((identify_service, import_service), recorded_import)) = state
+        .import_pipeline_factory
+        .as_ref()
+        .map(|factory| factory())
+        .zip(state.recorded_import.as_ref())
     else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -37,7 +61,7 @@ pub(super) async fn import_share(
         )
             .into_response();
     };
-    let Some(share_resolver) = ctx.share_resolver.as_ref() else {
+    let Some(share_resolver) = state.share_resolver.as_ref() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "share resolver not available",
@@ -45,7 +69,7 @@ pub(super) async fn import_share(
             .into_response();
     };
 
-    let service = ShareImportService::new(ctx.file_index_service.as_ref().clone());
+    let service = ShareImportService::new(state.file_index_service.as_ref().clone());
     match service
         .import_url(
             source_for_share_url(url),
@@ -70,7 +94,6 @@ mod tests {
         infrastructure::repo::{
             file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
         },
-        interface::http::console::new_router,
         migration::{Migrator, MigratorTrait},
     };
     use axum::body::to_bytes;
@@ -87,9 +110,13 @@ mod tests {
 
     async fn router_without_import() -> axum::Router {
         let db = fresh_db().await;
-        let repo = SeaOrmImportRecordRepository::new(db.clone());
-        let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
-        new_router(ConsoleContext::new_without_import(repo, files))
+        let files = Arc::new(FileIndexService::new(SeaOrmFileIndexRepository::new(db)));
+        router(ShareState {
+            file_index_service: files,
+            import_pipeline_factory: None,
+            recorded_import: None,
+            share_resolver: None,
+        })
     }
 
     fn post_json(uri: &str, body: &str) -> axum::http::Request<axum::body::Body> {
@@ -208,13 +235,15 @@ mod tests {
             ),
         ));
 
-        let router = new_router(ConsoleContext::new_with_share_import(
-            repo.clone(),
-            files,
-            import_service,
-            identify_service,
-            share_resolver,
-        ));
+        let importer: crate::application::import::MediaImporterHandle = Arc::new(import_service);
+        let router = router(ShareState {
+            file_index_service: Arc::new(files),
+            import_pipeline_factory: Some(Arc::new(move || {
+                (identify_service.clone(), importer.clone())
+            })),
+            recorded_import: Some(Arc::new(RecordedImportService::new(repo.clone()))),
+            share_resolver: Some(share_resolver),
+        });
 
         let response = router
             .oneshot(post_json(

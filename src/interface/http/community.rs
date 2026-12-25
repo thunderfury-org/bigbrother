@@ -1,13 +1,40 @@
+use std::sync::Arc;
+
 use axum::{
+    Router,
     extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 
-use crate::application::{community::CommunityService, ports::CommunityThread};
+use crate::application::{
+    community::CommunityService,
+    file_index::FileIndexService,
+    ports::{CommunityThread, ShareResolverHandle},
+    recorded_import::RecordedImportService,
+};
 
-use super::console::{ConsoleContext, app_error_to_response, json_response};
+use super::console::{
+    CommunityCatalogFactory, ImportPipelineFactory, app_error_to_response, json_response,
+};
+
+#[derive(Clone)]
+pub(crate) struct CommunityState {
+    pub(crate) file_index_service: Arc<FileIndexService>,
+    pub(crate) community_catalog_factory: Option<CommunityCatalogFactory>,
+    pub(crate) import_pipeline_factory: Option<ImportPipelineFactory>,
+    pub(crate) recorded_import: Option<Arc<RecordedImportService>>,
+    pub(crate) share_resolver: Option<ShareResolverHandle>,
+}
+
+pub(crate) fn router(state: CommunityState) -> Router {
+    Router::new()
+        .route("/api/community/threads", get(search_threads))
+        .route("/api/community/threads/import", post(import_threads))
+        .with_state(state)
+}
 
 const DEFAULT_LIMIT: u64 = 50;
 const MAX_LIMIT: u64 = 200;
@@ -46,10 +73,14 @@ struct ImportThreadsResponse {
 }
 
 pub(super) async fn search_threads(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<CommunityState>,
     Query(query): Query<SearchQuery>,
 ) -> Response {
-    let Some(catalog) = ctx.snapshot_community_catalog() else {
+    let Some(catalog) = state
+        .community_catalog_factory
+        .as_ref()
+        .map(|factory| factory())
+    else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "community search is not available",
@@ -59,7 +90,7 @@ pub(super) async fn search_threads(
     let keyword = query.q.unwrap_or_default();
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let service =
-        CommunityService::from_handle(catalog.clone(), ctx.file_index_service.as_ref().clone());
+        CommunityService::from_handle(catalog.clone(), state.file_index_service.as_ref().clone());
     match service.search_threads(&keyword, limit).await {
         Ok(threads) => json_response(StatusCode::OK, &threads_to_json(threads)),
         Err(err) => app_error_to_response(err),
@@ -67,19 +98,25 @@ pub(super) async fn search_threads(
 }
 
 pub(super) async fn import_threads(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<CommunityState>,
     axum::Json(body): axum::Json<ImportThreadsRequest>,
 ) -> Response {
-    let Some(catalog) = ctx.snapshot_community_catalog() else {
+    let Some(catalog) = state
+        .community_catalog_factory
+        .as_ref()
+        .map(|factory| factory())
+    else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "community search is not available",
         )
             .into_response();
     };
-    let Some(((identify_service, import_service), recorded_import)) = ctx
-        .snapshot_import_pipeline()
-        .zip(ctx.recorded_import.as_ref())
+    let Some(((identify_service, import_service), recorded_import)) = state
+        .import_pipeline_factory
+        .as_ref()
+        .map(|factory| factory())
+        .zip(state.recorded_import.as_ref())
     else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -87,7 +124,7 @@ pub(super) async fn import_threads(
         )
             .into_response();
     };
-    let Some(share_resolver) = ctx.share_resolver.as_ref() else {
+    let Some(share_resolver) = state.share_resolver.as_ref() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "share resolver not available",
@@ -99,7 +136,7 @@ pub(super) async fn import_threads(
     }
 
     let service =
-        CommunityService::from_handle(catalog.clone(), ctx.file_index_service.as_ref().clone());
+        CommunityService::from_handle(catalog.clone(), state.file_index_service.as_ref().clone());
     match service
         .import_threads(
             &body.tids,
@@ -142,10 +179,7 @@ mod tests {
             ports::{CommunityCatalog, CommunityCatalogHandle, CommunityThreadShares},
         },
         error::AppResult,
-        infrastructure::repo::{
-            file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
-        },
-        interface::http::console::new_router,
+        infrastructure::repo::file_index::SeaOrmFileIndexRepository,
         migration::{Migrator, MigratorTrait},
     };
     use axum::body::to_bytes;
@@ -203,12 +237,17 @@ mod tests {
     #[tokio::test]
     async fn search_threads_returns_matching_json() {
         let db = fresh_db().await;
-        let repo = SeaOrmImportRecordRepository::new(db.clone());
-        let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
-        let catalog: CommunityCatalogHandle = std::sync::Arc::new(FakeCatalog {
+        let files = Arc::new(FileIndexService::new(SeaOrmFileIndexRepository::new(db)));
+        let catalog: CommunityCatalogHandle = Arc::new(FakeCatalog {
             threads: vec![sample_thread()],
         });
-        let router = new_router(ConsoleContext::new_with_catalog(repo, files, catalog));
+        let router = router(CommunityState {
+            file_index_service: files,
+            community_catalog_factory: Some(Arc::new(move || catalog.clone())),
+            import_pipeline_factory: None,
+            recorded_import: None,
+            share_resolver: None,
+        });
 
         let response = router
             .oneshot(
@@ -229,9 +268,14 @@ mod tests {
     #[tokio::test]
     async fn search_threads_returns_503_without_catalog() {
         let db = fresh_db().await;
-        let repo = SeaOrmImportRecordRepository::new(db.clone());
-        let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
-        let router = new_router(ConsoleContext::new_without_import(repo, files));
+        let files = Arc::new(FileIndexService::new(SeaOrmFileIndexRepository::new(db)));
+        let router = router(CommunityState {
+            file_index_service: files,
+            community_catalog_factory: None,
+            import_pipeline_factory: None,
+            recorded_import: None,
+            share_resolver: None,
+        });
         let response = router
             .oneshot(
                 axum::http::Request::builder()

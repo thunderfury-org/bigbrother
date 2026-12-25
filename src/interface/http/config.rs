@@ -1,16 +1,54 @@
+use std::sync::Arc;
+
 use axum::{
+    Router,
     extract::{Path, State, rejection::JsonRejection},
     http::StatusCode,
     response::{IntoResponse, Response},
+    routing::{get, put},
 };
 use serde::Serialize;
 
 use crate::interface::config_coordinator::{
-    ConfigUpdateError, DriveConfigView, FieldValidationError, NotificationChannelView,
-    SourceSiteView,
+    ConfigCoordinator, ConfigUpdateError, DriveConfigView, FieldValidationError,
+    NotificationChannelView, SourceSiteView,
 };
 
-use super::console::{ConsoleContext, app_error_to_response, json_response};
+use super::console::{app_error_to_response, json_response};
+
+#[derive(Clone, Default)]
+pub(crate) struct ConfigState {
+    pub(crate) config_coordinator: Option<Arc<ConfigCoordinator>>,
+}
+
+pub(crate) fn router(state: ConfigState) -> Router {
+    Router::new()
+        .route("/api/config", get(get_config))
+        .route("/api/config/{section}", put(update_config_section))
+        .route("/api/drives", get(list_drives).post(create_drive))
+        .route("/api/drives/reorder", put(reorder_drives))
+        .route(
+            "/api/drives/{drive_id}",
+            put(update_drive).delete(delete_drive),
+        )
+        .route(
+            "/api/sources/sites",
+            get(list_source_sites).post(create_source_site),
+        )
+        .route(
+            "/api/sources/sites/{site_id}",
+            put(update_source_site).delete(delete_source_site),
+        )
+        .route(
+            "/api/notifications",
+            get(list_notifications).post(create_notification),
+        )
+        .route(
+            "/api/notifications/{channel_id}",
+            put(update_notification).delete(delete_notification),
+        )
+        .with_state(state)
+}
 
 #[derive(Debug, Serialize)]
 struct ConfigErrorResponse {
@@ -33,8 +71,8 @@ struct NotificationListResponse {
     notifications: Vec<NotificationChannelView>,
 }
 
-pub(super) async fn get_config(State(ctx): State<ConsoleContext>) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+pub(super) async fn get_config(State(state): State<ConfigState>) -> Response {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
     match coordinator.read_view() {
@@ -44,11 +82,11 @@ pub(super) async fn get_config(State(ctx): State<ConsoleContext>) -> Response {
 }
 
 pub(super) async fn update_config_section(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<ConfigState>,
     Path(section): Path<String>,
     body: Result<axum::Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
     let payload = match extract_json_payload(body) {
@@ -62,8 +100,8 @@ pub(super) async fn update_config_section(
     )
 }
 
-pub(super) async fn list_drives(State(ctx): State<ConsoleContext>) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+pub(super) async fn list_drives(State(state): State<ConfigState>) -> Response {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
     match coordinator.list_drives() {
@@ -73,10 +111,10 @@ pub(super) async fn list_drives(State(ctx): State<ConsoleContext>) -> Response {
 }
 
 pub(super) async fn create_drive(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<ConfigState>,
     body: Result<axum::Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
     let payload = match extract_json_payload(body) {
@@ -88,11 +126,11 @@ pub(super) async fn create_drive(
 }
 
 pub(super) async fn update_drive(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<ConfigState>,
     Path(drive_id): Path<String>,
     body: Result<axum::Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
     let payload = match extract_json_payload(body) {
@@ -107,10 +145,10 @@ pub(super) async fn update_drive(
 }
 
 pub(super) async fn delete_drive(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<ConfigState>,
     Path(drive_id): Path<String>,
 ) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
 
@@ -118,10 +156,10 @@ pub(super) async fn delete_drive(
 }
 
 pub(super) async fn reorder_drives(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<ConfigState>,
     body: Result<axum::Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
     let payload = match extract_json_payload(body) {
@@ -132,8 +170,8 @@ pub(super) async fn reorder_drives(
     map_config_update_result(StatusCode::OK, coordinator.reorder_drives(payload).await)
 }
 
-pub(super) async fn list_source_sites(State(ctx): State<ConsoleContext>) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+pub(super) async fn list_source_sites(State(state): State<ConfigState>) -> Response {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
     match coordinator.list_source_sites() {
@@ -143,10 +181,10 @@ pub(super) async fn list_source_sites(State(ctx): State<ConsoleContext>) -> Resp
 }
 
 pub(super) async fn create_source_site(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<ConfigState>,
     body: Result<axum::Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
     let payload = match extract_json_payload(body) {
@@ -161,11 +199,11 @@ pub(super) async fn create_source_site(
 }
 
 pub(super) async fn update_source_site(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<ConfigState>,
     Path(site_id): Path<String>,
     body: Result<axum::Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
     let payload = match extract_json_payload(body) {
@@ -180,10 +218,10 @@ pub(super) async fn update_source_site(
 }
 
 pub(super) async fn delete_source_site(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<ConfigState>,
     Path(site_id): Path<String>,
 ) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
 
@@ -193,8 +231,8 @@ pub(super) async fn delete_source_site(
     )
 }
 
-pub(super) async fn list_notifications(State(ctx): State<ConsoleContext>) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+pub(super) async fn list_notifications(State(state): State<ConfigState>) -> Response {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
     match coordinator.list_notifications() {
@@ -206,10 +244,10 @@ pub(super) async fn list_notifications(State(ctx): State<ConsoleContext>) -> Res
 }
 
 pub(super) async fn create_notification(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<ConfigState>,
     body: Result<axum::Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
     let payload = match extract_json_payload(body) {
@@ -224,11 +262,11 @@ pub(super) async fn create_notification(
 }
 
 pub(super) async fn update_notification(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<ConfigState>,
     Path(channel_id): Path<String>,
     body: Result<axum::Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
     let payload = match extract_json_payload(body) {
@@ -243,10 +281,10 @@ pub(super) async fn update_notification(
 }
 
 pub(super) async fn delete_notification(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<ConfigState>,
     Path(channel_id): Path<String>,
 ) -> Response {
-    let Some(coordinator) = ctx.config_coordinator.as_ref() else {
+    let Some(coordinator) = state.config_coordinator.as_ref() else {
         return unavailable();
     };
 

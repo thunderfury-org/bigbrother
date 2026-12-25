@@ -1,10 +1,13 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use axum::{
+    Router,
     body::Bytes,
     extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
+    routing::get,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -16,10 +19,27 @@ use crate::{
     },
     domain::drive::DriveProviderKind,
     error::AppError,
-    interface::library_sync::{LibrarySyncState, StartSync},
+    interface::library_sync::{
+        LibrarySyncController, LibrarySyncState as ControllerSyncState, StartSync,
+    },
 };
 
-use super::console::{ConsoleContext, app_error_to_response, json_response};
+use super::console::{LibraryWorkbenchDeps, app_error_to_response, json_response};
+
+#[derive(Clone, Default)]
+pub(crate) struct LibrarySyncState {
+    pub(crate) library_sync: Option<Arc<LibrarySyncController>>,
+    pub(crate) workbench: LibraryWorkbenchDeps,
+}
+
+pub(crate) fn router(state: LibrarySyncState) -> Router {
+    Router::new()
+        .route(
+            "/api/library/sync",
+            get(get_library_sync).post(start_library_sync),
+        )
+        .with_state(state)
+}
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct StartLibrarySyncRequest {
@@ -92,19 +112,19 @@ struct LibrarySyncResponse {
     error: Option<String>,
 }
 
-pub(super) async fn get_library_sync(State(ctx): State<ConsoleContext>) -> Response {
-    let Some(sync) = ctx.library_sync.as_ref() else {
+pub(super) async fn get_library_sync(State(state): State<LibrarySyncState>) -> Response {
+    let Some(sync) = state.library_sync.as_ref() else {
         return unavailable();
     };
-    assemble_response(&ctx, StatusCode::OK, sync.snapshot()).await
+    assemble_response(&state, StatusCode::OK, sync.snapshot()).await
 }
 
 pub(super) async fn start_library_sync(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<LibrarySyncState>,
     Query(query): Query<StartLibrarySyncRequest>,
     body: Bytes,
 ) -> Response {
-    let Some(sync) = ctx.library_sync.as_ref() else {
+    let Some(sync) = state.library_sync.as_ref() else {
         return unavailable();
     };
 
@@ -129,9 +149,11 @@ pub(super) async fn start_library_sync(
         .unwrap_or(SyncTarget::AllEnabled);
 
     match sync.try_start(target) {
-        StartSync::Started(state) => assemble_response(&ctx, StatusCode::ACCEPTED, state).await,
-        StartSync::AlreadyRunning(state) => {
-            assemble_response(&ctx, StatusCode::CONFLICT, state).await
+        StartSync::Started(sync_state) => {
+            assemble_response(&state, StatusCode::ACCEPTED, sync_state).await
+        }
+        StartSync::AlreadyRunning(sync_state) => {
+            assemble_response(&state, StatusCode::CONFLICT, sync_state).await
         }
     }
 }
@@ -145,14 +167,14 @@ fn unavailable() -> Response {
 }
 
 async fn assemble_response(
-    ctx: &ConsoleContext,
+    state: &LibrarySyncState,
     http_status: StatusCode,
-    controller_state: LibrarySyncState,
+    controller_state: ControllerSyncState,
 ) -> Response {
-    let Some((workbench, _)) = ctx.snapshot_media_library_workbench() else {
+    let Some((workbench, _)) = state.workbench.snapshot() else {
         return json_response(http_status, &fallback_response(controller_state));
     };
-    let Some(repo) = ctx.media_library_repo.as_ref() else {
+    let Some(repo) = state.workbench.media_library_repo.as_ref() else {
         return json_response(http_status, &fallback_response(controller_state));
     };
     let enabled_drives = workbench.drives().list_enabled_drives();
@@ -166,7 +188,7 @@ async fn assemble_response(
         Err(err) => return app_error_to_response(err),
     };
     let (conflict_count, shadowed_count, orphan_count, conflicts) =
-        if matches!(controller_state, LibrarySyncState::Running { .. }) {
+        if matches!(controller_state, ControllerSyncState::Running { .. }) {
             let counts = match repo.get_persisted_anomaly_counts(&enabled_drive_ids).await {
                 Ok(counts) => counts,
                 Err(err) => return app_error_to_response(err),
@@ -204,7 +226,7 @@ async fn assemble_response(
         .collect();
 
     let (running_started_at, running_target) = match &controller_state {
-        LibrarySyncState::Running {
+        ControllerSyncState::Running {
             started_at,
             target_drive_id,
         } => (Some(*started_at), target_drive_id.as_deref()),
@@ -292,7 +314,7 @@ async fn assemble_response(
     let latest_db_ts = latest_persisted.map(|rec| rec.finished_at);
 
     let resp = match controller_state {
-        LibrarySyncState::Running {
+        ControllerSyncState::Running {
             started_at,
             target_drive_id,
         } => LibrarySyncResponse {
@@ -312,7 +334,7 @@ async fn assemble_response(
             drives,
             error: None,
         },
-        LibrarySyncState::Succeeded {
+        ControllerSyncState::Succeeded {
             started_at,
             finished_at,
             target_drive_id,
@@ -334,7 +356,7 @@ async fn assemble_response(
             drives,
             error: None,
         },
-        LibrarySyncState::Failed {
+        ControllerSyncState::Failed {
             started_at,
             finished_at,
             target_drive_id,
@@ -432,9 +454,9 @@ async fn assemble_response(
     json_response(http_status, &resp)
 }
 
-fn fallback_response(state: LibrarySyncState) -> LibrarySyncResponse {
+fn fallback_response(state: ControllerSyncState) -> LibrarySyncResponse {
     match state {
-        LibrarySyncState::Idle => LibrarySyncResponse {
+        ControllerSyncState::Idle => LibrarySyncResponse {
             status: "idle",
             started_at: None,
             finished_at: None,
@@ -451,7 +473,7 @@ fn fallback_response(state: LibrarySyncState) -> LibrarySyncResponse {
             drives: Vec::new(),
             error: None,
         },
-        LibrarySyncState::Running {
+        ControllerSyncState::Running {
             started_at,
             target_drive_id,
         } => LibrarySyncResponse {
@@ -471,7 +493,7 @@ fn fallback_response(state: LibrarySyncState) -> LibrarySyncResponse {
             drives: Vec::new(),
             error: None,
         },
-        LibrarySyncState::Succeeded {
+        ControllerSyncState::Succeeded {
             started_at,
             finished_at,
             target_drive_id,
@@ -484,7 +506,7 @@ fn fallback_response(state: LibrarySyncState) -> LibrarySyncResponse {
             report,
             None,
         ),
-        LibrarySyncState::Failed {
+        ControllerSyncState::Failed {
             started_at,
             finished_at,
             target_drive_id,

@@ -9,7 +9,6 @@ use tower::ServiceExt;
 
 use crate::{
     application::{
-        file_index::FileIndexService,
         library_locks::LibraryLockCoordinator,
         ports::{
             DriveRegistry, DriveRegistryHandle, FileStore, LibraryGateway, LocalEntry,
@@ -19,16 +18,12 @@ use crate::{
     },
     domain::{drive::DriveProviderKind, import::LibraryFile, share::FileHash},
     error::AppResult,
-    infrastructure::repo::{
-        file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
-        media_library::SeaOrmMediaLibraryRepository,
-    },
-    interface::{
-        http::console::{ConsoleContext, new_router},
-        library_sync::LibrarySyncController,
-    },
+    infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
+    interface::{http::console::LibraryWorkbenchDeps, library_sync::LibrarySyncController},
     migration::{Migrator, MigratorTrait},
 };
+
+use super::{LibrarySyncState, router};
 
 #[derive(Clone, Default)]
 struct FakeRemote {
@@ -139,18 +134,13 @@ async fn fresh_db() -> sea_orm::DatabaseConnection {
 }
 
 async fn router_without_sync() -> Router {
-    let db = fresh_db().await;
-    let repo = SeaOrmImportRecordRepository::new(db.clone());
-    let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
-    new_router(ConsoleContext::new_without_import(repo, files))
+    router(LibrarySyncState::default())
 }
 
 async fn router_with_drives_and_db(
     db: sea_orm::DatabaseConnection,
     drives: Vec<RegisteredDrive>,
 ) -> (Router, SyncStrmService) {
-    let repo = SeaOrmImportRecordRepository::new(db.clone());
-    let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db.clone()));
     let media_library: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
     let registry: DriveRegistryHandle = Arc::new(FakeDriveRegistry {
         drives: Arc::new(Mutex::new(drives)),
@@ -167,13 +157,15 @@ async fn router_with_drives_and_db(
         },
     );
     let controller = LibrarySyncController::new(service.clone());
-    let router = new_router(ConsoleContext::new_with_library_sync(
-        repo,
-        files,
-        controller,
-        media_library,
-        registry,
-    ));
+    let router = router(LibrarySyncState {
+        library_sync: Some(Arc::new(controller)),
+        workbench: LibraryWorkbenchDeps {
+            media_library_repo: Some(media_library),
+            drive_registry_factory: Some(Arc::new(move || registry.clone())),
+            download_url_service: None,
+            config_coordinator: None,
+        },
+    });
     (router, service)
 }
 
@@ -481,7 +473,7 @@ async fn get_library_sync_persists_across_restart_and_reflects_cli_sync() {
         .await
         .unwrap();
 
-    // Fresh ConsoleContext + fresh LibrarySyncController (simulating server restart) reads persisted sync & live conflicts
+    // Fresh LibrarySyncState + fresh LibrarySyncController (simulating server restart) reads persisted sync & live conflicts
     let (restarted_router, _) = router_with_drives_and_db(db.clone(), drives).await;
     let resp = restarted_router
         .oneshot(request("GET", "/api/library/sync"))

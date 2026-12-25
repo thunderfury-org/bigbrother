@@ -11,7 +11,6 @@ use tower::ServiceExt;
 use crate::{
     application::{
         delete_media::DeleteMediaService,
-        file_index::FileIndexService,
         library_locks::LibraryLockCoordinator,
         ports::{
             CommitLibraryFileInput, DownloadUrlCache, DownloadUrlRequest, DownloadUrlSource,
@@ -26,13 +25,12 @@ use crate::{
         share::FileHash,
     },
     error::{AppError, AppResult},
-    infrastructure::repo::{
-        file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
-        media_library::SeaOrmMediaLibraryRepository,
-    },
-    interface::http::console::{ConsoleContext, new_router},
+    infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
+    interface::http::console::LibraryWorkbenchDeps,
     migration::{Migrator, MigratorTrait},
 };
+
+use super::{LibraryWorkbenchState, router};
 
 #[derive(Clone, Default)]
 struct FakeGateway {
@@ -197,8 +195,6 @@ struct TestEnv {
 
 async fn setup_workbench() -> TestEnv {
     let db = fresh_db().await;
-    let import_repo = SeaOrmImportRecordRepository::new(db.clone());
-    let file_service = FileIndexService::new(SeaOrmFileIndexRepository::new(db.clone()));
     let repo: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
 
     let main_gateway = FakeGateway::default();
@@ -243,14 +239,15 @@ async fn setup_workbench() -> TestEnv {
         registry.clone(),
     ));
 
-    let router = new_router(ConsoleContext::new_with_library_workbench(
-        import_repo,
-        file_service,
-        repo.clone(),
-        registry,
-        delete_svc,
-        Some(download_url_svc),
-    ));
+    let router = router(LibraryWorkbenchState {
+        workbench: LibraryWorkbenchDeps {
+            media_library_repo: Some(repo.clone()),
+            drive_registry_factory: Some(Arc::new(move || registry.clone())),
+            download_url_service: Some(download_url_svc),
+            config_coordinator: None,
+        },
+        delete_media_service_factory: Some(Arc::new(move || delete_svc.clone())),
+    });
 
     TestEnv {
         router,
