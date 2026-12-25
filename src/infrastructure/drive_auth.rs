@@ -3,19 +3,17 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use qrcode::{QrCode, render::svg};
 
-use crate::{
-    application::ports::{
-        DriveAuthInspection, DriveAuthSession, DriveAuthTokenSnapshot, DriveAuthVerifyOutput,
-        DriveQrAuthMode, DriveQrPollOutcome, DriveQrSessionStart,
-    },
-    error::{AppError, AppResult},
-    infrastructure::client::{
-        RequestError, pan115_drive,
-        pan115_drive::{Pan115DriveClient, Pan115QrAuthMode, Pan115QrSessionOutcome},
-        pan123,
-        quark::{self, QuarkDriveClient, QuarkQrSessionOutcome},
-    },
+use crate::application::ports::{
+    DriveAuthInspection, DriveAuthSession, DriveAuthTokenSnapshot, DriveAuthVerifyOutput,
+    DriveQrAuthMode, DriveQrPollOutcome, DriveQrSessionStart,
 };
+use bigbrother_clients::{
+    RequestError, pan115_drive,
+    pan115_drive::{Pan115DriveClient, Pan115QrAuthMode, Pan115QrSessionOutcome},
+    pan123,
+    quark::{self, QuarkDriveClient, QuarkQrSessionOutcome},
+};
+use bigbrother_domain::error::{AppError, AppResult};
 
 #[derive(Clone)]
 pub struct Pan123DriveAuthSession {

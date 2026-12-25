@@ -14,7 +14,7 @@ use wiremock::{
 };
 
 use super::*;
-use crate::domain::media::MediaType;
+use bigbrother_domain::media::MediaType;
 
 static PAN115_SERVER_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 

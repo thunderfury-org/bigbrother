@@ -8,15 +8,13 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::{
-    application::{
-        integration_check::{
-            IntegrationCheckFailure, IntegrationCheckOutcome, IntegrationCheckService,
-        },
-        ports::{IntegrationProbeDetails, IntegrationTarget},
+use crate::application::{
+    integration_check::{
+        IntegrationCheckFailure, IntegrationCheckOutcome, IntegrationCheckService,
     },
-    error::AppError,
+    ports::{IntegrationProbeDetails, IntegrationTarget},
 };
+use bigbrother_domain::error::AppError;
 
 use super::console::{app_error_status, json_response};
 

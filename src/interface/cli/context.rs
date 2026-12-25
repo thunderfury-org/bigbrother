@@ -22,15 +22,8 @@ use crate::{
         },
         sync_strm::{SyncStrmConfig, SyncStrmService},
     },
-    domain::{drive::DriveProviderKind, import::LibraryFile, share::FileHash},
-    error::{AppError, AppResult},
     infrastructure::{
         cache::Cache,
-        client::{
-            self,
-            pan115_drive::Pan115DriveClient,
-            quark::{QuarkBaseUrls, QuarkDriveClient, QuarkShareClient},
-        },
         community::Pan1CommunityCatalog,
         drive_auth::{Pan115DriveAuthSession, Pan123DriveAuthSession, QuarkDriveAuthSession},
         fs::tokio_file_store::TokioFileStore,
@@ -56,6 +49,17 @@ use crate::{
             ShareResolverRuntimeService, SubscriptionService,
         },
     },
+};
+use bigbrother_clients::{
+    self as client,
+    pan115_drive::Pan115DriveClient,
+    quark::{QuarkBaseUrls, QuarkDriveClient, QuarkShareClient},
+};
+use bigbrother_domain::{
+    drive::DriveProviderKind,
+    error::{AppError, AppResult},
+    import::LibraryFile,
+    share::FileHash,
 };
 
 use super::{

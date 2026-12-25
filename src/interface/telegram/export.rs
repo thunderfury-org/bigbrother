@@ -1,10 +1,8 @@
 use serde::Deserialize;
 use url::Url;
 
-use crate::{
-    domain::share::{ShareFileParser, is_supported_share_url},
-    interface::telegram::file_index::MediaSource,
-};
+use crate::interface::telegram::file_index::MediaSource;
+use bigbrother_domain::share::{ShareFileParser, is_supported_share_url};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]

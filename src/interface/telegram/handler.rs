@@ -3,9 +3,6 @@ use tracing::{info, warn};
 use crate::{
     application::media_source_observation::{MediaSourceObservation, ObservationNotice},
     application::ports::MessageSender,
-    domain::import_record::ImportSource,
-    domain::share::{RawFile, ShareFileParser},
-    error::{AppError, AppResult},
     interface::import::{source_for_fslink, source_for_share_url, source_for_telegram_document},
     interface::runtime::{NotifyService, ObservationProcessor, ShareResolverRuntimeService},
     interface::telegram::{
@@ -13,6 +10,11 @@ use crate::{
         document_stage::download_tg_document_bytes,
         file_index::{MediaSource, ProcessMediaSources, send_import_error, send_import_results},
     },
+};
+use bigbrother_domain::{
+    error::{AppError, AppResult},
+    import_record::ImportSource,
+    share::{RawFile, ShareFileParser},
 };
 
 #[derive(Clone)]

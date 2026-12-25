@@ -18,13 +18,13 @@ use crate::application::ports::{
     LocalEntry, MediaItemRecord, NoopLibraryUpdateNotifier, RegisteredDrive,
     library_update::test_support::RecordingLibraryUpdateNotifier,
 };
-use crate::domain::drive::DriveProviderKind;
-use crate::domain::import::LibraryFile;
-use crate::domain::import::MovieDetail as ImportMovieDetail;
-use crate::domain::import::inner::{Media as ImportMedia, MediaFile as ImportMediaFile};
-use crate::domain::library::LibraryFileRole;
-use crate::domain::media::{MediaType, Metadata};
-use crate::domain::share::{FileHash, RawFile};
+use bigbrother_domain::drive::DriveProviderKind;
+use bigbrother_domain::import::LibraryFile;
+use bigbrother_domain::import::MovieDetail as ImportMovieDetail;
+use bigbrother_domain::import::inner::{Media as ImportMedia, MediaFile as ImportMediaFile};
+use bigbrother_domain::library::LibraryFileRole;
+use bigbrother_domain::media::{MediaType, Metadata};
+use bigbrother_domain::share::{FileHash, RawFile};
 
 #[derive(Clone, Default)]
 struct FakeLibraryGateway {

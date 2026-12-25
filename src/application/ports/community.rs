@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::error::AppResult;
+use bigbrother_domain::error::AppResult;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommunityThread {

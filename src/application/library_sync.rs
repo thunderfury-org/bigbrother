@@ -3,10 +3,8 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Utc};
 use tracing::{error, info};
 
-use crate::{
-    application::sync_strm::{SyncReport, SyncStrmService, SyncTarget},
-    error::AppError,
-};
+use crate::application::sync_strm::{SyncReport, SyncStrmService, SyncTarget};
+use bigbrother_domain::error::AppError;
 
 #[derive(Debug, Clone)]
 pub(crate) enum LibrarySyncState {

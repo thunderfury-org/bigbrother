@@ -9,19 +9,17 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    application::{
-        drive_auth::{
-            DriveAuthFailure, DriveAuthLastCheck, DriveAuthStatus, DriveAuthorizationService,
-            DriveQrPollResult,
-        },
-        ports::{
-            DriveAuthAction, DriveAuthorizationState, DriveQrAuthMode, DriveQrPollOutcome,
-            DriveQrSessionStart,
-        },
+use crate::application::{
+    drive_auth::{
+        DriveAuthFailure, DriveAuthLastCheck, DriveAuthStatus, DriveAuthorizationService,
+        DriveQrPollResult,
     },
-    error::AppError,
+    ports::{
+        DriveAuthAction, DriveAuthorizationState, DriveQrAuthMode, DriveQrPollOutcome,
+        DriveQrSessionStart,
+    },
 };
+use bigbrother_domain::error::AppError;
 
 use super::console::{app_error_status, json_response};
 

@@ -6,9 +6,9 @@ use teloxide::{
 
 use crate::{
     application::ports::{Message, MessageSender},
-    error::AppResult,
     infrastructure::error_conversions::map_teloxide_request_err,
 };
+use bigbrother_domain::error::AppResult;
 
 #[derive(Clone)]
 pub struct TelegramBotSender {

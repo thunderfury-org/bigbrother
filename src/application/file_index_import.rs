@@ -1,20 +1,18 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::{
-    application::{
-        file_index::FileIndexService,
-        import::{
-            ImportRouteContext, ImportedMedia, MediaIdentifier, MediaImporter, MetadataLookup,
-            identify::{IdentifyOutcome, UnmatchedFile},
-        },
-        recorded_import::{RecordedImportService, import_outcome_from},
+use crate::application::{
+    file_index::FileIndexService,
+    import::{
+        ImportRouteContext, ImportedMedia, MediaIdentifier, MediaImporter, MetadataLookup,
+        identify::{IdentifyOutcome, UnmatchedFile},
     },
-    domain::{
-        import::inner::{Media, MediaFile},
-        import::policy::{insert_movie_media, insert_tv_media},
-        import_record::{ImportSource, ImportSourceKind, RecordSummary, summarize},
-    },
+    recorded_import::{RecordedImportService, import_outcome_from},
+};
+use bigbrother_domain::{
     error::{AppError, AppResult},
+    import::inner::{Media, MediaFile},
+    import::policy::{insert_movie_media, insert_tv_media},
+    import_record::{ImportSource, ImportSourceKind, RecordSummary, summarize},
 };
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -260,7 +258,7 @@ fn merge_media_groups(groups: Vec<Media>) -> Vec<Media> {
     by_id.into_values().collect()
 }
 
-fn parse_file_index_id(raw: &crate::domain::share::RawFile) -> Option<i64> {
+fn parse_file_index_id(raw: &bigbrother_domain::share::RawFile) -> Option<i64> {
     raw.id.as_deref().and_then(|id| id.parse::<i64>().ok())
 }
 
@@ -315,7 +313,7 @@ mod tests {
             ImportRecordPaging, ImportRecordRepository, ImportRecordView,
         },
     };
-    use crate::domain::{
+    use bigbrother_domain::{
         import::inner::{Media, MediaFile},
         import::{MovieDetail, TvDetail},
         import_record::{ImportSourceKind, ImportStatus, SummaryItem},

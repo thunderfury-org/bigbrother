@@ -1,22 +1,19 @@
 use serde::Deserialize;
 
-use crate::{
-    domain::{
-        drive::DriveProviderKind,
-        ntfy::{
-            DEFAULT_NTFY_PRIORITY, DEFAULT_NTFY_SERVER_URL, DEFAULT_NTFY_TITLE, MAX_NTFY_PRIORITY,
-            MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic, normalize_ntfy_tags,
-            resolve_ntfy_auth,
-        },
-    },
-    interface::cli::config::{
-        AppConfig, DEFAULT_DRIVE_PRIORITY, DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL,
-        DEFAULT_PAN1_BASE_URL, DEFAULT_PAN1_REPLY_MESSAGE, DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL,
-        DriveConfig, DriveProviderSettings, EmbyPathMappingConfig, NotificationChannelConfig,
-        NotificationProviderKind, NotificationProviderSettings, NtfyNotificationConfig,
-        Pan1SiteConfig, Pan115DriveConfig, Pan123DriveConfig, QuarkDriveConfig, SourceSiteConfig,
-        SourceSiteProviderKind, SourceSiteSettings, TelegramNotificationConfig,
-        is_valid_instance_id,
+use crate::interface::cli::config::{
+    AppConfig, DEFAULT_DRIVE_PRIORITY, DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL,
+    DEFAULT_PAN1_BASE_URL, DEFAULT_PAN1_REPLY_MESSAGE, DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL,
+    DriveConfig, DriveProviderSettings, EmbyPathMappingConfig, NotificationChannelConfig,
+    NotificationProviderKind, NotificationProviderSettings, NtfyNotificationConfig, Pan1SiteConfig,
+    Pan115DriveConfig, Pan123DriveConfig, QuarkDriveConfig, SourceSiteConfig,
+    SourceSiteProviderKind, SourceSiteSettings, TelegramNotificationConfig, is_valid_instance_id,
+};
+use bigbrother_domain::{
+    drive::DriveProviderKind,
+    ntfy::{
+        DEFAULT_NTFY_PRIORITY, DEFAULT_NTFY_SERVER_URL, DEFAULT_NTFY_TITLE, MAX_NTFY_PRIORITY,
+        MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic, normalize_ntfy_tags,
+        resolve_ntfy_auth,
     },
 };
 

@@ -11,11 +11,11 @@ use crate::{
         CommitLibraryFileInput, DriveFileUpsert, EpisodeSlotInput, FileIndexRecordInput,
         FileIndexRepository, LibraryFileMetadataInput, MediaItemUpsert, MediaLibraryRepository,
     },
-    domain::{library::LibraryFileRole, media::MediaType, share::FileHash},
     infrastructure::repo::{
         file_index::SeaOrmFileIndexRepository, media_library::SeaOrmMediaLibraryRepository,
     },
 };
+use bigbrother_domain::{library::LibraryFileRole, media::MediaType, share::FileHash};
 
 use super::{DEFAULT_SQLITE_BUSY_TIMEOUT, begin_write_transaction, connect_sqlite_file};
 

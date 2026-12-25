@@ -5,12 +5,12 @@ use std::{
 
 use super::*;
 use crate::application::ports::{MetadataCatalog, TitleExtractor};
-use crate::domain::import::inner::MediaFile;
-use crate::domain::import::{
+use bigbrother_domain::import::inner::MediaFile;
+use bigbrother_domain::import::{
     Genre, MovieDetail, SearchMovieResult, SearchTvResult, Season, TvDetail,
 };
-use crate::domain::media::{FileType, MediaKind, Metadata, Title};
-use crate::domain::share::{FileHash, RawFile};
+use bigbrother_domain::media::{FileType, MediaKind, Metadata, Title};
+use bigbrother_domain::share::{FileHash, RawFile};
 
 type SearchKey = (String, String);
 

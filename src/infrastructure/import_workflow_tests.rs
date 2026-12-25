@@ -23,21 +23,21 @@ use crate::{
             ShareSaveFileRequest, library_update::test_support::RecordingLibraryUpdateNotifier,
         },
     },
-    domain::{
-        drive::DriveProviderKind,
-        import::{
-            LibraryFile, MovieDetail, Season, TvDetail,
-            inner::{Media, MediaFile},
-        },
-        library::{LibraryFileRole, StrmTarget, parse_strm_target},
-        media::{MediaType, Metadata},
-        share::{FileHash, RawFile},
-    },
-    error::{AppError, AppResult},
     infrastructure::{
         db::connect_in_memory_test_db, fs::tokio_file_store::TokioFileStore,
         repo::media_library::SeaOrmMediaLibraryRepository,
     },
+};
+use bigbrother_domain::{
+    drive::DriveProviderKind,
+    error::{AppError, AppResult},
+    import::{
+        LibraryFile, MovieDetail, Season, TvDetail,
+        inner::{Media, MediaFile},
+    },
+    library::{LibraryFileRole, StrmTarget, parse_strm_target},
+    media::{MediaType, Metadata},
+    share::{FileHash, RawFile},
 };
 
 struct TempDirGuard {

@@ -527,17 +527,16 @@ dependencies = [
  "axum",
  "backtrace",
  "base64 0.23.1",
+ "bigbrother-clients",
+ "bigbrother-domain",
+ "bigbrother-web-assets",
  "chrono",
  "clap",
  "futures",
  "hex",
- "lingua",
  "qrcode",
  "regex",
  "reqwest 0.13.5",
- "reqwest-middleware",
- "reqwest-retry",
- "rust-embed",
  "sea-orm",
  "sea-orm-migration",
  "serde",
@@ -555,6 +554,49 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "wiremock",
+]
+
+[[package]]
+name = "bigbrother-clients"
+version = "0.8.2"
+dependencies = [
+ "base64 0.23.1",
+ "futures",
+ "hex",
+ "reqwest 0.13.5",
+ "reqwest-middleware",
+ "reqwest-retry",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+ "url",
+ "wiremock",
+]
+
+[[package]]
+name = "bigbrother-domain"
+version = "0.8.2"
+dependencies = [
+ "base64 0.23.1",
+ "lingua",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "thiserror",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "bigbrother-web-assets"
+version = "0.8.2"
+dependencies = [
+ "rust-embed",
 ]
 
 [[package]]

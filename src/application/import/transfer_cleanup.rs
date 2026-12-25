@@ -6,8 +6,8 @@ use crate::application::import::transfer_save::SavedMediaTransfer;
 use crate::application::ports::{
     DriveFileRecord, LibraryFileWithDriveRecord, LibraryMediaUpdateKind,
 };
-use crate::domain::library::LibraryFileRole;
-use crate::error::AppResult;
+use bigbrother_domain::error::AppResult;
+use bigbrother_domain::library::LibraryFileRole;
 
 use super::TransferWorkflow;
 

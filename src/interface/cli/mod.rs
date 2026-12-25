@@ -7,7 +7,7 @@ mod telegram_export;
 
 use sea_orm::DatabaseConnection;
 
-use crate::error::AppResult;
+use bigbrother_domain::error::AppResult;
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]

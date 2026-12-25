@@ -20,14 +20,17 @@ use crate::{
         },
         resolve_download_url::ResolveDownloadUrlService,
     },
-    domain::{
-        drive::DriveProviderKind, import::LibraryFile, library::LibraryFileRole, media::MediaType,
-        share::FileHash,
-    },
-    error::{AppError, AppResult},
     infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     interface::http::console::LibraryWorkbenchDeps,
     migration::{Migrator, MigratorTrait},
+};
+use bigbrother_domain::{
+    drive::DriveProviderKind,
+    error::{AppError, AppResult},
+    import::LibraryFile,
+    library::LibraryFileRole,
+    media::MediaType,
+    share::FileHash,
 };
 
 use super::{LibraryWorkbenchState, router};

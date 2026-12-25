@@ -1,19 +1,16 @@
 use tracing::{info, warn};
 
-use crate::{
-    application::{
-        file_index::FileIndexService,
-        import::ImportRouteContext,
-        import::ImportedMedia,
-        import::MetadataLookup,
-        import::{MediaIdentifier, MediaIdentifierHandle, MediaImporter, MediaImporterHandle},
-        ports::{SubscriptionRepo, SubscriptionRepository},
-        recorded_import::RecordedImportService,
-        subscription::import_filter,
-    },
-    domain::{import_record::ImportSource, share::RawFile},
-    error::AppResult,
+use crate::application::{
+    file_index::FileIndexService,
+    import::ImportRouteContext,
+    import::ImportedMedia,
+    import::MetadataLookup,
+    import::{MediaIdentifier, MediaIdentifierHandle, MediaImporter, MediaImporterHandle},
+    ports::{SubscriptionRepo, SubscriptionRepository},
+    recorded_import::RecordedImportService,
+    subscription::import_filter,
 };
+use bigbrother_domain::{error::AppResult, import_record::ImportSource, share::RawFile};
 
 #[derive(Debug, Clone)]
 pub struct MediaSourceObservation {
@@ -26,7 +23,9 @@ pub struct MediaSourceObservation {
 #[derive(Debug, Clone)]
 pub enum ObservationNotice {
     ImportResults(Vec<ImportedMedia>),
-    PermanentError { error: crate::error::AppError },
+    PermanentError {
+        error: bigbrother_domain::error::AppError,
+    },
 }
 
 #[derive(Clone)]
@@ -166,11 +165,11 @@ mod tests {
             SubscriptionRepository,
         },
     };
-    use crate::domain::import::inner::{Media, MediaFile};
-    use crate::domain::import_record::ImportSourceKind;
-    use crate::domain::share::FileHash;
-    use crate::domain::subscription::SubscriptionMediaType;
-    use crate::error::AppError;
+    use bigbrother_domain::error::AppError;
+    use bigbrother_domain::import::inner::{Media, MediaFile};
+    use bigbrother_domain::import_record::ImportSourceKind;
+    use bigbrother_domain::share::FileHash;
+    use bigbrother_domain::subscription::SubscriptionMediaType;
     use chrono::Utc;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;

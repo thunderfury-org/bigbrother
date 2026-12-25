@@ -12,9 +12,9 @@ use tracing::error;
 
 use crate::{
     application::resolve_download_url::ResolveDownloadUrlService,
-    domain::library::parse_strm_target_from_query_params, error::AppError,
     interface::runtime::MediaDownloadUrlService,
 };
+use bigbrother_domain::{error::AppError, library::parse_strm_target_from_query_params};
 
 #[derive(Clone)]
 pub(crate) struct MediaServerContext {

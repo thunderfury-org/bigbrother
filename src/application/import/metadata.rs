@@ -3,9 +3,9 @@ mod path;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use crate::domain::import::{inner::MediaFile, policy::group_video_and_subtitle_files};
-use crate::domain::media::Metadata;
-use crate::domain::share::RawFile;
+use bigbrother_domain::import::{inner::MediaFile, policy::group_video_and_subtitle_files};
+use bigbrother_domain::media::Metadata;
+use bigbrother_domain::share::RawFile;
 
 #[derive(Default)]
 pub(crate) struct MetadataLookup {

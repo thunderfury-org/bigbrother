@@ -305,17 +305,14 @@ mod target_resolution_tests {
     use chrono::Utc;
 
     use super::*;
-    use crate::{
-        application::ports::{
-            DriveFileRecord, DriveFileSyncState, DriveRegistry, DriveRegistryHandle,
-            LibraryFileRecord, LibraryFileWithDriveRecord, LibraryGateway, MediaItemRecord,
-            MediaLibraryRepo, RegisteredDrive,
-            media_library::test_support::InMemoryMediaLibraryRepo,
-        },
-        domain::{
-            drive::DriveProviderKind, import::LibraryFile, library::LibraryFileRole,
-            media::MediaType, share::FileHash,
-        },
+    use crate::application::ports::{
+        DriveFileRecord, DriveFileSyncState, DriveRegistry, DriveRegistryHandle, LibraryFileRecord,
+        LibraryFileWithDriveRecord, LibraryGateway, MediaItemRecord, MediaLibraryRepo,
+        RegisteredDrive, media_library::test_support::InMemoryMediaLibraryRepo,
+    };
+    use bigbrother_domain::{
+        drive::DriveProviderKind, import::LibraryFile, library::LibraryFileRole, media::MediaType,
+        share::FileHash,
     };
 
     #[derive(Clone)]

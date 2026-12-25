@@ -8,16 +8,15 @@ use tracing::warn;
 use super::dir_cache::{LibraryDirCache, MkdirOutcome, invalidate_dir_cache, resolve_dir_walk};
 use crate::{
     application::ports::{DownloadUrlRequest, DownloadUrlSource, LibraryGateway, MetadataCatalog},
-    domain::import::{
+    infrastructure::{cache::Cache, error_conversions::map_client_request_err},
+};
+use bigbrother_clients::{RequestError, pan123, tmdb};
+use bigbrother_domain::{
+    error::{AppError, AppResult},
+    import::{
         Genre, LibraryFile, MovieDetail, SearchMovieResult, SearchTvResult, Season, TvDetail,
     },
-    domain::share::FileHash,
-    error::{AppError, AppResult},
-    infrastructure::{
-        cache::Cache,
-        client::{RequestError, pan123, tmdb},
-        error_conversions::map_client_request_err,
-    },
+    share::FileHash,
 };
 
 #[derive(Clone)]
@@ -156,95 +155,81 @@ impl TmdbMetadataGateway {
     }
 }
 
-impl From<tmdb::Genre> for Genre {
-    fn from(value: tmdb::Genre) -> Self {
-        Self {
-            id: value.id,
-            name: value.name,
-        }
+fn map_genre(value: tmdb::Genre) -> Genre {
+    Genre {
+        id: value.id,
+        name: value.name,
     }
 }
 
-impl From<tmdb::Season> for Season {
-    fn from(value: tmdb::Season) -> Self {
-        Self {
-            id: value.id,
-            name: value.name,
-            episode_count: value.episode_count,
-            season_number: value.season_number,
-        }
+fn map_season(value: tmdb::Season) -> Season {
+    Season {
+        id: value.id,
+        name: value.name,
+        episode_count: value.episode_count,
+        season_number: value.season_number,
     }
 }
 
-impl From<tmdb::MovieDetail> for MovieDetail {
-    fn from(value: tmdb::MovieDetail) -> Self {
-        Self {
-            id: value.id,
-            title: value.title,
-            adult: value.adult,
-            genres: value.genres.into_iter().map(Into::into).collect(),
-            original_language: value.original_language,
-            original_title: value.original_title,
-            origin_country: value.origin_country,
-            release_date: value.release_date,
-        }
+fn map_movie_detail(value: tmdb::MovieDetail) -> MovieDetail {
+    MovieDetail {
+        id: value.id,
+        title: value.title,
+        adult: value.adult,
+        genres: value.genres.into_iter().map(map_genre).collect(),
+        original_language: value.original_language,
+        original_title: value.original_title,
+        origin_country: value.origin_country,
+        release_date: value.release_date,
     }
 }
 
-impl From<tmdb::SearchMovieResult> for SearchMovieResult {
-    fn from(value: tmdb::SearchMovieResult) -> Self {
-        Self {
-            id: value.id,
-            title: value.title,
-            original_title: value.original_title,
-            release_date: value.release_date,
-            poster_path: value.poster_path,
-            overview: value.overview,
-        }
+fn map_search_movie_result(value: tmdb::SearchMovieResult) -> SearchMovieResult {
+    SearchMovieResult {
+        id: value.id,
+        title: value.title,
+        original_title: value.original_title,
+        release_date: value.release_date,
+        poster_path: value.poster_path,
+        overview: value.overview,
     }
 }
 
-impl From<tmdb::TvDetail> for TvDetail {
-    fn from(value: tmdb::TvDetail) -> Self {
-        Self {
-            id: value.id,
-            name: value.name,
-            first_air_date: value.first_air_date,
-            number_of_episodes: value.number_of_episodes,
-            number_of_seasons: value.number_of_seasons,
-            origin_country: value.origin_country,
-            original_language: value.original_language,
-            original_name: value.original_name,
-            genres: value.genres.into_iter().map(Into::into).collect(),
-            seasons: value.seasons.into_iter().map(Into::into).collect(),
-        }
+fn map_tv_detail(value: tmdb::TvDetail) -> TvDetail {
+    TvDetail {
+        id: value.id,
+        name: value.name,
+        first_air_date: value.first_air_date,
+        number_of_episodes: value.number_of_episodes,
+        number_of_seasons: value.number_of_seasons,
+        origin_country: value.origin_country,
+        original_language: value.original_language,
+        original_name: value.original_name,
+        genres: value.genres.into_iter().map(map_genre).collect(),
+        seasons: value.seasons.into_iter().map(map_season).collect(),
     }
 }
 
-impl From<tmdb::SearchTvResult> for SearchTvResult {
-    fn from(value: tmdb::SearchTvResult) -> Self {
-        Self {
-            id: value.id,
-            name: value.name,
-            original_name: value.original_name,
-            first_air_date: value.first_air_date,
-            poster_path: value.poster_path,
-            overview: value.overview,
-        }
+fn map_search_tv_result(value: tmdb::SearchTvResult) -> SearchTvResult {
+    SearchTvResult {
+        id: value.id,
+        name: value.name,
+        original_name: value.original_name,
+        first_air_date: value.first_air_date,
+        poster_path: value.poster_path,
+        overview: value.overview,
     }
 }
 
-impl From<pan123::File> for LibraryFile {
-    fn from(value: pan123::File) -> Self {
-        let is_dir = value.is_dir();
-        Self {
-            file_id: value.file_id.to_string(),
-            file_name: value.file_name,
-            is_dir,
-            size: value.size,
-            hash: value.etag,
-            provider_meta_json: None,
-        }
+fn map_pan123_file(value: pan123::File) -> LibraryFile {
+    let is_dir = value.is_dir();
+    LibraryFile {
+        file_id: value.file_id.to_string(),
+        file_name: value.file_name,
+        is_dir,
+        size: value.size,
+        hash: value.etag,
+        provider_meta_json: None,
     }
 }
 
@@ -282,7 +267,7 @@ impl LibraryGateway for PanLibraryGateway {
             .list_and_cache(dir_id)
             .await?
             .into_iter()
-            .map(Into::into)
+            .map(map_pan123_file)
             .collect())
     }
 
@@ -350,7 +335,7 @@ impl MetadataCatalog for TmdbMetadataGateway {
     async fn search_movie(&self, title: &str, year: &str) -> AppResult<Vec<SearchMovieResult>> {
         let key = tmdb_search_cache_key("movie", title, year);
         if let Some(cached) = self.get_cached::<Vec<tmdb::SearchMovieResult>>(&key).await {
-            return Ok(cached.into_iter().map(Into::into).collect());
+            return Ok(cached.into_iter().map(map_search_movie_result).collect());
         }
 
         let results = self
@@ -364,13 +349,13 @@ impl MetadataCatalog for TmdbMetadataGateway {
             TMDB_SEARCH_TTL
         };
         self.set_cached(&key, &results, ttl).await;
-        Ok(results.into_iter().map(Into::into).collect())
+        Ok(results.into_iter().map(map_search_movie_result).collect())
     }
 
     async fn get_movie_detail(&self, id: u32) -> AppResult<Option<MovieDetail>> {
         let key = tmdb_movie_detail_cache_key(id);
         if let Some(cached) = self.get_cached::<Option<tmdb::MovieDetail>>(&key).await {
-            return Ok(cached.map(Into::into));
+            return Ok(cached.map(map_movie_detail));
         }
 
         let detail = self
@@ -384,13 +369,13 @@ impl MetadataCatalog for TmdbMetadataGateway {
             TMDB_EMPTY_TTL
         };
         self.set_cached(&key, &detail, ttl).await;
-        Ok(detail.map(Into::into))
+        Ok(detail.map(map_movie_detail))
     }
 
     async fn search_tv(&self, title: &str, year: &str) -> AppResult<Vec<SearchTvResult>> {
         let key = tmdb_search_cache_key("tv", title, year);
         if let Some(cached) = self.get_cached::<Vec<tmdb::SearchTvResult>>(&key).await {
-            return Ok(cached.into_iter().map(Into::into).collect());
+            return Ok(cached.into_iter().map(map_search_tv_result).collect());
         }
 
         let results = self
@@ -404,13 +389,13 @@ impl MetadataCatalog for TmdbMetadataGateway {
             TMDB_SEARCH_TTL
         };
         self.set_cached(&key, &results, ttl).await;
-        Ok(results.into_iter().map(Into::into).collect())
+        Ok(results.into_iter().map(map_search_tv_result).collect())
     }
 
     async fn get_tv_detail(&self, id: u32) -> AppResult<Option<TvDetail>> {
         let key = tmdb_tv_detail_cache_key(id);
         if let Some(cached) = self.get_cached::<Option<tmdb::TvDetail>>(&key).await {
-            return Ok(cached.map(Into::into));
+            return Ok(cached.map(map_tv_detail));
         }
 
         let detail = self
@@ -424,7 +409,7 @@ impl MetadataCatalog for TmdbMetadataGateway {
             TMDB_EMPTY_TTL
         };
         self.set_cached(&key, &detail, ttl).await;
-        Ok(detail.map(Into::into))
+        Ok(detail.map(map_tv_detail))
     }
 }
 

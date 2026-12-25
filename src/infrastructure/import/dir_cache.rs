@@ -2,7 +2,7 @@ use std::{collections::HashMap, future::Future};
 
 use tokio::sync::RwLock;
 
-use crate::error::{AppError, AppResult};
+use bigbrother_domain::error::{AppError, AppResult};
 
 #[derive(Default)]
 pub(super) struct LibraryDirCache {

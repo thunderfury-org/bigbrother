@@ -8,9 +8,11 @@ use url::Url;
 use crate::{
     application::import::ImportedMedia,
     application::ports::{Event, Message as OutboundMessage, MessageSender},
-    domain::share::{ShareFileParser, is_supported_share_url},
-    error::AppError,
     interface::import::{NO_NEW_MEDIA_MESSAGE, format_imported_media},
+};
+use bigbrother_domain::{
+    error::AppError,
+    share::{ShareFileParser, is_supported_share_url},
 };
 
 // --- MediaSource & ProcessMediaSources event ---

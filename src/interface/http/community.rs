@@ -178,11 +178,11 @@ mod tests {
             file_index::FileIndexService,
             ports::{CommunityCatalog, CommunityCatalogHandle, CommunityThreadShares},
         },
-        error::AppResult,
         infrastructure::repo::file_index::SeaOrmFileIndexRepository,
         migration::{Migrator, MigratorTrait},
     };
     use axum::body::to_bytes;
+    use bigbrother_domain::error::AppResult;
     use sea_orm::{ConnectOptions, Database};
     use tower::ServiceExt;
 

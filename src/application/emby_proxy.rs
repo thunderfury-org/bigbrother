@@ -1,7 +1,7 @@
 use serde_json::Value;
 use url::Url;
 
-use crate::domain::library::{StrmTarget, parse_strm_target_from_url};
+use bigbrother_domain::library::{StrmTarget, parse_strm_target_from_url};
 
 #[derive(Debug, Clone)]
 pub struct BigbrotherStrmMatcher {

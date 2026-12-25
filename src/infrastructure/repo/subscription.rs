@@ -2,9 +2,11 @@ use sea_orm::DatabaseConnection;
 
 use crate::{
     application::ports::{SubscriptionCreateInput, SubscriptionRecord, SubscriptionRepository},
-    domain::subscription::SubscriptionMediaType,
-    error::{AppError, AppResult},
     infrastructure::{entity, error_conversions::map_db_err},
+};
+use bigbrother_domain::{
+    error::{AppError, AppResult},
+    subscription::SubscriptionMediaType,
 };
 
 #[derive(Clone)]
@@ -123,8 +125,8 @@ fn to_record(model: entity::model::subscription::Model) -> Option<SubscriptionRe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::subscription::SubscriptionMediaType;
     use crate::migration::{Migrator, MigratorTrait};
+    use bigbrother_domain::subscription::SubscriptionMediaType;
     use sea_orm::{ConnectOptions, Database};
 
     async fn fresh_db() -> sea_orm::DatabaseConnection {

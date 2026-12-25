@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{domain::share::RawFile, error::AppResult};
+use bigbrother_domain::{error::AppResult, share::RawFile};
 
 #[async_trait::async_trait]
 pub trait ShareResolver: Send + Sync {

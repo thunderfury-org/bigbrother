@@ -6,7 +6,7 @@ use std::sync::{
 use tokio::sync::{Barrier, Notify};
 
 use super::LibraryLockCoordinator;
-use crate::domain::media::MediaType;
+use bigbrother_domain::media::MediaType;
 
 #[tokio::test]
 async fn same_media_key_serializes_concurrent_tasks() {

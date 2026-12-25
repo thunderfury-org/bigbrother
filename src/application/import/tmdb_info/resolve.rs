@@ -1,9 +1,9 @@
 use tracing::info;
 
-use crate::{
-    application::ports::MetadataCatalog,
-    domain::import::{MovieDetail, SearchMovieResult, SearchTvResult, TvDetail},
+use crate::application::ports::MetadataCatalog;
+use bigbrother_domain::{
     error::AppResult,
+    import::{MovieDetail, SearchMovieResult, SearchTvResult, TvDetail},
 };
 
 pub(super) async fn resolve_movie_candidate(

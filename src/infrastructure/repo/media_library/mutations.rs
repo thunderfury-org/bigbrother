@@ -14,11 +14,6 @@ use crate::{
         LibraryFileWithDriveRecord, MediaItemUpsert, OrphanMediaItemLink, ReconcileInventoryResult,
         ShadowedDriveFileLink,
     },
-    domain::{
-        library::{LibraryFileRole, path_mapping::normalize_remote_path},
-        media::MediaType,
-    },
-    error::{AppError, AppResult},
     infrastructure::{
         db::begin_write_transaction,
         entity::{
@@ -33,6 +28,11 @@ use crate::{
         },
         error_conversions::map_db_err as map_raw_db_err,
     },
+};
+use bigbrother_domain::{
+    error::{AppError, AppResult},
+    library::{LibraryFileRole, path_mapping::normalize_remote_path},
+    media::MediaType,
 };
 
 const DRIVE_FILE_UPSERT_BATCH_SIZE: usize = 50;

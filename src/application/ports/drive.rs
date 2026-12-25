@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::domain::drive::{DriveCapabilities, DriveProviderKind};
+use bigbrother_domain::drive::{DriveCapabilities, DriveProviderKind};
 
 use super::LibraryGatewayHandle;
 

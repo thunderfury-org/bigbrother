@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use axum::{Router, extract::OriginalUri, response::Response, routing::get};
-use rust_embed::Embed;
 
 use crate::{
     application::{
@@ -98,15 +97,11 @@ pub(crate) struct ConsoleDeps {
     pub(crate) integration_check: IntegrationCheckService,
 }
 
-#[derive(Embed)]
-#[folder = "web/dist"]
-struct Assets;
-
 fn embedded_lookup(path: &str) -> Option<AssetFile> {
-    let file = Assets::get(path)?;
+    let file = bigbrother_web_assets::get_asset(path)?;
     Some(AssetFile {
-        bytes: file.data,
-        mime: file.metadata.mimetype().to_owned().into(),
+        bytes: file.bytes,
+        mime: file.mime,
     })
 }
 

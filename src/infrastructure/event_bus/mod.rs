@@ -14,9 +14,9 @@ use tracing::{error, info};
 
 use crate::{
     application::ports::{Event, EventPublisher, publish_event},
-    error::{AppError, AppResult},
     infrastructure::event::store::SeaOrmEventStore,
 };
+use bigbrother_domain::error::{AppError, AppResult};
 
 pub(crate) mod worker;
 

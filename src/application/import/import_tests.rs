@@ -23,13 +23,13 @@ use crate::application::{
         library_update::test_support::RecordingLibraryUpdateNotifier,
     },
 };
-use crate::domain::import::{
+use bigbrother_domain::error::{AppError, AppResult};
+use bigbrother_domain::import::{
     LibraryFile, MovieDetail, SearchMovieResult, SearchTvResult, TvDetail,
 };
-use crate::domain::library::LibraryFileRole;
-use crate::domain::media::{MediaType, Title};
-use crate::domain::share::{FileHash, RawFile};
-use crate::error::{AppError, AppResult};
+use bigbrother_domain::library::LibraryFileRole;
+use bigbrother_domain::media::{MediaType, Title};
+use bigbrother_domain::share::{FileHash, RawFile};
 
 pub(crate) struct TestImportService {
     pub transfer: TransferWorkflow,
@@ -278,7 +278,7 @@ impl MetadataCatalog for FakeMetadataCatalog {
             original_language: "en".into(),
             original_name: "Breaking Bad".into(),
             genres: Vec::new(),
-            seasons: vec![crate::domain::import::Season {
+            seasons: vec![bigbrother_domain::import::Season {
                 id: 1,
                 name: "Season 1".into(),
                 episode_count: 7,
@@ -1146,7 +1146,7 @@ async fn import_from_raw_files_returns_error_when_library_dir_creation_fails() {
 
     assert!(matches!(
         error,
-        crate::error::AppError::ExternalService(_, _)
+        bigbrother_domain::error::AppError::ExternalService(_, _)
     ));
     assert!(error.to_string().contains("mkdir path failed"));
 
@@ -1225,7 +1225,10 @@ async fn import_from_raw_files_returns_error_when_local_cleanup_fails_on_overwri
         .await
         .unwrap_err();
 
-    assert!(matches!(error, crate::error::AppError::Internal(_)));
+    assert!(matches!(
+        error,
+        bigbrother_domain::error::AppError::Internal(_)
+    ));
     assert!(error.to_string().contains("remove local file failed"));
 
     let _ = fs::remove_dir_all(local_dir);
@@ -1394,7 +1397,7 @@ async fn import_pan115_share_routes_cookie_gated_and_persists_provider_meta_json
     use crate::application::ports::{
         DriveRegistry, RegisteredDrive, ShareSaveFileRequest, TransferSavedFile,
     };
-    use crate::domain::drive::DriveProviderKind;
+    use bigbrother_domain::drive::DriveProviderKind;
 
     #[derive(Clone)]
     struct StubShareGateway {

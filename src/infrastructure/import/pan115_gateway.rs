@@ -12,18 +12,16 @@ use crate::{
         DownloadUrlRequest, DownloadUrlSource, LibraryGateway, ShareSaveFileRequest,
         TransferSavedFile,
     },
-    domain::{
-        import::LibraryFile,
-        share::{FileHash, parse_pan115_share_parts as parse_share_parts},
-    },
+    infrastructure::drive_auth::map_pan115_request_error,
+};
+use bigbrother_clients::{
+    RequestError,
+    pan115_drive::{Pan115DriveClient, Pan115File},
+};
+use bigbrother_domain::{
     error::{AppError, AppResult},
-    infrastructure::{
-        client::{
-            RequestError,
-            pan115_drive::{Pan115DriveClient, Pan115File},
-        },
-        drive_auth::map_pan115_request_error,
-    },
+    import::LibraryFile,
+    share::{FileHash, parse_pan115_share_parts as parse_share_parts},
 };
 
 use super::dir_cache::{
@@ -43,18 +41,16 @@ struct Pan115ProviderMeta {
     pickcode: Option<String>,
 }
 
-impl From<Pan115File> for LibraryFile {
-    fn from(value: Pan115File) -> Self {
-        let provider_meta_json = (!value.is_dir && !value.pick_code.trim().is_empty())
-            .then(|| serde_json::json!({ "pickcode": value.pick_code.trim() }).to_string());
-        Self {
-            file_id: value.file_id,
-            file_name: value.file_name,
-            is_dir: value.is_dir,
-            size: value.size,
-            hash: value.sha1,
-            provider_meta_json,
-        }
+fn map_pan115_file(value: Pan115File) -> LibraryFile {
+    let provider_meta_json = (!value.is_dir && !value.pick_code.trim().is_empty())
+        .then(|| serde_json::json!({ "pickcode": value.pick_code.trim() }).to_string());
+    LibraryFile {
+        file_id: value.file_id,
+        file_name: value.file_name,
+        is_dir: value.is_dir,
+        size: value.size,
+        hash: value.sha1,
+        provider_meta_json,
     }
 }
 
@@ -263,7 +259,7 @@ impl LibraryGateway for Pan115LibraryGateway {
             .list_and_cache(dir_id)
             .await?
             .into_iter()
-            .map(Into::into)
+            .map(map_pan115_file)
             .collect())
     }
 

@@ -1,4 +1,4 @@
-use crate::domain::share::RawFile;
+use bigbrother_domain::share::RawFile;
 
 pub(crate) struct DirectoryEntries<T> {
     pub(crate) child_dirs: Vec<(T, String)>,
@@ -48,7 +48,7 @@ pub(crate) fn child_share_path(parent_path: &str, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::share::FileHash;
+    use bigbrother_domain::share::FileHash;
 
     #[test]
     fn share_traversal_collects_nested_entries() {

@@ -9,13 +9,11 @@ use std::{
 use chrono::{DateTime, Utc};
 use tokio::sync::Mutex;
 
-use crate::{
-    application::ports::{
-        DriveAuthAction, DriveAuthGatewayHandle, DriveAuthInspection, DriveAuthSession,
-        DriveAuthVerifyOutput, DriveAuthorizationState, DriveQrPollOutcome, DriveQrSessionStart,
-    },
-    error::{AppError, AppResult},
+use crate::application::ports::{
+    DriveAuthAction, DriveAuthGatewayHandle, DriveAuthInspection, DriveAuthSession,
+    DriveAuthVerifyOutput, DriveAuthorizationState, DriveQrPollOutcome, DriveQrSessionStart,
 };
+use bigbrother_domain::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveAuthLastCheck {

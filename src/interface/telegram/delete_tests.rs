@@ -18,11 +18,6 @@ use crate::application::{
         MediaLibraryRepository, NoopLibraryUpdateNotifier, RegisteredDrive,
     },
 };
-use crate::domain::{
-    drive::DriveProviderKind, import::LibraryFile, library::LibraryFileRole, media::MediaType,
-    share::FileHash,
-};
-use crate::error::AppResult;
 use crate::infrastructure::{
     event::publisher::EventBusPublisher, event_bus::EventBus,
     repo::media_library::SeaOrmMediaLibraryRepository,
@@ -32,6 +27,11 @@ use crate::interface::telegram::{
     BotRuntime, BotRuntimeArgs, TelegramDocumentStage, TelegramRuntimeHandle, handle_message,
 };
 use crate::migration::{Migrator, MigratorTrait};
+use bigbrother_domain::error::AppResult;
+use bigbrother_domain::{
+    drive::DriveProviderKind, import::LibraryFile, library::LibraryFileRole, media::MediaType,
+    share::FileHash,
+};
 
 #[derive(Clone, Default)]
 struct FakeLibraryGateway {

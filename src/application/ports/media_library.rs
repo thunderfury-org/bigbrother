@@ -5,9 +5,8 @@ use std::{
 
 use chrono::{DateTime, Utc};
 
-use crate::{
-    domain::{library::LibraryFileRole, media::MediaType, share::FileHash},
-    error::AppResult,
+use bigbrother_domain::{
+    error::AppResult, library::LibraryFileRole, media::MediaType, share::FileHash,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

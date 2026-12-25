@@ -2,7 +2,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use serde::{Serialize, Serializer};
 
-use crate::error::AppResult;
+use bigbrother_domain::error::AppResult;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum IntegrationTarget {

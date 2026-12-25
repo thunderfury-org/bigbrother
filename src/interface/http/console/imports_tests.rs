@@ -9,11 +9,11 @@ use crate::{
     application::ports::{
         ImportRecordCreate, ImportRecordFinalize, ImportRecordRepo, ImportRecordRepository,
     },
-    domain::import_record::{
-        EpisodeOutcome, ImportSourceKind, ImportStatus, RecordSummary, SummaryItem,
-    },
     infrastructure::repo::import_record::SeaOrmImportRecordRepository,
     migration::{Migrator, MigratorTrait},
+};
+use bigbrother_domain::import_record::{
+    EpisodeOutcome, ImportSourceKind, ImportStatus, RecordSummary, SummaryItem,
 };
 
 use super::*;

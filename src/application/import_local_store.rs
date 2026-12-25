@@ -1,7 +1,7 @@
-use crate::{
-    application::ports::{FileStore, FileStoreHandle},
-    domain::library::{build_media_file_strm_url, path_mapping::SyncPathMapper},
+use crate::application::ports::{FileStore, FileStoreHandle};
+use bigbrother_domain::{
     error::AppResult,
+    library::{build_media_file_strm_url, path_mapping::SyncPathMapper},
 };
 
 #[derive(Clone)]
@@ -68,7 +68,7 @@ impl ImportLocalStore {
 mod tests {
     use super::*;
     use crate::application::ports::{FileStore, LocalEntry};
-    use crate::error::AppResult;
+    use bigbrother_domain::error::AppResult;
 
     #[derive(Clone, Copy, Default)]
     struct NoopFileStore;
@@ -129,8 +129,8 @@ mod tests {
             "http://localhost/d/电影/欧美/Inception.2010.mkv?media_file_id=77"
         );
         assert_eq!(
-            crate::domain::library::parse_strm_target(&url),
-            Some(crate::domain::library::StrmTarget::MediaFile {
+            bigbrother_domain::library::parse_strm_target(&url),
+            Some(bigbrother_domain::library::StrmTarget::MediaFile {
                 library_file_id: 77
             })
         );

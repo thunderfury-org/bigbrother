@@ -10,9 +10,10 @@ use crate::{
         MediaItemUpsert, MediaLibraryRepo, OrphanMediaItemLink, PersistedAnomalyCounts,
         PersistedDriveSyncStatus, ShadowedDriveFileLink,
     },
-    domain::{library::LibraryFileRole, media::MediaType, share::FileHash},
-    error::AppError,
     infrastructure::db::connect_in_memory_test_db,
+};
+use bigbrother_domain::{
+    error::AppError, library::LibraryFileRole, media::MediaType, share::FileHash,
 };
 
 async fn setup() -> (MediaLibraryRepo, sea_orm::DatabaseConnection) {

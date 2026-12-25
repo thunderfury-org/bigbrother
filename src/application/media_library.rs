@@ -7,17 +7,15 @@ use std::{
 use chrono::{DateTime, Utc};
 use url::Url;
 
-use crate::{
-    domain::{
-        drive::DriveProviderKind,
-        library::{
-            LibraryFileRole, StrmTarget, build_media_file_strm_url,
-            media_path::{parse_library_drive_file, relative_remote_path},
-            path_mapping::SyncPathMapper,
-        },
-        media::MediaType,
-    },
+use bigbrother_domain::{
+    drive::DriveProviderKind,
     error::{AppError, AppResult},
+    library::{
+        LibraryFileRole, StrmTarget, build_media_file_strm_url,
+        media_path::{parse_library_drive_file, relative_remote_path},
+        path_mapping::SyncPathMapper,
+    },
+    media::MediaType,
 };
 
 use super::{

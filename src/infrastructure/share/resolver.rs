@@ -1,14 +1,14 @@
 use crate::{
     application::ports::ShareResolver,
-    domain::share::{
-        RawFile, parse_pan115_share_parts, parse_pan123_share_parts, parse_quark_share_parts,
-    },
-    error::{AppError, AppResult},
     infrastructure::share::{
         pan115::{Pan115ShareService, Pan115ShareSource},
         pan123::{Pan123ShareService, Pan123ShareSource},
         quark::{QuarkShareService, QuarkShareSource},
     },
+};
+use bigbrother_domain::{
+    error::{AppError, AppResult},
+    share::{RawFile, parse_pan115_share_parts, parse_pan123_share_parts, parse_quark_share_parts},
 };
 use tracing::info;
 
@@ -71,17 +71,13 @@ mod tests {
     use super::ShareResolverService;
     use crate::application::ports::ShareResolver;
 
-    use crate::{
-        error::AppResult,
-        infrastructure::{
-            client::{pan115, pan123, quark},
-            share::{
-                pan115::{Pan115ShareService, Pan115ShareSource},
-                pan123::{Pan123ShareService, Pan123ShareSource},
-                quark::{QuarkShareService, QuarkShareSource},
-            },
-        },
+    use crate::infrastructure::share::{
+        pan115::{Pan115ShareService, Pan115ShareSource},
+        pan123::{Pan123ShareService, Pan123ShareSource},
+        quark::{QuarkShareService, QuarkShareSource},
     };
+    use bigbrother_clients::{pan115, pan123, quark};
+    use bigbrother_domain::error::AppResult;
 
     #[derive(Clone, Default)]
     struct FakePan123ShareSource {
@@ -221,7 +217,10 @@ mod tests {
 
         let err = resolver.raw_files_from_url("not a url").await.unwrap_err();
 
-        assert!(matches!(err, crate::error::AppError::InvalidParameter(_)));
+        assert!(matches!(
+            err,
+            bigbrother_domain::error::AppError::InvalidParameter(_)
+        ));
         assert!(err.to_string().contains("invalid share url"));
     }
 }

@@ -6,8 +6,8 @@ use std::{
 use super::super::import_tests::FakeTitleExtractor;
 use super::*;
 use crate::application::ports::TitleExtractor;
-use crate::domain::import::{SearchMovieResult, SearchTvResult, Season};
-use crate::domain::media::{Metadata, Title};
+use bigbrother_domain::import::{SearchMovieResult, SearchTvResult, Season};
+use bigbrother_domain::media::{Metadata, Title};
 
 type TvSearchResults = HashMap<(String, String), Vec<SearchTvResult>>;
 

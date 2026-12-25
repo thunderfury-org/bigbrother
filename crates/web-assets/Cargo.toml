@@ -1,0 +1,7 @@
+[package]
+name = "bigbrother-web-assets"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rust-embed = { version = "8", features = ["debug-embed", "mime-guess"] }

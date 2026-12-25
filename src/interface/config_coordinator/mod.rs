@@ -14,12 +14,10 @@ use std::{
 
 use tokio::sync::Mutex;
 
-use crate::{
-    error::{AppError, AppResult},
-    interface::cli::config::{
-        AppConfig, DEFAULT_DRIVE_PRIORITY, is_valid_instance_id, parse_app_config_yaml,
-    },
+use crate::interface::cli::config::{
+    AppConfig, DEFAULT_DRIVE_PRIORITY, is_valid_instance_id, parse_app_config_yaml,
 };
+use bigbrother_domain::error::{AppError, AppResult};
 
 use self::{
     patch::{

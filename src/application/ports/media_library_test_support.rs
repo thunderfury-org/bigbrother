@@ -6,9 +6,8 @@ use std::{
 use chrono::{DateTime, Utc};
 
 use super::*;
-use crate::{
-    domain::{library::path_mapping::normalize_remote_path, media::MediaType},
-    error::AppError,
+use bigbrother_domain::{
+    error::AppError, library::path_mapping::normalize_remote_path, media::MediaType,
 };
 
 pub type BeforeLockedGetHook = Box<dyn FnOnce(&mut InMemoryMediaLibraryState) + Send>;

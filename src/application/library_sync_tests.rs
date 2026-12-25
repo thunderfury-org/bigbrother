@@ -5,18 +5,17 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 use super::*;
-use crate::{
-    application::{
-        library_locks::LibraryLockCoordinator,
-        ports::{
-            DriveRegistry, DriveRegistryHandle, FileStore, LibraryGateway, LibraryMediaUpdate,
-            LibraryUpdateNotifier, LocalEntry, MediaLibraryRepo, RegisteredDrive,
-            media_library::test_support::InMemoryMediaLibraryRepo,
-        },
-        sync_strm::{SyncStrmConfig, SyncTarget},
+use crate::application::{
+    library_locks::LibraryLockCoordinator,
+    ports::{
+        DriveRegistry, DriveRegistryHandle, FileStore, LibraryGateway, LibraryMediaUpdate,
+        LibraryUpdateNotifier, LocalEntry, MediaLibraryRepo, RegisteredDrive,
+        media_library::test_support::InMemoryMediaLibraryRepo,
     },
-    domain::{drive::DriveProviderKind, import::LibraryFile, share::FileHash},
-    error::AppResult,
+    sync_strm::{SyncStrmConfig, SyncTarget},
+};
+use bigbrother_domain::{
+    drive::DriveProviderKind, error::AppResult, import::LibraryFile, share::FileHash,
 };
 
 #[derive(Clone, Default)]

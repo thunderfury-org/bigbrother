@@ -2,25 +2,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tracing::warn;
 
-use crate::{
-    application::{
-        library_locks::LibraryLockCoordinator,
-        ports::{
-            DriveRegistryHandle, FileStoreHandle, LibraryMediaUpdate, LibraryMediaUpdateKind,
-            LibraryUpdateNotifierHandle, MediaItemSummary, MediaItemTree, MediaLibraryRepo,
-            RegisteredDrive, notify_library_updates,
-        },
+use crate::application::{
+    library_locks::LibraryLockCoordinator,
+    ports::{
+        DriveRegistryHandle, FileStoreHandle, LibraryMediaUpdate, LibraryMediaUpdateKind,
+        LibraryUpdateNotifierHandle, MediaItemSummary, MediaItemTree, MediaLibraryRepo,
+        RegisteredDrive, notify_library_updates,
     },
-    domain::{
-        drive::DriveProviderKind,
-        library::{
-            LibraryFileRole,
-            media_path::parse_library_drive_file,
-            path_mapping::{SyncPathMapper, normalize_remote_path},
-        },
-        media::MediaType,
-    },
+};
+use bigbrother_domain::{
+    drive::DriveProviderKind,
     error::{AppError, AppResult},
+    library::{
+        LibraryFileRole,
+        media_path::parse_library_drive_file,
+        path_mapping::{SyncPathMapper, normalize_remote_path},
+    },
+    media::MediaType,
 };
 
 const DEFAULT_SEARCH_LIMIT: u64 = 10;

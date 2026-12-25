@@ -8,9 +8,8 @@ use tokio::sync::{
     RwLock as AsyncRwLock,
 };
 
-use crate::{
-    domain::{library::path_mapping::normalize_remote_path, media::MediaType},
-    error::AppResult,
+use bigbrother_domain::{
+    error::AppResult, library::path_mapping::normalize_remote_path, media::MediaType,
 };
 
 const PRUNE_THRESHOLD: usize = 128;

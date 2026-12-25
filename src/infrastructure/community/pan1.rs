@@ -1,8 +1,9 @@
 use crate::{
     application::ports::{CommunityCatalog, CommunityThread, CommunityThreadShares},
-    error::{AppError, AppResult},
-    infrastructure::{client::pan1, error_conversions::map_client_request_err},
+    infrastructure::error_conversions::map_client_request_err,
 };
+use bigbrother_clients::pan1;
+use bigbrother_domain::error::{AppError, AppResult};
 
 use super::parse::{parse_search_html, parse_thread_html, search_url, thread_url};
 

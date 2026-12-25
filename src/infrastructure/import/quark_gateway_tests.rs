@@ -7,14 +7,11 @@ use wiremock::{
 };
 
 use super::QuarkLibraryGateway;
-use crate::{
-    application::ports::{
-        DownloadUrlRequest, DownloadUrlSource, LibraryGateway, ShareSaveFileRequest,
-    },
-    domain::share::FileHash,
-    error::AppError,
-    infrastructure::client::quark::{QuarkBaseUrls, QuarkDriveClient, encode_share_file_token},
+use crate::application::ports::{
+    DownloadUrlRequest, DownloadUrlSource, LibraryGateway, ShareSaveFileRequest,
 };
+use bigbrother_clients::quark::{QuarkBaseUrls, QuarkDriveClient, encode_share_file_token};
+use bigbrother_domain::{error::AppError, share::FileHash};
 
 fn mock_bases(server: &MockServer) -> QuarkBaseUrls {
     QuarkBaseUrls {

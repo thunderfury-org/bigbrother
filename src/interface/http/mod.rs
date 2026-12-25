@@ -2,7 +2,8 @@ use axum::Router;
 use trace_id::TraceIdLayer;
 use tracing::info;
 
-use crate::{error::AppResult, util::signal::shutdown_signal};
+use crate::util::signal::shutdown_signal;
+use bigbrother_domain::error::AppResult;
 
 pub(crate) mod community;
 pub(crate) mod config;

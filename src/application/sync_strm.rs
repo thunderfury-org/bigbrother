@@ -3,23 +3,20 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use chrono::Utc;
 use tracing::{debug, info, warn};
 
-use crate::{
-    domain::{
-        drive::DriveProviderKind,
-        library::{
-            LibraryFileRole, StrmTarget, build_media_file_strm_url,
-            media_path::{
-                LibrarySlotKey, ParsedLibraryDriveFile, parse_library_drive_file,
-                relative_remote_path,
-            },
-            parse_strm_target,
-            path_mapping::{SyncPathMapper, normalize_remote_path},
-            sync_plan::{LocalNode, PlannedFile, PlannedFileKind, SyncPlan, build_sync_plan},
-        },
-        media::MediaType,
-        share::FileHash,
-    },
+use bigbrother_domain::{
+    drive::DriveProviderKind,
     error::{AppError, AppResult},
+    library::{
+        LibraryFileRole, StrmTarget, build_media_file_strm_url,
+        media_path::{
+            LibrarySlotKey, ParsedLibraryDriveFile, parse_library_drive_file, relative_remote_path,
+        },
+        parse_strm_target,
+        path_mapping::{SyncPathMapper, normalize_remote_path},
+        sync_plan::{LocalNode, PlannedFile, PlannedFileKind, SyncPlan, build_sync_plan},
+    },
+    media::MediaType,
+    share::FileHash,
 };
 
 use super::{

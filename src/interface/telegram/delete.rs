@@ -7,11 +7,8 @@ use teloxide::{
 };
 use tracing::{error, info};
 
-use crate::{
-    application::delete_media::{DeleteMediaTarget, MediaDeleteCandidate},
-    domain::media::MediaType,
-    error::AppError,
-};
+use crate::application::delete_media::{DeleteMediaTarget, MediaDeleteCandidate};
+use bigbrother_domain::{error::AppError, media::MediaType};
 
 use super::BotRuntime;
 
@@ -342,11 +339,11 @@ fn format_confirm_message(candidate: &MediaDeleteCandidate) -> String {
     )
 }
 
-fn drive_provider_label(provider: crate::domain::drive::DriveProviderKind) -> &'static str {
+fn drive_provider_label(provider: bigbrother_domain::drive::DriveProviderKind) -> &'static str {
     match provider {
-        crate::domain::drive::DriveProviderKind::Pan123 => "123 云盘",
-        crate::domain::drive::DriveProviderKind::Pan115 => "115 网盘",
-        crate::domain::drive::DriveProviderKind::Quark => "夸克网盘",
+        bigbrother_domain::drive::DriveProviderKind::Pan123 => "123 云盘",
+        bigbrother_domain::drive::DriveProviderKind::Pan115 => "115 网盘",
+        bigbrother_domain::drive::DriveProviderKind::Quark => "夸克网盘",
     }
 }
 

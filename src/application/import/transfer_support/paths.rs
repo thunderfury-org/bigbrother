@@ -1,4 +1,4 @@
-use crate::domain::{import::inner::MediaFile, share::RawFile};
+use bigbrother_domain::{import::inner::MediaFile, share::RawFile};
 
 pub(in crate::application::import) fn renamed_subtitle_file_name(
     raw_file: &RawFile,

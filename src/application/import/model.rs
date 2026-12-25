@@ -1,4 +1,4 @@
-use crate::domain::{
+use bigbrother_domain::{
     drive::DriveProviderKind,
     import_record::{ImportSource, ImportSourceKind},
 };

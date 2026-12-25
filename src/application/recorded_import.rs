@@ -1,14 +1,12 @@
 use chrono::Utc;
 
-use crate::{
-    application::{
-        import::ImportedMedia,
-        ports::{
-            ImportRecordCreate, ImportRecordFinalize, ImportRecordRepo, ImportRecordRepository,
-        },
-    },
-    domain::import_record::{ImportOutcome, ImportSource, ImportStatus, summarize},
+use crate::application::{
+    import::ImportedMedia,
+    ports::{ImportRecordCreate, ImportRecordFinalize, ImportRecordRepo, ImportRecordRepository},
+};
+use bigbrother_domain::{
     error::{AppError, AppResult},
+    import_record::{ImportOutcome, ImportSource, ImportStatus, summarize},
 };
 
 #[derive(Clone)]
@@ -146,7 +144,7 @@ mod tests {
     use crate::application::ports::{
         ImportRecordFilter, ImportRecordPage, ImportRecordPaging, ImportRecordView,
     };
-    use crate::domain::import_record::ImportSourceKind;
+    use bigbrother_domain::import_record::ImportSourceKind;
 
     #[derive(Clone, Default)]
     struct FakeRepo {

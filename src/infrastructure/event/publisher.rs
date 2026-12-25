@@ -1,8 +1,8 @@
 use crate::{
     application::ports::{Message, MessageSender},
-    error::AppResult,
     infrastructure::event_bus::EventBus,
 };
+use bigbrother_domain::error::AppResult;
 
 #[derive(Clone)]
 pub struct EventBusPublisher {

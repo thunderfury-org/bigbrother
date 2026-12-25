@@ -12,8 +12,6 @@ use crate::{
         MediaItemCatalogRow, MediaItemRecord, MediaItemSummary, MediaItemTree, MediaSeasonTree,
         PersistedAnomalyCounts, ShadowedDriveFileWithWinner,
     },
-    domain::{library::path_mapping::normalize_remote_path, media::MediaType},
-    error::{AppError, AppResult},
     infrastructure::{
         entity::{
             media_library::{
@@ -27,6 +25,11 @@ use crate::{
         },
         error_conversions::map_db_err,
     },
+};
+use bigbrother_domain::{
+    error::{AppError, AppResult},
+    library::path_mapping::normalize_remote_path,
+    media::MediaType,
 };
 
 pub(super) const SQLITE_IN_CHUNK_SIZE: usize = 500;

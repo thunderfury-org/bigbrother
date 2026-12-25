@@ -16,13 +16,12 @@ use crate::{
             RegisteredDrive, library_update::test_support::RecordingLibraryUpdateNotifier,
         },
     },
-    domain::{
-        drive::DriveProviderKind, import::LibraryFile, library::LibraryFileRole, media::MediaType,
-        share::FileHash,
-    },
-    error::AppResult,
     infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     migration::{Migrator, MigratorTrait},
+};
+use bigbrother_domain::{
+    drive::DriveProviderKind, error::AppResult, import::LibraryFile, library::LibraryFileRole,
+    media::MediaType, share::FileHash,
 };
 
 use super::{MediaDirsState, router};

@@ -8,18 +8,16 @@ use crate::{
         DownloadUrlRequest, DownloadUrlSource, LibraryGateway, ShareSaveFileRequest,
         TransferSavedFile,
     },
-    domain::{
-        import::LibraryFile,
-        share::{FileHash, parse_quark_share_parts as parse_share_parts},
-    },
+    infrastructure::drive_auth::map_quark_request_error,
+};
+use bigbrother_clients::{
+    RequestError,
+    quark::{QuarkDriveClient, QuarkFile},
+};
+use bigbrother_domain::{
     error::{AppError, AppResult},
-    infrastructure::{
-        client::{
-            RequestError,
-            quark::{QuarkDriveClient, QuarkFile},
-        },
-        drive_auth::map_quark_request_error,
-    },
+    import::LibraryFile,
+    share::{FileHash, parse_quark_share_parts as parse_share_parts},
 };
 
 use super::dir_cache::{
@@ -32,16 +30,14 @@ pub struct QuarkLibraryGateway {
     dir_cache: Arc<RwLock<LibraryDirCache>>,
 }
 
-impl From<QuarkFile> for LibraryFile {
-    fn from(value: QuarkFile) -> Self {
-        Self {
-            file_id: value.fid,
-            file_name: value.file_name,
-            is_dir: value.is_dir,
-            size: value.size,
-            hash: value.md5.unwrap_or_default(),
-            provider_meta_json: None,
-        }
+fn map_quark_file(value: QuarkFile) -> LibraryFile {
+    LibraryFile {
+        file_id: value.fid,
+        file_name: value.file_name,
+        is_dir: value.is_dir,
+        size: value.size,
+        hash: value.md5.unwrap_or_default(),
+        provider_meta_json: None,
     }
 }
 
@@ -141,7 +137,7 @@ impl LibraryGateway for QuarkLibraryGateway {
             .list_and_cache(dir_id)
             .await?
             .into_iter()
-            .map(LibraryFile::from)
+            .map(map_quark_file)
             .collect())
     }
 

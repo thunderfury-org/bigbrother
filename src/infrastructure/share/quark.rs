@@ -1,10 +1,8 @@
-use crate::{
-    domain::share::{FileHash, QuarkShareParts, RawFile},
+use crate::infrastructure::error_conversions::map_client_request_err;
+use bigbrother_clients::quark::{QuarkShareClient, QuarkShareEntry, encode_share_file_token};
+use bigbrother_domain::{
     error::{AppError, AppResult},
-    infrastructure::{
-        client::quark::{QuarkShareClient, QuarkShareEntry, encode_share_file_token},
-        error_conversions::map_client_request_err,
-    },
+    share::{FileHash, QuarkShareParts, RawFile},
 };
 
 use super::traversal::{DirectoryEntries, ShareTraversal, child_share_path};
@@ -127,10 +125,9 @@ mod tests {
     use url::Url;
 
     use super::{QuarkShareParts, QuarkShareService, QuarkShareSource};
-    use crate::{
-        domain::share::parse_quark_share_parts as parse_share_parts,
-        error::AppResult,
-        infrastructure::client::quark::{QuarkShareEntry, decode_share_file_token},
+    use bigbrother_clients::quark::{QuarkShareEntry, decode_share_file_token};
+    use bigbrother_domain::{
+        error::AppResult, share::parse_quark_share_parts as parse_share_parts,
     };
 
     #[derive(Clone, Default)]

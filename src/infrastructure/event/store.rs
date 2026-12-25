@@ -1,9 +1,7 @@
 use sea_orm::DatabaseConnection;
 
-use crate::{
-    error::AppResult,
-    infrastructure::{entity::event, error_conversions::map_db_err},
-};
+use crate::infrastructure::{entity::event, error_conversions::map_db_err};
+use bigbrother_domain::error::AppResult;
 
 #[derive(Debug, Clone)]
 pub struct EventRecord {

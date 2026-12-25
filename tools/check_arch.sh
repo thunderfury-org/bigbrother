@@ -13,10 +13,7 @@ check_forbidden() {
     fi
 }
 
-check_forbidden "src/error.rs" "crate::(domain|application|infrastructure|interface)\b" \
-    "error must not depend on domain, application, infrastructure, or interface"
-check_forbidden "src/domain" "crate::(application|infrastructure|interface)\b" \
-    "domain must not depend on application, infrastructure, or interface"
+# error/domain layer boundaries are enforced by Cargo workspace dependencies.
 check_forbidden "src/application" "crate::(infrastructure|interface)\b" \
     "application must not depend on infrastructure or interface"
 
@@ -45,9 +42,9 @@ LEGACY_INLINE_TEST_ALLOWLIST=(
     "src/application/subscription/import_filter.rs"
     "src/application/subscription/manage.rs"
     "src/application/subscription/rescan.rs"
-    "src/domain/import/policy.rs"
-    "src/infrastructure/client/http.rs"
-    "src/infrastructure/client/pan115.rs"
+    "crates/domain/src/import/policy.rs"
+    "crates/clients/src/http.rs"
+    "crates/clients/src/pan115.rs"
     "src/infrastructure/repo/file_index.rs"
     "src/infrastructure/repo/import_record.rs"
     "src/interface/cli/telegram_export.rs"
@@ -120,8 +117,9 @@ diff_added_test_lines() {
     local file="$1"
     local base="$2"
     local test_start="$3"
-    git diff --unified=0 "$base" -- "$file" | awk -v start="$test_start" '
-        /^@@ / {
+    git diff -M --unified=0 "$base" | awk -v target="b/$file" -v start="$test_start" '
+        /^\+\+\+ / { in_file = ($2 == target); next }
+        in_file && /^@@ / {
             if (match($0, /\+[0-9]+(,[0-9]+)?/)) {
                 plus_part = substr($0, RSTART + 1, RLENGTH - 1)
                 n = split(plus_part, parts, ",")
@@ -146,7 +144,7 @@ while IFS= read -r file; do
         echo "Inline test module limit exceeded ($lines > $MAX_INLINE_TEST_LINES lines): $file — extract into sibling *_tests.rs" >&2
         fail=1
     fi
-done < <(find src -type f -name '*.rs' | sort)
+done < <(find crates src -type f -name '*.rs' | sort)
 
 diff_base=""
 if diff_base=$(resolve_diff_base); then

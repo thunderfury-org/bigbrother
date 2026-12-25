@@ -10,12 +10,14 @@ use crate::{
         FileIndexRepository, ShareResolver, TelegramExportStateRecord,
         TelegramExportStateRepository,
     },
-    domain::share::ShareFileParser,
-    error::{AppError, AppResult},
     interface::telegram::{
         export::{ExportRoot, extract_media_sources, message_description},
         file_index::MediaSource,
     },
+};
+use bigbrother_domain::{
+    error::{AppError, AppResult},
+    share::ShareFileParser,
 };
 
 pub type TelegramExportIndexRuntimeRunner = TelegramExportIndexRunner;
@@ -247,10 +249,8 @@ fn classify_error_status(err: &AppError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        application::ports::{FileIndexRecordInput, FileSearchRecord},
-        domain::share::{FileHash, RawFile},
-    };
+    use crate::application::ports::{FileIndexRecordInput, FileSearchRecord};
+    use bigbrother_domain::share::{FileHash, RawFile};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 

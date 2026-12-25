@@ -17,16 +17,16 @@ use crate::{
         },
         sync_strm::{DriveSyncStatus, SyncStrmConfig, SyncStrmService, SyncTarget},
     },
-    domain::{
-        drive::DriveProviderKind,
-        import::LibraryFile,
-        library::{LibraryFileRole, StrmTarget, parse_strm_target},
-        media::MediaType,
-        share::FileHash,
-    },
-    error::{AppError, AppResult},
     infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     migration::{Migrator, MigratorTrait},
+};
+use bigbrother_domain::{
+    drive::DriveProviderKind,
+    error::{AppError, AppResult},
+    import::LibraryFile,
+    library::{LibraryFileRole, StrmTarget, parse_strm_target},
+    media::MediaType,
+    share::FileHash,
 };
 
 #[derive(Clone, Default)]

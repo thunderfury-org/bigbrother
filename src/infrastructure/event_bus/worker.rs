@@ -3,9 +3,8 @@ use std::{future::Future, time::Duration};
 use tokio::time::sleep;
 use tracing::error;
 
-use crate::{
-    application::ports::Event, error::AppResult, infrastructure::event::store::SeaOrmEventStore,
-};
+use crate::{application::ports::Event, infrastructure::event::store::SeaOrmEventStore};
+use bigbrother_domain::error::AppResult;
 
 #[derive(Clone)]
 pub struct EventWorker {
@@ -134,8 +133,9 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     use super::*;
+    use crate::infrastructure::event::store::SeaOrmEventStore;
     use crate::migration::{Migrator, MigratorTrait};
-    use crate::{error::AppError, infrastructure::event::store::SeaOrmEventStore};
+    use bigbrother_domain::error::AppError;
 
     #[derive(Clone, Serialize, Deserialize)]
     struct SampleEvent {
