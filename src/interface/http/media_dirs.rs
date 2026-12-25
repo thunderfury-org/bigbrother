@@ -1,7 +1,9 @@
 use axum::{
+    Router,
     extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +15,19 @@ use crate::{
     error::{AppError, AppResult},
 };
 
-use super::console::{ConsoleContext, app_error_to_response, json_response};
+use super::console::{DeleteMediaServiceFactory, app_error_to_response, json_response};
+
+#[derive(Clone, Default)]
+pub(crate) struct MediaDirsState {
+    pub(crate) delete_media_service_factory: Option<DeleteMediaServiceFactory>,
+}
+
+pub(crate) fn router(state: MediaDirsState) -> Router {
+    Router::new()
+        .route("/api/media-dirs", get(list_media_dirs))
+        .route("/api/media-dirs/delete", post(delete_media_dirs))
+        .with_state(state)
+}
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct ListMediaDirsQuery {
@@ -77,10 +91,14 @@ pub(super) struct DeleteMediaDirItemRequest {
 }
 
 pub(super) async fn list_media_dirs(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<MediaDirsState>,
     Query(query): Query<ListMediaDirsQuery>,
 ) -> Response {
-    let Some(svc) = ctx.snapshot_delete_media_service() else {
+    let Some(svc) = state
+        .delete_media_service_factory
+        .as_ref()
+        .map(|factory| factory())
+    else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "delete media service not available",
@@ -115,10 +133,14 @@ pub(super) async fn list_media_dirs(
 }
 
 pub(super) async fn delete_media_dirs(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<MediaDirsState>,
     axum::Json(body): axum::Json<DeleteMediaDirsRequest>,
 ) -> Response {
-    let Some(svc) = ctx.snapshot_delete_media_service() else {
+    let Some(svc) = state
+        .delete_media_service_factory
+        .as_ref()
+        .map(|factory| factory())
+    else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "delete media service not available",

@@ -8,7 +8,6 @@ use tower::ServiceExt;
 use crate::{
     application::{
         delete_media::DeleteMediaService,
-        file_index::FileIndexService,
         library_locks::LibraryLockCoordinator,
         ports::{
             CommitLibraryFileInput, DriveFileUpsert, DriveRegistry, EpisodeSlotInput, FileStore,
@@ -22,13 +21,11 @@ use crate::{
         share::FileHash,
     },
     error::AppResult,
-    infrastructure::repo::{
-        file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
-        media_library::SeaOrmMediaLibraryRepository,
-    },
-    interface::http::console::ConsoleContext,
+    infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     migration::{Migrator, MigratorTrait},
 };
+
+use super::{MediaDirsState, router};
 
 #[derive(Clone, Default)]
 struct FakeLibraryGateway {
@@ -339,11 +336,9 @@ async fn setup_with_seeded_db() -> TestSetup {
         Arc::new(notifier.clone()) as Arc<dyn LibraryUpdateNotifier>,
     );
 
-    let repo = SeaOrmImportRecordRepository::new(db.clone());
-    let file_service = FileIndexService::new(SeaOrmFileIndexRepository::new(db.clone()));
-    let router = crate::interface::http::console::new_router(
-        ConsoleContext::new_with_delete_media(repo, file_service, service),
-    );
+    let router = router(MediaDirsState {
+        delete_media_service_factory: Some(Arc::new(move || service.clone())),
+    });
 
     TestSetup {
         db,
@@ -371,26 +366,14 @@ async fn json_body(response: Response) -> serde_json::Value {
 
 #[tokio::test]
 async fn list_without_service_returns_503() {
-    let db = fresh_db().await;
-    let repo = SeaOrmImportRecordRepository::new(db.clone());
-    let file_service = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
-    let router = crate::interface::http::console::new_router(ConsoleContext::new_without_import(
-        repo,
-        file_service,
-    ));
+    let router = router(MediaDirsState::default());
     let response = router.oneshot(request("/api/media-dirs")).await.unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]
 async fn delete_without_service_returns_503() {
-    let db = fresh_db().await;
-    let repo = SeaOrmImportRecordRepository::new(db.clone());
-    let file_service = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
-    let router = crate::interface::http::console::new_router(ConsoleContext::new_without_import(
-        repo,
-        file_service,
-    ));
+    let router = router(MediaDirsState::default());
     let response = router
         .oneshot(
             axum::http::Request::builder()

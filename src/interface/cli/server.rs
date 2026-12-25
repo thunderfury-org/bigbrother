@@ -8,7 +8,10 @@ use crate::{
         import::MediaImporterHandle,
         integration_check::IntegrationCheckService,
         media_source_observation::ProcessObservationService,
-        ports::{CommunityCatalogHandle, DriveRegistryHandle, MediaLibraryRepo},
+        ports::{
+            CommunityCatalogHandle, DriveRegistryHandle, ImportRecordRepo, MediaLibraryRepo,
+            SubscriptionRepo,
+        },
         recorded_import::RecordedImportService,
     },
     error::{AppError, AppResult},
@@ -27,7 +30,7 @@ use crate::{
     interface::{
         config_coordinator::{ConfigCoordinator, ConfigReloadHandler, EditableSection},
         http,
-        http::console::{self, ConsoleContext},
+        http::console::{self, ConsoleDeps},
         http::media::{self, MediaServerContext},
         library_sync::LibrarySyncController,
         runtime::{MediaDownloadUrlService, ObservationProcessor},
@@ -365,25 +368,29 @@ async fn run_with_shutdown_ctx(
             })
         }));
         let integration_check = IntegrationCheckService::new(integration_probe);
+        let recorded_import = Arc::new(RecordedImportService::new(repo.clone()));
+        let import_record_repo: ImportRecordRepo = Arc::new(repo);
+        let subscription_repo: SubscriptionRepo = Arc::new(subscription_repo);
         (
             Some(config.get_console_config().get_addr()),
-            Some(console::new_router(ConsoleContext::new(
-                repo,
+            Some(console::new_router(ConsoleDeps {
+                import_record_repo,
                 file_index_service,
                 import_pipeline_factory,
+                recorded_import,
                 subscription_service,
                 subscription_repo,
-                delete_media_factory,
+                delete_media_service_factory: delete_media_factory,
                 community_catalog_factory,
-                Arc::new(ctx.share_resolver()),
-                library_sync_controller,
+                share_resolver: Arc::new(ctx.share_resolver()),
+                library_sync: library_sync_controller,
                 media_library_repo,
                 drive_registry_factory,
-                Arc::new(download_url_service),
+                download_url_service: Arc::new(download_url_service),
                 config_coordinator,
                 drive_auth,
                 integration_check,
-            ))),
+            })),
         )
     } else {
         (None, None)

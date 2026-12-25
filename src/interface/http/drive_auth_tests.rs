@@ -15,7 +15,6 @@ use tower::ServiceExt;
 use crate::{
     application::{
         drive_auth::DriveAuthorizationService,
-        file_index::FileIndexService,
         ports::{
             DriveAuthGateway, DriveAuthInspection, DriveAuthSession, DriveAuthSessionHandle,
             DriveAuthTokenSnapshot, DriveAuthVerifyOutput, DriveQrAuthMode, DriveQrPollOutcome,
@@ -23,12 +22,9 @@ use crate::{
         },
     },
     error::{AppError, AppResult},
-    infrastructure::repo::{
-        file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
-    },
-    interface::http::console::{ConsoleContext, new_router},
-    migration::{Migrator, MigratorTrait},
 };
+
+use super::{DriveAuthState, router};
 
 #[derive(Default)]
 struct FakeGatewayState {
@@ -209,17 +205,9 @@ impl DriveAuthGateway for FakeDriveAuthGateway {
 }
 
 async fn setup_router(service: Option<DriveAuthorizationService>) -> Router {
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
-    let repo = SeaOrmImportRecordRepository::new(db.clone());
-    let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
-    let ctx = match service {
-        Some(svc) => ConsoleContext::new_with_drive_auth(repo, files, svc),
-        None => ConsoleContext::new_without_import(repo, files),
-    };
-    new_router(ctx)
+    router(DriveAuthState {
+        drive_auth: service,
+    })
 }
 
 async fn send(router: &Router, method: &str, uri: &str) -> (StatusCode, String) {

@@ -1,20 +1,40 @@
 use axum::{
+    Router,
     extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
+    routing::post,
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::{
     application::{
-        integration_check::{IntegrationCheckFailure, IntegrationCheckOutcome},
+        integration_check::{
+            IntegrationCheckFailure, IntegrationCheckOutcome, IntegrationCheckService,
+        },
         ports::{IntegrationProbeDetails, IntegrationTarget},
     },
     error::AppError,
 };
 
-use super::console::{ConsoleContext, app_error_status, json_response};
+use super::console::{app_error_status, json_response};
+
+#[derive(Clone, Default)]
+pub(crate) struct IntegrationCheckState {
+    pub(crate) integration_check: Option<IntegrationCheckService>,
+}
+
+pub(crate) fn router(state: IntegrationCheckState) -> Router {
+    Router::new()
+        .route("/api/sources/sites/{site_id}/test", post(test_source_site))
+        .route(
+            "/api/notifications/{channel_id}/test",
+            post(test_notification_channel),
+        )
+        .route("/api/integrations/{target}/test", post(test_integration))
+        .with_state(state)
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,10 +67,10 @@ impl From<&IntegrationCheckOutcome> for IntegrationCheckView {
 }
 
 pub(super) async fn test_integration(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<IntegrationCheckState>,
     Path(target): Path<String>,
 ) -> Response {
-    let Some(service) = ctx.integration_check.as_ref() else {
+    let Some(service) = state.integration_check.as_ref() else {
         return unavailable();
     };
 
@@ -68,20 +88,20 @@ pub(super) async fn test_integration(
 }
 
 pub(super) async fn test_source_site(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<IntegrationCheckState>,
     Path(site_id): Path<String>,
 ) -> Response {
-    let Some(service) = ctx.integration_check.as_ref() else {
+    let Some(service) = state.integration_check.as_ref() else {
         return unavailable();
     };
     run_integration_check(service, IntegrationTarget::SourceSite { site_id }).await
 }
 
 pub(super) async fn test_notification_channel(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<IntegrationCheckState>,
     Path(channel_id): Path<String>,
 ) -> Response {
-    let Some(service) = ctx.integration_check.as_ref() else {
+    let Some(service) = state.integration_check.as_ref() else {
         return unavailable();
     };
     run_integration_check(

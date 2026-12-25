@@ -1,16 +1,47 @@
+use std::sync::Arc;
+
 use axum::{
+    Router,
     extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
+    routing::{delete, get, post},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    application::{ports::SubscriptionCreateInput, subscription::manage::SubscriptionCandidate},
+    application::{
+        file_index::FileIndexService,
+        ports::{SubscriptionCreateInput, SubscriptionRepo},
+        recorded_import::RecordedImportService,
+        subscription::manage::SubscriptionCandidate,
+    },
     domain::subscription::SubscriptionMediaType,
+    interface::runtime::SubscriptionService,
 };
 
-use super::console::{ConsoleContext, app_error_to_response, json_response};
+use super::console::{ImportPipelineFactory, app_error_to_response, json_response};
+
+#[derive(Clone)]
+pub(crate) struct SubscriptionsState {
+    pub(crate) subscription_service: Option<Arc<SubscriptionService>>,
+    pub(crate) subscription_repo: Option<SubscriptionRepo>,
+    pub(crate) file_index_service: Arc<FileIndexService>,
+    pub(crate) import_pipeline_factory: Option<ImportPipelineFactory>,
+    pub(crate) recorded_import: Option<Arc<RecordedImportService>>,
+}
+
+pub(crate) fn router(state: SubscriptionsState) -> Router {
+    Router::new()
+        .route(
+            "/api/subscriptions",
+            get(list_subscriptions).post(create_subscription),
+        )
+        .route("/api/subscriptions/candidates", get(search_candidates))
+        .route("/api/subscriptions/{id}", delete(delete_subscription))
+        .route("/api/subscriptions/{id}/rescan", post(rescan_subscription))
+        .with_state(state)
+}
 
 #[derive(Deserialize)]
 pub(super) struct CandidatesQuery {
@@ -71,8 +102,8 @@ struct CreateSubscriptionResponse {
     id: i64,
 }
 
-pub(super) async fn list_subscriptions(State(ctx): State<ConsoleContext>) -> Response {
-    let Some(svc) = ctx.subscription_service.as_ref() else {
+pub(super) async fn list_subscriptions(State(state): State<SubscriptionsState>) -> Response {
+    let Some(svc) = state.subscription_service.as_ref() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "subscription service not available",
@@ -103,10 +134,10 @@ pub(super) async fn list_subscriptions(State(ctx): State<ConsoleContext>) -> Res
 }
 
 pub(super) async fn search_candidates(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<SubscriptionsState>,
     Query(query): Query<CandidatesQuery>,
 ) -> Response {
-    let Some(svc) = ctx.subscription_service.as_ref() else {
+    let Some(svc) = state.subscription_service.as_ref() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "subscription service not available",
@@ -135,10 +166,10 @@ fn candidate_to_json(c: SubscriptionCandidate) -> CandidateItem {
 }
 
 pub(super) async fn create_subscription(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<SubscriptionsState>,
     axum::Json(body): axum::Json<CreateSubscriptionRequest>,
 ) -> Response {
-    let Some(svc) = ctx.subscription_service.as_ref() else {
+    let Some(svc) = state.subscription_service.as_ref() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "subscription service not available",
@@ -171,10 +202,10 @@ pub(super) async fn create_subscription(
 }
 
 pub(super) async fn delete_subscription(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<SubscriptionsState>,
     Path(id): Path<i64>,
 ) -> Response {
-    let Some(svc) = ctx.subscription_service.as_ref() else {
+    let Some(svc) = state.subscription_service.as_ref() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "subscription service not available",
@@ -188,13 +219,15 @@ pub(super) async fn delete_subscription(
 }
 
 pub(super) async fn rescan_subscription(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<SubscriptionsState>,
     Path(id): Path<i64>,
 ) -> Response {
-    let Some((((identify_service, import_service), recorded_import), sub_repo)) = ctx
-        .snapshot_import_pipeline()
-        .zip(ctx.recorded_import.as_ref())
-        .zip(ctx.subscription_repo.as_ref())
+    let Some((((identify_service, import_service), recorded_import), sub_repo)) = state
+        .import_pipeline_factory
+        .as_ref()
+        .map(|factory| factory())
+        .zip(state.recorded_import.as_ref())
+        .zip(state.subscription_repo.as_ref())
     else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -206,7 +239,7 @@ pub(super) async fn rescan_subscription(
     match crate::application::subscription::rescan::rescan_subscription(
         id,
         sub_repo.as_ref(),
-        ctx.file_index_service.as_ref(),
+        state.file_index_service.as_ref(),
         &identify_service,
         import_service.as_ref(),
         recorded_import,

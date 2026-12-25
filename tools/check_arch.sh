@@ -51,7 +51,6 @@ LEGACY_INLINE_TEST_ALLOWLIST=(
     "src/infrastructure/repo/file_index.rs"
     "src/infrastructure/repo/import_record.rs"
     "src/interface/cli/telegram_export.rs"
-    "src/interface/http/console.rs"
     "src/interface/http/emby_proxy.rs"
     "src/interface/telegram/file_index.rs"
 )

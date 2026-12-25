@@ -1,8 +1,10 @@
 use axum::{
+    Router,
     body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
+    routing::{delete, get, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -21,7 +23,46 @@ use crate::{
     error::AppError,
 };
 
-use super::console::{ConsoleContext, app_error_to_response, json_response};
+use super::console::{
+    DeleteMediaServiceFactory, LibraryWorkbenchDeps, app_error_to_response, json_response,
+};
+
+#[derive(Clone, Default)]
+pub(crate) struct LibraryWorkbenchState {
+    pub(crate) workbench: LibraryWorkbenchDeps,
+    pub(crate) delete_media_service_factory: Option<DeleteMediaServiceFactory>,
+}
+
+pub(crate) fn router(state: LibraryWorkbenchState) -> Router {
+    Router::new()
+        .route("/api/library/items", get(list_library_items))
+        .route(
+            "/api/library/items/{id}",
+            get(get_library_item_detail).delete(delete_library_item),
+        )
+        .route(
+            "/api/library/items/{id}/seasons/{season_number}",
+            delete(delete_library_season),
+        )
+        .route(
+            "/api/library/items/{id}/seasons/{season_number}/episodes/{episode_number}",
+            delete(delete_library_episode),
+        )
+        .route("/api/library/anomalies", get(get_library_anomalies))
+        .route(
+            "/api/library/anomalies/orphans/{drive_file_id}/cleanup",
+            post(cleanup_orphan_drive_file),
+        )
+        .route(
+            "/api/library/anomalies/shadowed/{drive_file_id}",
+            delete(delete_shadowed_drive_file),
+        )
+        .route(
+            "/api/library/files/{library_file_id}/probe",
+            post(probe_library_file),
+        )
+        .with_state(state)
+}
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct ListLibraryItemsQuery {
@@ -232,10 +273,10 @@ struct PlaybackProbeResultJson {
 }
 
 pub(super) async fn list_library_items(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<LibraryWorkbenchState>,
     Query(query): Query<ListLibraryItemsQuery>,
 ) -> Response {
-    let Some((workbench, _)) = ctx.snapshot_media_library_workbench() else {
+    let Some((workbench, _)) = state.workbench.snapshot() else {
         return workbench_unavailable();
     };
 
@@ -298,10 +339,10 @@ pub(super) async fn list_library_items(
 }
 
 pub(super) async fn get_library_item_detail(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<LibraryWorkbenchState>,
     Path(id): Path<i64>,
 ) -> Response {
-    let Some((workbench, strm_download_url)) = ctx.snapshot_media_library_workbench() else {
+    let Some((workbench, strm_download_url)) = state.workbench.snapshot() else {
         return workbench_unavailable();
     };
     match workbench.get_item_detail(id, &strm_download_url).await {
@@ -312,10 +353,14 @@ pub(super) async fn get_library_item_detail(
 }
 
 pub(super) async fn delete_library_item(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<LibraryWorkbenchState>,
     Path(id): Path<i64>,
 ) -> Response {
-    let Some(svc) = ctx.snapshot_delete_media_service() else {
+    let Some(svc) = state
+        .delete_media_service_factory
+        .as_ref()
+        .map(|factory| factory())
+    else {
         return delete_unavailable();
     };
     let target = DeleteMediaTarget::MediaItemId {
@@ -329,10 +374,14 @@ pub(super) async fn delete_library_item(
 }
 
 pub(super) async fn delete_library_season(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<LibraryWorkbenchState>,
     Path((id, season_number)): Path<(i64, u32)>,
 ) -> Response {
-    let Some(svc) = ctx.snapshot_delete_media_service() else {
+    let Some(svc) = state
+        .delete_media_service_factory
+        .as_ref()
+        .map(|factory| factory())
+    else {
         return delete_unavailable();
     };
     let target = DeleteMediaTarget::Season {
@@ -346,10 +395,14 @@ pub(super) async fn delete_library_season(
 }
 
 pub(super) async fn delete_library_episode(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<LibraryWorkbenchState>,
     Path((id, season_number, episode_number)): Path<(i64, u32, u32)>,
 ) -> Response {
-    let Some(svc) = ctx.snapshot_delete_media_service() else {
+    let Some(svc) = state
+        .delete_media_service_factory
+        .as_ref()
+        .map(|factory| factory())
+    else {
         return delete_unavailable();
     };
     let target = DeleteMediaTarget::Episode {
@@ -363,8 +416,8 @@ pub(super) async fn delete_library_episode(
     }
 }
 
-pub(super) async fn get_library_anomalies(State(ctx): State<ConsoleContext>) -> Response {
-    let Some((workbench, _)) = ctx.snapshot_media_library_workbench() else {
+pub(super) async fn get_library_anomalies(State(state): State<LibraryWorkbenchState>) -> Response {
+    let Some((workbench, _)) = state.workbench.snapshot() else {
         return workbench_unavailable();
     };
     match workbench.list_anomalies().await {
@@ -374,11 +427,15 @@ pub(super) async fn get_library_anomalies(State(ctx): State<ConsoleContext>) -> 
 }
 
 pub(super) async fn cleanup_orphan_drive_file(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<LibraryWorkbenchState>,
     Path(drive_file_id): Path<i64>,
     body: Bytes,
 ) -> Response {
-    let Some(svc) = ctx.snapshot_delete_media_service() else {
+    let Some(svc) = state
+        .delete_media_service_factory
+        .as_ref()
+        .map(|factory| factory())
+    else {
         return delete_unavailable();
     };
     let req = if body.is_empty() {
@@ -404,10 +461,14 @@ pub(super) async fn cleanup_orphan_drive_file(
 }
 
 pub(super) async fn delete_shadowed_drive_file(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<LibraryWorkbenchState>,
     Path(drive_file_id): Path<i64>,
 ) -> Response {
-    let Some(svc) = ctx.snapshot_delete_media_service() else {
+    let Some(svc) = state
+        .delete_media_service_factory
+        .as_ref()
+        .map(|factory| factory())
+    else {
         return delete_unavailable();
     };
     match svc.delete_shadowed_drive_file(drive_file_id).await {
@@ -417,12 +478,12 @@ pub(super) async fn delete_shadowed_drive_file(
 }
 
 pub(super) async fn probe_library_file(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<LibraryWorkbenchState>,
     Path(library_file_id): Path<i64>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some((workbench, _)) = ctx.snapshot_media_library_workbench() else {
+    let Some((workbench, _)) = state.workbench.snapshot() else {
         return workbench_unavailable();
     };
     let body_req = if body.is_empty() {

@@ -2,25 +2,21 @@ use std::{
     fs,
     path::{Path, PathBuf},
     str::FromStr,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use axum::{Router, body::to_bytes, http::StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::{
-    application::file_index::FileIndexService,
-    infrastructure::repo::{
-        file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
-    },
-    interface::{
-        cli::config::Manager as ConfigManager,
-        config_coordinator::ConfigCoordinator,
-        http::console::{ConsoleContext, new_router},
-    },
-    migration::{Migrator, MigratorTrait},
+use crate::interface::{
+    cli::config::Manager as ConfigManager, config_coordinator::ConfigCoordinator,
 };
+
+use super::{ConfigState, router};
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -63,22 +59,13 @@ impl Drop for TempDataDir {
     }
 }
 
-async fn fresh_db() -> sea_orm::DatabaseConnection {
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
-    db
-}
-
 async fn router_for_dir(dir: &TempDataDir) -> Router {
-    let db = fresh_db().await;
-    let repo = SeaOrmImportRecordRepository::new(db.clone());
-    let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
     let manager = ConfigManager::from_str(dir.path().to_str().unwrap()).unwrap();
     let coordinator =
         ConfigCoordinator::new(manager.config_file_path(), manager.app_config().clone());
-    new_router(ConsoleContext::new_with_config(repo, files, coordinator))
+    router(ConfigState {
+        config_coordinator: Some(Arc::new(coordinator)),
+    })
 }
 
 fn req(method: &str, uri: &str) -> axum::http::Request<axum::body::Body> {
@@ -105,10 +92,7 @@ async fn body_text(response: axum::http::Response<axum::body::Body>) -> String {
 
 #[tokio::test]
 async fn config_endpoints_return_503_when_coordinator_is_absent() {
-    let db = fresh_db().await;
-    let repo = SeaOrmImportRecordRepository::new(db.clone());
-    let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
-    let router = new_router(ConsoleContext::new_without_import(repo, files));
+    let router = router(ConfigState::default());
 
     for (method, uri, body) in [
         ("GET", "/api/config", None),

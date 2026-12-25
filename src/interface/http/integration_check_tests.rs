@@ -7,19 +7,15 @@ use tower::ServiceExt;
 
 use crate::{
     application::{
-        file_index::FileIndexService,
         integration_check::IntegrationCheckService,
         ports::{
             IntegrationProbe, IntegrationProbeDetails, IntegrationProbeSuccess, IntegrationTarget,
         },
     },
     error::{AppError, AppResult},
-    infrastructure::repo::{
-        file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
-    },
-    interface::http::console::{ConsoleContext, new_router},
-    migration::{Migrator, MigratorTrait},
 };
+
+use super::{IntegrationCheckState, router};
 
 #[derive(Default)]
 struct StubProbeState {
@@ -55,17 +51,9 @@ impl IntegrationProbe for StubProbe {
 }
 
 async fn setup_router(service: Option<IntegrationCheckService>) -> Router {
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
-    let repo = SeaOrmImportRecordRepository::new(db.clone());
-    let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
-    let ctx = match service {
-        Some(svc) => ConsoleContext::new_with_integration_check(repo, files, svc),
-        None => ConsoleContext::new_without_import(repo, files),
-    };
-    new_router(ctx)
+    router(IntegrationCheckState {
+        integration_check: service,
+    })
 }
 
 async fn post_path(router: &Router, uri: &str) -> (StatusCode, String) {

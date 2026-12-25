@@ -1,15 +1,20 @@
 use axum::{
+    Router,
     body::Bytes,
     extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
+    routing::{get, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     application::{
-        drive_auth::{DriveAuthFailure, DriveAuthLastCheck, DriveAuthStatus, DriveQrPollResult},
+        drive_auth::{
+            DriveAuthFailure, DriveAuthLastCheck, DriveAuthStatus, DriveAuthorizationService,
+            DriveQrPollResult,
+        },
         ports::{
             DriveAuthAction, DriveAuthorizationState, DriveQrAuthMode, DriveQrPollOutcome,
             DriveQrSessionStart,
@@ -18,7 +23,35 @@ use crate::{
     error::AppError,
 };
 
-use super::console::{ConsoleContext, app_error_status, json_response};
+use super::console::{app_error_status, json_response};
+
+#[derive(Clone, Default)]
+pub(crate) struct DriveAuthState {
+    pub(crate) drive_auth: Option<DriveAuthorizationService>,
+}
+
+pub(crate) fn router(state: DriveAuthState) -> Router {
+    Router::new()
+        .route("/api/drives/{drive_id}/auth", get(get_drive_auth_status))
+        .route("/api/drives/{drive_id}/auth/test", post(test_drive_auth))
+        .route(
+            "/api/drives/{drive_id}/auth/reauthorize",
+            post(reauthorize_drive_auth),
+        )
+        .route(
+            "/api/drives/{drive_id}/auth/cache/clear",
+            post(clear_drive_auth_cache),
+        )
+        .route(
+            "/api/drives/{drive_id}/auth/qrcode",
+            post(start_drive_qr_auth),
+        )
+        .route(
+            "/api/drives/{drive_id}/auth/qrcode/{session_id}",
+            get(poll_drive_qr_auth),
+        )
+        .with_state(state)
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,10 +126,10 @@ impl From<&DriveAuthStatus> for DriveAuthStatusView {
 }
 
 pub(super) async fn get_drive_auth_status(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<DriveAuthState>,
     Path(drive_id): Path<String>,
 ) -> Response {
-    let Some(service) = ctx.drive_auth.as_ref() else {
+    let Some(service) = state.drive_auth.as_ref() else {
         return unavailable();
     };
     match service.status(&drive_id).await {
@@ -106,10 +139,10 @@ pub(super) async fn get_drive_auth_status(
 }
 
 pub(super) async fn test_drive_auth(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<DriveAuthState>,
     Path(drive_id): Path<String>,
 ) -> Response {
-    let Some(service) = ctx.drive_auth.as_ref() else {
+    let Some(service) = state.drive_auth.as_ref() else {
         return unavailable();
     };
     match service.test_connection(&drive_id).await {
@@ -119,10 +152,10 @@ pub(super) async fn test_drive_auth(
 }
 
 pub(super) async fn reauthorize_drive_auth(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<DriveAuthState>,
     Path(drive_id): Path<String>,
 ) -> Response {
-    let Some(service) = ctx.drive_auth.as_ref() else {
+    let Some(service) = state.drive_auth.as_ref() else {
         return unavailable();
     };
     match service.force_reauthorize(&drive_id).await {
@@ -261,10 +294,10 @@ impl From<&DriveQrPollResult> for DriveQrPollView {
 }
 
 pub(super) async fn clear_drive_auth_cache(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<DriveAuthState>,
     Path(drive_id): Path<String>,
 ) -> Response {
-    let Some(service) = ctx.drive_auth.as_ref() else {
+    let Some(service) = state.drive_auth.as_ref() else {
         return unavailable();
     };
     match service.clear_cache(&drive_id).await {
@@ -274,11 +307,11 @@ pub(super) async fn clear_drive_auth_cache(
 }
 
 pub(super) async fn start_drive_qr_auth(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<DriveAuthState>,
     Path(drive_id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let Some(service) = ctx.drive_auth.as_ref() else {
+    let Some(service) = state.drive_auth.as_ref() else {
         return unavailable();
     };
     let req: StartDriveQrAuthRequest = if body.iter().all(|b| b.is_ascii_whitespace()) {
@@ -300,10 +333,10 @@ pub(super) async fn start_drive_qr_auth(
 }
 
 pub(super) async fn poll_drive_qr_auth(
-    State(ctx): State<ConsoleContext>,
+    State(state): State<DriveAuthState>,
     Path((drive_id, session_id)): Path<(String, String)>,
 ) -> Response {
-    let Some(service) = ctx.drive_auth.as_ref() else {
+    let Some(service) = state.drive_auth.as_ref() else {
         return unavailable();
     };
     match service.poll_qr_auth(&drive_id, &session_id).await {
