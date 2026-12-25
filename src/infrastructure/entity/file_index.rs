@@ -6,16 +6,14 @@ use sea_orm::{
     QueryOrder, TransactionSession, TransactionTrait,
 };
 
-use crate::{
-    application::{
-        file_index::{description_hash, location_hash},
-        ports::{FileIndexRecordInput, FileLocationRecord, FileSearchRecord},
-    },
-    infrastructure::{
-        db::begin_write_transaction,
-        entity::model::{file_description, file_index, file_location, file_location_description},
-        error_conversions::map_db_err,
-    },
+use crate::infrastructure::{
+    db::begin_write_transaction,
+    entity::model::{file_description, file_index, file_location, file_location_description},
+    error_conversions::map_db_err,
+};
+use bigbrother_application::{
+    file_index::index::{description_hash, location_hash},
+    ports::{FileIndexRecordInput, FileLocationRecord, FileSearchRecord},
 };
 use bigbrother_domain::error::{AppError, AppResult};
 

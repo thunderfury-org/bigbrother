@@ -7,27 +7,25 @@ use sea_orm::{
 };
 
 use super::{SeaOrmMediaLibraryRepository, queries::SQLITE_IN_CHUNK_SIZE};
-use crate::{
-    application::ports::{
-        CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
-        DriveFileSyncState, DriveFileUpsert, DriveSyncStateRecord, DriveSyncStateUpsert,
-        LibraryFileWithDriveRecord, MediaItemUpsert, OrphanMediaItemLink, ReconcileInventoryResult,
-        ShadowedDriveFileLink,
-    },
-    infrastructure::{
-        db::begin_write_transaction,
-        entity::{
-            media_library::{
-                drive_file_active_model, drive_file_to_record, drive_sync_state_active_model,
-                drive_sync_state_to_record, escape_like_pattern, library_file_to_record,
-                map_db_err, media_item_to_record, to_i32, to_u32,
-            },
-            model::{
-                drive_file, drive_sync_state, library_file, media_episode, media_item, media_season,
-            },
+use crate::infrastructure::{
+    db::begin_write_transaction,
+    entity::{
+        media_library::{
+            drive_file_active_model, drive_file_to_record, drive_sync_state_active_model,
+            drive_sync_state_to_record, escape_like_pattern, library_file_to_record, map_db_err,
+            media_item_to_record, to_i32, to_u32,
         },
-        error_conversions::map_db_err as map_raw_db_err,
+        model::{
+            drive_file, drive_sync_state, library_file, media_episode, media_item, media_season,
+        },
     },
+    error_conversions::map_db_err as map_raw_db_err,
+};
+use bigbrother_application::ports::{
+    CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
+    DriveFileSyncState, DriveFileUpsert, DriveSyncStateRecord, DriveSyncStateUpsert,
+    LibraryFileWithDriveRecord, MediaItemUpsert, OrphanMediaItemLink, ReconcileInventoryResult,
+    ShadowedDriveFileLink,
 };
 use bigbrother_domain::{
     error::{AppError, AppResult},
@@ -959,7 +957,7 @@ fn build_library_file_active_model(
     media_item_id: i64,
     media_episode_id: Option<i64>,
     drive_model: &drive_file::Model,
-    meta: &crate::application::ports::LibraryFileMetadataInput,
+    meta: &bigbrother_application::ports::LibraryFileMetadataInput,
     now: DateTime<Utc>,
 ) -> library_file::ActiveModel {
     let mut active: library_file::ActiveModel = match existing {

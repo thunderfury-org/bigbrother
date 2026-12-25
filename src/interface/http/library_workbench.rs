@@ -9,9 +9,9 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::application::{
-    delete_media::{DeleteMediaTarget, MediaDriveBadge},
-    media_library::{
+use bigbrother_application::{
+    library::delete_media::{DeleteMediaTarget, MediaDriveBadge},
+    library::media_library::{
         CatalogAnomalyFilter, CatalogItemSummary, CatalogPage, CatalogQuery, CatalogSort,
         CatalogSummaryCounts, LibraryAnomaliesView, LibraryFileDetailView, MediaEpisodeDetailView,
         MediaItemDetailView, MediaSeasonDetailView, OrphanedDriveFileView, PlaybackProbeResult,

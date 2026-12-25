@@ -1,9 +1,6 @@
 use tracing::{info, warn};
 
 use crate::{
-    application::media_source_observation::{MediaSourceObservation, ObservationNotice},
-    application::ports::MessageSender,
-    interface::import::{source_for_fslink, source_for_share_url, source_for_telegram_document},
     interface::runtime::{NotifyService, ObservationProcessor, ShareResolverRuntimeService},
     interface::telegram::{
         TelegramDocumentStage, TelegramRuntimeHandle,
@@ -11,6 +8,13 @@ use crate::{
         file_index::{MediaSource, ProcessMediaSources, send_import_error, send_import_results},
     },
 };
+use bigbrother_application::import::media_source_observation::{
+    MediaSourceObservation, ObservationNotice,
+};
+use bigbrother_application::ops::import_summary::{
+    source_for_fslink, source_for_share_url, source_for_telegram_document,
+};
+use bigbrother_application::ports::MessageSender;
 use bigbrother_domain::{
     error::{AppError, AppResult},
     import_record::ImportSource,
@@ -134,7 +138,7 @@ fn error_prefix(source: &MediaSource) -> &'static str {
 }
 
 async fn fetch_raw_files(
-    resolver: &dyn crate::application::ports::ShareResolver,
+    resolver: &dyn bigbrother_application::ports::ShareResolver,
     stage: &TelegramDocumentStage,
     bot: Option<&teloxide::Bot>,
     source: &MediaSource,
@@ -150,7 +154,7 @@ async fn fetch_raw_files(
 }
 
 async fn resolve_share_url_raw_files(
-    resolver: &dyn crate::application::ports::ShareResolver,
+    resolver: &dyn bigbrother_application::ports::ShareResolver,
     raw_url: &str,
 ) -> AppResult<Vec<RawFile>> {
     resolver

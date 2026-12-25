@@ -1,6 +1,5 @@
 use clap::Parser;
 
-mod application;
 mod infrastructure;
 mod interface;
 mod migration;

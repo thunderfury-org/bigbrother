@@ -12,7 +12,6 @@ use wiremock::{
 
 use super::{NotificationDeliveryContext, on_send_telegram_message};
 use crate::{
-    application::ports::{Event, Message},
     infrastructure::{event::store::SeaOrmEventStore, event_bus::EventBus},
     interface::{
         cli::config::{
@@ -25,6 +24,7 @@ use crate::{
     },
     migration::{Migrator, MigratorTrait},
 };
+use bigbrother_application::ports::{Event, Message};
 
 async fn test_bus() -> (EventBus, SeaOrmEventStore) {
     let mut options = ConnectOptions::new("sqlite::memory:");

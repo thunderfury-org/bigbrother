@@ -7,7 +7,7 @@ use wiremock::{
 };
 
 use super::QuarkLibraryGateway;
-use crate::application::ports::{
+use bigbrother_application::ports::{
     DownloadUrlRequest, DownloadUrlSource, LibraryGateway, ShareSaveFileRequest,
 };
 use bigbrother_clients::quark::{QuarkBaseUrls, QuarkDriveClient, encode_share_file_token};

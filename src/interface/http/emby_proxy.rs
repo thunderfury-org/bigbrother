@@ -12,14 +12,12 @@ use futures::future::BoxFuture;
 use reqwest::Url;
 use tracing::{error, info, warn};
 
-use crate::{
-    application::emby_proxy::BigbrotherStrmMatcher,
-    interface::{
-        cli::config::AppConfig,
-        config_coordinator::{ConfigReloadHandler, EditableSection},
-        runtime::MediaDownloadUrlService,
-    },
+use crate::interface::{
+    cli::config::AppConfig,
+    config_coordinator::{ConfigReloadHandler, EditableSection},
+    runtime::MediaDownloadUrlService,
 };
+use bigbrother_application::playback::emby_proxy::BigbrotherStrmMatcher;
 use bigbrother_domain::{
     error::{AppError, AppResult},
     library::StrmTarget,
@@ -270,11 +268,13 @@ async fn proxy_video_stream(
     .await
     {
         Ok(item_json) => {
-            if let Some(target) = crate::application::emby_proxy::playback_target_for_media_source(
-                &item_json,
-                media_source_id.as_str(),
-                &ctx.matcher,
-            ) {
+            if let Some(target) =
+                bigbrother_application::playback::emby_proxy::playback_target_for_media_source(
+                    &item_json,
+                    media_source_id.as_str(),
+                    &ctx.matcher,
+                )
+            {
                 let user_agent = headers
                     .get(axum::http::header::USER_AGENT)
                     .and_then(|value| value.to_str().ok())
@@ -360,7 +360,7 @@ async fn proxy_playback_info(
                 return build_response(status, response_headers, response_body);
             };
 
-            if !crate::application::emby_proxy::rewrite_playback_info(
+            if !bigbrother_application::playback::emby_proxy::rewrite_playback_info(
                 &mut json,
                 item_id,
                 &ctx.matcher,

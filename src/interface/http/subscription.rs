@@ -9,14 +9,12 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    application::{
-        file_index::FileIndexService,
-        ports::{SubscriptionCreateInput, SubscriptionRepo},
-        recorded_import::RecordedImportService,
-        subscription::manage::SubscriptionCandidate,
-    },
-    interface::runtime::SubscriptionService,
+use crate::interface::runtime::SubscriptionService;
+use bigbrother_application::{
+    file_index::index::FileIndexService,
+    import::recorded_import::RecordedImportService,
+    ports::{SubscriptionCreateInput, SubscriptionRepo},
+    subscription::manage::SubscriptionCandidate,
 };
 use bigbrother_domain::subscription::SubscriptionMediaType;
 
@@ -236,7 +234,7 @@ pub(super) async fn rescan_subscription(
             .into_response();
     };
 
-    match crate::application::subscription::rescan::rescan_subscription(
+    match bigbrother_application::subscription::rescan::rescan_subscription(
         id,
         sub_repo.as_ref(),
         state.file_index_service.as_ref(),

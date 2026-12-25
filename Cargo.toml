@@ -18,6 +18,7 @@ strip = true
 
 [dependencies]
 bigbrother-domain = { path = "crates/domain" }
+bigbrother-application = { path = "crates/application" }
 bigbrother-clients = { path = "crates/clients" }
 bigbrother-web-assets = { path = "crates/web-assets" }
 axum = "0.8"
@@ -69,5 +70,6 @@ qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 
 [dev-dependencies]
 bigbrother-domain = { path = "crates/domain", features = ["test-support"] }
+bigbrother-application = { path = "crates/application", features = ["test-support"] }
 bigbrother-clients = { path = "crates/clients", features = ["test-support"] }
 wiremock = "0.6"

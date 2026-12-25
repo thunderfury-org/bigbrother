@@ -3,7 +3,8 @@ use std::{future::Future, time::Duration};
 use tokio::time::sleep;
 use tracing::error;
 
-use crate::{application::ports::Event, infrastructure::event::store::SeaOrmEventStore};
+use crate::infrastructure::event::store::SeaOrmEventStore;
+use bigbrother_application::ports::Event;
 use bigbrother_domain::error::AppResult;
 
 #[derive(Clone)]

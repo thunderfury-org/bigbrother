@@ -1,12 +1,10 @@
 use sea_orm::{ActiveModelTrait, ActiveValue, ColumnTrait, EntityTrait, QueryFilter};
 
-use crate::{
-    application::{file_index::description_hash, ports::TitleExtractor},
-    infrastructure::{
-        entity::model::file_description,
-        error_conversions::{map_client_request_err, map_db_err},
-    },
+use crate::infrastructure::{
+    entity::model::file_description,
+    error_conversions::{map_client_request_err, map_db_err},
 };
+use bigbrother_application::{file_index::index::description_hash, ports::TitleExtractor};
 use bigbrother_clients::openai::{ChatMessage, Client as OpenaiClient};
 use bigbrother_domain::{
     error::AppResult,

@@ -4943,12 +4943,10 @@ async fn full_server_http_delete_uses_media_db_trashes_multi_drive_and_notifies_
         matchers::{body_json, header, method, path, query_param_is_missing},
     };
 
-    use crate::{
-        application::ports::{
-            CommitLibraryFileInput, DriveDirInput, DriveFileUpsert, LibraryFileMetadataInput,
-            MediaItemUpsert, MediaLibraryRepository,
-        },
-        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
+    use crate::infrastructure::repo::media_library::SeaOrmMediaLibraryRepository;
+    use bigbrother_application::ports::{
+        CommitLibraryFileInput, DriveDirInput, DriveFileUpsert, LibraryFileMetadataInput,
+        MediaItemUpsert, MediaLibraryRepository,
     };
     use bigbrother_domain::{library::LibraryFileRole, media::MediaType, share::FileHash};
 
@@ -5324,12 +5322,10 @@ async fn full_server_telegram_delete_command_and_callback_flow() {
         matchers::{header, method, path},
     };
 
-    use crate::{
-        application::ports::{
-            CommitLibraryFileInput, DriveFileUpsert, EpisodeSlotInput, LibraryFileMetadataInput,
-            MediaItemUpsert, MediaLibraryRepository,
-        },
-        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
+    use crate::infrastructure::repo::media_library::SeaOrmMediaLibraryRepository;
+    use bigbrother_application::ports::{
+        CommitLibraryFileInput, DriveFileUpsert, EpisodeSlotInput, LibraryFileMetadataInput,
+        MediaItemUpsert, MediaLibraryRepository,
     };
     use bigbrother_domain::{library::LibraryFileRole, media::MediaType, share::FileHash};
 
@@ -5653,12 +5649,10 @@ async fn seed_pan123_library_file(
     title: &str,
     tmdb_id: u32,
 ) -> i64 {
-    use crate::{
-        application::ports::{
-            CommitLibraryFileInput, DriveFileUpsert, LibraryFileMetadataInput, MediaItemUpsert,
-            MediaLibraryRepo,
-        },
-        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
+    use crate::infrastructure::repo::media_library::SeaOrmMediaLibraryRepository;
+    use bigbrother_application::ports::{
+        CommitLibraryFileInput, DriveFileUpsert, LibraryFileMetadataInput, MediaItemUpsert,
+        MediaLibraryRepo,
     };
     use bigbrother_domain::{library::LibraryFileRole, media::MediaType};
 
@@ -5836,10 +5830,8 @@ media:
 
 #[tokio::test]
 async fn e2e_media_server_legacy_file_id_grace_fallback_then_404_when_inventory_populated() {
-    use crate::{
-        application::ports::{DriveFileUpsert, MediaLibraryRepo},
-        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
-    };
+    use crate::infrastructure::repo::media_library::SeaOrmMediaLibraryRepository;
+    use bigbrother_application::ports::{DriveFileUpsert, MediaLibraryRepo};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{header, method, path, query_param},
@@ -6298,10 +6290,8 @@ async fn e2e_multi_drive_library_sync_reconciles_conflicts_legacy_strm_and_remot
         matchers::{header, method, path, query_param, query_param_is_missing},
     };
 
-    use crate::{
-        application::ports::MediaLibraryRepository,
-        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
-    };
+    use crate::infrastructure::repo::media_library::SeaOrmMediaLibraryRepository;
+    use bigbrother_application::ports::MediaLibraryRepository;
 
     let data_dir = TempServerDataDir::new();
     seed_valid_pan123_token(&data_dir, "pan123-a", "token-a");
@@ -6701,11 +6691,11 @@ async fn e2e_multi_drive_import_routing_priority_db_dedup_and_local_id_playback(
         matchers::{header, method, path, query_param, query_param_is_missing},
     };
 
-    use crate::{
-        application::ports::{FileIndexRecordInput, FileIndexRepository, MediaLibraryRepository},
-        infrastructure::repo::{
-            file_index::SeaOrmFileIndexRepository, media_library::SeaOrmMediaLibraryRepository,
-        },
+    use crate::infrastructure::repo::{
+        file_index::SeaOrmFileIndexRepository, media_library::SeaOrmMediaLibraryRepository,
+    };
+    use bigbrother_application::ports::{
+        FileIndexRecordInput, FileIndexRepository, MediaLibraryRepository,
     };
     use bigbrother_domain::media::MediaType;
 
@@ -7148,10 +7138,8 @@ async fn e2e_import_stale_parent_dir_heals_cache_and_retries_once() {
         matchers::{body_partial_json, header, method, path, query_param},
     };
 
-    use crate::{
-        application::ports::{DriveDirInput, MediaLibraryRepository},
-        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
-    };
+    use crate::infrastructure::repo::media_library::SeaOrmMediaLibraryRepository;
+    use bigbrother_application::ports::{DriveDirInput, MediaLibraryRepository};
     use bigbrother_domain::media::MediaType;
 
     let data_dir = TempServerDataDir::new();
@@ -7434,10 +7422,8 @@ async fn e2e_cross_drive_upgrade_trashes_old_marks_orphaned_on_failure_and_seria
         matchers::{body_partial_json, header, method, path, query_param, query_param_is_missing},
     };
 
-    use crate::{
-        application::ports::MediaLibraryRepository,
-        infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
-    };
+    use crate::infrastructure::repo::media_library::SeaOrmMediaLibraryRepository;
+    use bigbrother_application::ports::MediaLibraryRepository;
     use bigbrother_domain::{library::LibraryFileRole, media::MediaType};
 
     let data_dir = TempServerDataDir::new();

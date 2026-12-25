@@ -1,8 +1,8 @@
 use sea_orm::DatabaseConnection;
 
-use crate::{
-    application::ports::{SubscriptionCreateInput, SubscriptionRecord, SubscriptionRepository},
-    infrastructure::{entity, error_conversions::map_db_err},
+use crate::infrastructure::{entity, error_conversions::map_db_err};
+use bigbrother_application::ports::{
+    SubscriptionCreateInput, SubscriptionRecord, SubscriptionRepository,
 };
 use bigbrother_domain::{
     error::{AppError, AppResult},

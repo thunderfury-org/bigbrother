@@ -4,10 +4,8 @@ use teloxide::{
     types::{ChatId, MessageId},
 };
 
-use crate::{
-    application::ports::{Message, MessageSender},
-    infrastructure::error_conversions::map_teloxide_request_err,
-};
+use crate::infrastructure::error_conversions::map_teloxide_request_err;
+use bigbrother_application::ports::{Message, MessageSender};
 use bigbrother_domain::error::AppResult;
 
 #[derive(Clone)]

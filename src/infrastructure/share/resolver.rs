@@ -1,11 +1,9 @@
-use crate::{
-    application::ports::ShareResolver,
-    infrastructure::share::{
-        pan115::{Pan115ShareService, Pan115ShareSource},
-        pan123::{Pan123ShareService, Pan123ShareSource},
-        quark::{QuarkShareService, QuarkShareSource},
-    },
+use crate::infrastructure::share::{
+    pan115::{Pan115ShareService, Pan115ShareSource},
+    pan123::{Pan123ShareService, Pan123ShareSource},
+    quark::{QuarkShareService, QuarkShareSource},
 };
+use bigbrother_application::ports::ShareResolver;
 use bigbrother_domain::{
     error::{AppError, AppResult},
     share::{RawFile, parse_pan115_share_parts, parse_pan123_share_parts, parse_quark_share_parts},
@@ -69,7 +67,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::ShareResolverService;
-    use crate::application::ports::ShareResolver;
+    use bigbrother_application::ports::ShareResolver;
 
     use crate::infrastructure::share::{
         pan115::{Pan115ShareService, Pan115ShareSource},

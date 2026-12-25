@@ -1,0 +1,24 @@
+[package]
+name = "bigbrother-application"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = []
+test-support = []
+
+[dependencies]
+async-trait = "0.1"
+bigbrother-domain = { path = "../domain" }
+chrono = { version = "0.4", features = ["serde"] }
+futures = "0.3"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+url = "2"
+
+[dev-dependencies]
+bigbrother-domain = { path = "../domain", features = ["test-support"] }

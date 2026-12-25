@@ -12,10 +12,12 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::application::{
-    library_sync::{LibrarySyncController, LibrarySyncState as ControllerSyncState, StartSync},
+use bigbrother_application::{
+    library::library_sync::{
+        LibrarySyncController, LibrarySyncState as ControllerSyncState, StartSync,
+    },
+    library::sync_strm::{MediaConflictCandidate, MediaSyncConflict, SyncReport, SyncTarget},
     ports::{DriveSyncStateRecord, PersistedDriveSyncStatus},
-    sync_strm::{MediaConflictCandidate, MediaSyncConflict, SyncReport, SyncTarget},
 };
 use bigbrother_domain::{drive::DriveProviderKind, error::AppError};
 

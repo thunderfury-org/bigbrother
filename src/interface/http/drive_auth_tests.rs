@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
-use crate::application::{
+use bigbrother_application::{
     drive_auth::DriveAuthorizationService,
     ports::{
         DriveAuthGateway, DriveAuthInspection, DriveAuthSession, DriveAuthSessionHandle,

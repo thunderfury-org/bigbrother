@@ -1,10 +1,8 @@
 use std::{collections::HashMap, fmt, sync::Arc, time::Duration};
 
-use crate::{
-    application::ports::{
-        IntegrationProbe, IntegrationProbeDetails, IntegrationProbeSuccess, IntegrationTarget,
-    },
-    infrastructure::community::parse,
+use crate::infrastructure::community::parse;
+use bigbrother_application::ports::{
+    IntegrationProbe, IntegrationProbeDetails, IntegrationProbeSuccess, IntegrationTarget,
 };
 use bigbrother_clients::{self as client, RequestError, ntfy::NtfyPublishRequest};
 use bigbrother_domain::{

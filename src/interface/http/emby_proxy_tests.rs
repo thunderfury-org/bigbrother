@@ -13,18 +13,15 @@ use wiremock::{
 };
 
 use super::*;
-use crate::{
-    application::{
-        ports::{
-            CommitLibraryFileInput, DownloadUrlRequest, DownloadUrlSource, DriveFileUpsert,
-            DriveRegistry, DriveRegistryHandle, LibraryFileMetadataInput, LibraryGateway,
-            MediaItemUpsert, MediaLibraryRepo, RegisteredDrive,
-        },
-        resolve_download_url::ResolveDownloadUrlService,
-    },
-    infrastructure::{
-        cache::Cache, db::connect_in_memory_test_db,
-        repo::media_library::SeaOrmMediaLibraryRepository,
+use crate::infrastructure::{
+    cache::Cache, db::connect_in_memory_test_db, repo::media_library::SeaOrmMediaLibraryRepository,
+};
+use bigbrother_application::{
+    playback::resolve_download_url::ResolveDownloadUrlService,
+    ports::{
+        CommitLibraryFileInput, DownloadUrlRequest, DownloadUrlSource, DriveFileUpsert,
+        DriveRegistry, DriveRegistryHandle, LibraryFileMetadataInput, LibraryGateway,
+        MediaItemUpsert, MediaLibraryRepo, RegisteredDrive,
     },
 };
 use bigbrother_domain::{

@@ -9,20 +9,20 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use crate::{
-    application::{
-        delete_media::DeleteMediaService,
-        library_locks::LibraryLockCoordinator,
-        ports::{
-            CommitLibraryFileInput, DownloadUrlCache, DownloadUrlRequest, DownloadUrlSource,
-            DriveFileUpsert, DriveRegistry, DriveRegistryHandle, EpisodeSlotInput, FileStore,
-            LibraryFileMetadataInput, LibraryGateway, LocalEntry, MediaItemUpsert,
-            MediaLibraryRepo, NoopLibraryUpdateNotifier, RegisteredDrive, ShadowedDriveFileLink,
-        },
-        resolve_download_url::ResolveDownloadUrlService,
-    },
     infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     interface::http::console::LibraryWorkbenchDeps,
     migration::{Migrator, MigratorTrait},
+};
+use bigbrother_application::{
+    library::delete_media::DeleteMediaService,
+    library::library_locks::LibraryLockCoordinator,
+    playback::resolve_download_url::ResolveDownloadUrlService,
+    ports::{
+        CommitLibraryFileInput, DownloadUrlCache, DownloadUrlRequest, DownloadUrlSource,
+        DriveFileUpsert, DriveRegistry, DriveRegistryHandle, EpisodeSlotInput, FileStore,
+        LibraryFileMetadataInput, LibraryGateway, LocalEntry, MediaItemUpsert,
+        MediaLibraryRepository, NoopLibraryUpdateNotifier, RegisteredDrive, ShadowedDriveFileLink,
+    },
 };
 use bigbrother_domain::{
     drive::DriveProviderKind,
@@ -189,7 +189,7 @@ async fn fresh_db() -> sea_orm::DatabaseConnection {
 
 struct TestEnv {
     router: Router,
-    repo: MediaLibraryRepo,
+    repo: Arc<SeaOrmMediaLibraryRepository>,
     main_gateway: FakeGateway,
     backup_gateway: FakeGateway,
     file_store: FakeFileStore,
@@ -198,7 +198,7 @@ struct TestEnv {
 
 async fn setup_workbench() -> TestEnv {
     let db = fresh_db().await;
-    let repo: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
+    let repo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
 
     let main_gateway = FakeGateway::default();
     let backup_gateway = FakeGateway::default();

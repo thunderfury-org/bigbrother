@@ -3,14 +3,12 @@ use std::{collections::HashSet, sync::Arc};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
 use super::*;
-use crate::{
-    application::ports::{
-        CommitLibraryFileInput, DriveDirInput, DriveFileRecord, DriveFileSyncState,
-        DriveFileUpsert, DriveSyncStateUpsert, EpisodeSlotInput, LibraryFileMetadataInput,
-        MediaItemUpsert, MediaLibraryRepo, OrphanMediaItemLink, PersistedAnomalyCounts,
-        PersistedDriveSyncStatus, ShadowedDriveFileLink,
-    },
-    infrastructure::db::connect_in_memory_test_db,
+use crate::infrastructure::db::connect_in_memory_test_db;
+use bigbrother_application::ports::{
+    CommitLibraryFileInput, DriveDirInput, DriveFileRecord, DriveFileSyncState, DriveFileUpsert,
+    DriveSyncStateUpsert, EpisodeSlotInput, LibraryFileMetadataInput, MediaItemUpsert,
+    MediaLibraryRepo, OrphanMediaItemLink, PersistedAnomalyCounts, PersistedDriveSyncStatus,
+    ShadowedDriveFileLink,
 };
 use bigbrother_domain::{
     error::AppError, library::LibraryFileRole, media::MediaType, share::FileHash,
@@ -797,7 +795,7 @@ async fn drive_sync_state_upserts_and_preserves_other_drives() {
 
 #[tokio::test]
 async fn catalog_stats_anomaly_queries_and_partial_season_episode_deletes() {
-    let (repo, _) = setup().await;
+    let (repo, db) = setup().await;
 
     // Seed TV show with S01E01, S01E02, S02E01 + subtitles.
     let s1e1 = repo
@@ -960,7 +958,10 @@ async fn catalog_stats_anomaly_queries_and_partial_season_episode_deletes() {
     assert_eq!(rows[0].hdr_formats, vec!["HDR10"]);
     assert_eq!(rows[0].drive_ids, vec!["pan115-main", "pan123-main"]);
 
-    let unbound = repo.list_unbound_active_drive_files().await.unwrap();
+    let unbound = SeaOrmMediaLibraryRepository::new(db)
+        .list_unbound_active_drive_files()
+        .await
+        .unwrap();
     assert_eq!(unbound.len(), 1);
     assert_eq!(unbound[0].remote_file_id, "aot_s1e1_shadow");
 

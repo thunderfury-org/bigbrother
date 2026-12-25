@@ -1,11 +1,9 @@
 use sea_orm::DatabaseConnection;
 
-use crate::{
-    application::ports::{
-        ImportRecordCreate, ImportRecordFilter, ImportRecordFinalize, ImportRecordPage,
-        ImportRecordPaging, ImportRecordRepository, ImportRecordView,
-    },
-    infrastructure::{entity, error_conversions::map_db_err},
+use crate::infrastructure::{entity, error_conversions::map_db_err};
+use bigbrother_application::ports::{
+    ImportRecordCreate, ImportRecordFilter, ImportRecordFinalize, ImportRecordPage,
+    ImportRecordPaging, ImportRecordRepository, ImportRecordView,
 };
 use bigbrother_domain::error::AppResult;
 

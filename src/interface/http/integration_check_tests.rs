@@ -5,8 +5,8 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
-use crate::application::{
-    integration_check::IntegrationCheckService,
+use bigbrother_application::{
+    ops::integration_check::IntegrationCheckService,
     ports::{
         IntegrationProbe, IntegrationProbeDetails, IntegrationProbeSuccess, IntegrationTarget,
     },

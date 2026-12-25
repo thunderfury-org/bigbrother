@@ -3,18 +3,16 @@ use std::{sync::Arc, time::Duration};
 use teloxide::prelude::*;
 use tracing::{error, info, warn};
 
-use crate::{
-    application::{
-        delete_media::DeleteMediaService,
-        ports::{
-            EventPublisher, EventPublisherHandle, Message as OutboundMessage, MessageSender,
-            publish_event,
-        },
-    },
-    interface::{
-        cli::config::{AppConfig, TelegramSourceConfig},
-        config_coordinator::{ConfigReloadHandler, EditableSection},
-        runtime::NotifyService,
+use crate::interface::{
+    cli::config::{AppConfig, TelegramSourceConfig},
+    config_coordinator::{ConfigReloadHandler, EditableSection},
+    runtime::NotifyService,
+};
+use bigbrother_application::{
+    library::delete_media::DeleteMediaService,
+    ports::{
+        EventPublisher, EventPublisherHandle, Message as OutboundMessage, MessageSender,
+        publish_event,
     },
 };
 use bigbrother_domain::error::{AppError, AppResult};

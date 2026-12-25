@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use url::Url;
 
-use crate::application::ports::CommunityThread;
+use bigbrother_application::ports::CommunityThread;
 use bigbrother_domain::share::is_supported_share_url;
 
 static TID_RE: LazyLock<Regex> =

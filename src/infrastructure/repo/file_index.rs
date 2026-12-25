@@ -1,9 +1,7 @@
 use sea_orm::DatabaseConnection;
 
-use crate::{
-    application::ports::{FileIndexRecordInput, FileIndexRepository, FileSearchRecord},
-    infrastructure::entity,
-};
+use crate::infrastructure::entity;
+use bigbrother_application::ports::{FileIndexRecordInput, FileIndexRepository, FileSearchRecord};
 use bigbrother_domain::error::AppResult;
 
 #[derive(Clone)]
@@ -738,10 +736,8 @@ mod tests {
         use chrono::Utc;
         use sea_orm::{ActiveModelTrait, ActiveValue};
 
-        use crate::{
-            application::file_index::location_hash,
-            infrastructure::entity::{file_index::backfill_file_location_fts, model},
-        };
+        use crate::infrastructure::entity::{file_index::backfill_file_location_fts, model};
+        use bigbrother_application::file_index::index::location_hash;
 
         let repo = repo().await;
         let now = Utc::now();
@@ -783,10 +779,8 @@ mod tests {
         use chrono::Utc;
         use sea_orm::{ActiveModelTrait, ActiveValue, ConnectionTrait};
 
-        use crate::{
-            application::file_index::location_hash,
-            infrastructure::entity::{file_index::backfill_file_location_fts, model},
-        };
+        use crate::infrastructure::entity::{file_index::backfill_file_location_fts, model};
+        use bigbrother_application::file_index::index::location_hash;
 
         let repo = repo().await;
         let now = Utc::now();

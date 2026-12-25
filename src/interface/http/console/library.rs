@@ -2,14 +2,12 @@ use std::sync::Arc;
 
 use axum::Router;
 
-use crate::{
-    application::library_sync::LibrarySyncController,
-    interface::http::{
-        library::{self, LibrarySyncState},
-        library_workbench::{self, LibraryWorkbenchState},
-        media_dirs::{self, MediaDirsState},
-    },
+use crate::interface::http::{
+    library::{self, LibrarySyncState},
+    library_workbench::{self, LibraryWorkbenchState},
+    media_dirs::{self, MediaDirsState},
 };
+use bigbrother_application::library::library_sync::LibrarySyncController;
 
 use super::{DeleteMediaServiceFactory, LibraryWorkbenchDeps};
 

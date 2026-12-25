@@ -1,9 +1,7 @@
 use sea_orm::DatabaseConnection;
 
-use crate::{
-    application::ports::{TelegramExportStateRecord, TelegramExportStateRepository},
-    infrastructure::{entity, error_conversions::map_db_err},
-};
+use crate::infrastructure::{entity, error_conversions::map_db_err};
+use bigbrother_application::ports::{TelegramExportStateRecord, TelegramExportStateRepository};
 use bigbrother_domain::error::AppResult;
 
 #[derive(Clone)]

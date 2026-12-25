@@ -5,11 +5,9 @@ use teloxide::types::{Chat, InlineKeyboardButtonKind, Message, MessageEntityKind
 use tracing::{error, info};
 use url::Url;
 
-use crate::{
-    application::import::ImportedMedia,
-    application::ports::{Event, Message as OutboundMessage, MessageSender},
-    interface::import::{NO_NEW_MEDIA_MESSAGE, format_imported_media},
-};
+use bigbrother_application::import::ImportedMedia;
+use bigbrother_application::ops::import_summary::{NO_NEW_MEDIA_MESSAGE, format_imported_media};
+use bigbrother_application::ports::{Event, Message as OutboundMessage, MessageSender};
 use bigbrother_domain::{
     error::AppError,
     share::{ShareFileParser, is_supported_share_url},

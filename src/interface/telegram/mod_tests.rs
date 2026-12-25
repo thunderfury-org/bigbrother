@@ -1138,9 +1138,9 @@ fn channel_document_message(file_id: &str, file_name: &str) -> Message {
 
 #[tokio::test]
 async fn ingress_stages_private_and_channel_documents_before_publishing() {
-    use crate::application::ports::Event;
     use crate::infrastructure::event::store::SeaOrmEventStore;
     use crate::interface::telegram::file_index::ProcessMediaSources;
+    use bigbrother_application::ports::Event;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
@@ -1211,7 +1211,7 @@ async fn ingress_stages_private_and_channel_documents_before_publishing() {
     }
 
     let notices = store
-        .list_pending(crate::application::ports::Message::NAME, 10)
+        .list_pending(bigbrother_application::ports::Message::NAME, 10)
         .await
         .unwrap();
     assert_eq!(notices.len(), 1);
@@ -1220,9 +1220,9 @@ async fn ingress_stages_private_and_channel_documents_before_publishing() {
 
 #[tokio::test]
 async fn ingress_skips_publishing_and_notifies_on_permanent_tg_document_error() {
-    use crate::application::ports::Event;
     use crate::infrastructure::event::store::SeaOrmEventStore;
     use crate::interface::telegram::file_index::ProcessMediaSources;
+    use bigbrother_application::ports::Event;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
@@ -1272,7 +1272,7 @@ async fn ingress_skips_publishing_and_notifies_on_permanent_tg_document_error() 
             .is_empty()
     );
     let notices = store
-        .list_pending(crate::application::ports::Message::NAME, 10)
+        .list_pending(bigbrother_application::ports::Message::NAME, 10)
         .await
         .unwrap();
     assert_eq!(notices.len(), 2);
@@ -1284,9 +1284,9 @@ async fn ingress_skips_publishing_and_notifies_on_permanent_tg_document_error() 
 
 #[tokio::test]
 async fn ingress_falls_back_to_deferred_fetch_when_retryable_download_exhausts_retries() {
-    use crate::application::ports::Event;
     use crate::infrastructure::event::store::SeaOrmEventStore;
     use crate::interface::telegram::file_index::ProcessMediaSources;
+    use bigbrother_application::ports::Event;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
@@ -1341,7 +1341,7 @@ async fn ingress_falls_back_to_deferred_fetch_when_retryable_download_exhausts_r
     );
 
     let notices = store
-        .list_pending(crate::application::ports::Message::NAME, 10)
+        .list_pending(bigbrother_application::ports::Message::NAME, 10)
         .await
         .unwrap();
     assert_eq!(notices.len(), 1);

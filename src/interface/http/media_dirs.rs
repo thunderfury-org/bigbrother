@@ -7,7 +7,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::application::delete_media::{
+use bigbrother_application::library::delete_media::{
     DeleteMediaTarget, MediaDeleteCandidate, MediaDirEntry, MediaDriveBadge,
 };
 use bigbrother_domain::{

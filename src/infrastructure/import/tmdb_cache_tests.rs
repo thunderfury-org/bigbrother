@@ -10,10 +10,10 @@ use wiremock::{
 
 use super::*;
 use crate::{
-    application::ports::MetadataCatalog,
     infrastructure::{cache::Cache, entity::cache as cache_entity},
     migration::{Migrator, MigratorTrait},
 };
+use bigbrother_application::ports::MetadataCatalog;
 use bigbrother_clients::tmdb;
 
 async fn setup_db() -> sea_orm::DatabaseConnection {

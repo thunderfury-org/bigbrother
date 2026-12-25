@@ -5,16 +5,16 @@ use sea_orm::{ConnectOptions, Database};
 use tower::ServiceExt;
 
 use crate::{
-    application::{
-        file_index::FileIndexService,
-        ports::{SubscriptionCreateInput, SubscriptionRepo, SubscriptionRepository},
-        subscription::manage::ManageSubscriptionsService,
-    },
     infrastructure::{
         import::gateway::TmdbMetadataGateway,
         repo::{file_index::SeaOrmFileIndexRepository, subscription::SeaOrmSubscriptionRepository},
     },
     migration::{Migrator, MigratorTrait},
+};
+use bigbrother_application::{
+    file_index::index::FileIndexService,
+    ports::{SubscriptionCreateInput, SubscriptionRepo, SubscriptionRepository},
+    subscription::manage::ManageSubscriptionsService,
 };
 use bigbrother_clients::tmdb;
 use bigbrother_domain::subscription::SubscriptionMediaType;

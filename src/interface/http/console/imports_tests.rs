@@ -6,11 +6,11 @@ use sea_orm::{ConnectOptions, Database};
 use tower::ServiceExt;
 
 use crate::{
-    application::ports::{
-        ImportRecordCreate, ImportRecordFinalize, ImportRecordRepo, ImportRecordRepository,
-    },
     infrastructure::repo::import_record::SeaOrmImportRecordRepository,
     migration::{Migrator, MigratorTrait},
+};
+use bigbrother_application::ports::{
+    ImportRecordCreate, ImportRecordFinalize, ImportRecordRepo, ImportRecordRepository,
 };
 use bigbrother_domain::import_record::{
     EpisodeOutcome, ImportSourceKind, ImportStatus, RecordSummary, SummaryItem,

@@ -3,12 +3,9 @@ use std::{collections::HashMap, sync::Arc};
 use tokio::sync::RwLock;
 use url::Url;
 
-use crate::{
-    application::ports::{
-        DownloadUrlRequest, DownloadUrlSource, LibraryGateway, ShareSaveFileRequest,
-        TransferSavedFile,
-    },
-    infrastructure::drive_auth::map_quark_request_error,
+use crate::infrastructure::drive_auth::map_quark_request_error;
+use bigbrother_application::ports::{
+    DownloadUrlRequest, DownloadUrlSource, LibraryGateway, ShareSaveFileRequest, TransferSavedFile,
 };
 use bigbrother_clients::{
     RequestError,

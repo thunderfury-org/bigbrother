@@ -9,7 +9,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::application::{
+use bigbrother_application::{
     drive_auth::{
         DriveAuthFailure, DriveAuthLastCheck, DriveAuthStatus, DriveAuthorizationService,
         DriveQrPollResult,

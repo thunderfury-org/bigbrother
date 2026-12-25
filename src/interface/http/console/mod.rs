@@ -2,25 +2,23 @@ use std::sync::Arc;
 
 use axum::{Router, extract::OriginalUri, response::Response, routing::get};
 
-use crate::{
-    application::{
-        delete_media::DeleteMediaService,
-        drive_auth::DriveAuthorizationService,
-        file_index::FileIndexService,
-        import::MediaImporterHandle,
-        integration_check::IntegrationCheckService,
-        library_sync::LibrarySyncController,
-        media_library::MediaLibraryWorkbenchService,
-        ports::{
-            CommunityCatalogHandle, DriveRegistryHandle, ImportRecordRepo, MediaLibraryRepo,
-            ShareResolverHandle, SubscriptionRepo,
-        },
-        recorded_import::RecordedImportService,
-    },
-    interface::{
-        config_coordinator::ConfigCoordinator,
-        http::console_assets::{AssetFile, resolve_asset},
-        runtime::{IdentifyService, MediaDownloadUrlService, SubscriptionService},
+use crate::interface::{
+    config_coordinator::ConfigCoordinator,
+    http::console_assets::{AssetFile, resolve_asset},
+    runtime::{IdentifyService, MediaDownloadUrlService, SubscriptionService},
+};
+use bigbrother_application::{
+    drive_auth::DriveAuthorizationService,
+    file_index::index::FileIndexService,
+    import::MediaImporterHandle,
+    import::recorded_import::RecordedImportService,
+    library::delete_media::DeleteMediaService,
+    library::library_sync::LibrarySyncController,
+    library::media_library::MediaLibraryWorkbenchService,
+    ops::integration_check::IntegrationCheckService,
+    ports::{
+        CommunityCatalogHandle, DriveRegistryHandle, ImportRecordRepo, MediaLibraryRepo,
+        ShareResolverHandle, SubscriptionRepo,
     },
 };
 
