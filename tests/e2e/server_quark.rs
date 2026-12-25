@@ -13,9 +13,11 @@ use wiremock::{
     matchers::{body_partial_json, header, method, path, query_param},
 };
 
-use super::*;
+use bigbrother::EndpointOverrides;
 use bigbrother_application::ports::MediaLibraryRepository;
+use bigbrother_domain::error::AppResult;
 use bigbrother_domain::media::MediaType;
+use bigbrother_infra::repo::media_library::SeaOrmMediaLibraryRepository;
 
 static QUARK_SERVER_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -58,7 +60,7 @@ fn free_port() -> u16 {
 
 async fn start_quark_server(
     data_dir: &TempQuarkDataDir,
-    endpoints: super::super::context::TestEndpointOverrides,
+    endpoints: EndpointOverrides,
     console_port: u16,
 ) -> (
     reqwest::Client,
@@ -69,9 +71,13 @@ async fn start_quark_server(
     let (trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
     let data_dir_path = data_dir.path().to_str().unwrap().to_string();
     let server_task = tokio::spawn(async move {
-        run_with_shutdown_and_endpoints(&data_dir_path, endpoints, async move {
-            let _ = trigger_rx.await;
-        })
+        bigbrother::run_with_shutdown_with_options(
+            &data_dir_path,
+            bigbrother::ServerRuntimeOptions { endpoints },
+            async move {
+                let _ = trigger_rx.await;
+            },
+        )
         .await
     });
 
@@ -460,7 +466,7 @@ drives:
         .mount(&quark_mock)
         .await;
 
-    let endpoints = super::super::context::TestEndpointOverrides {
+    let endpoints = EndpointOverrides {
         tmdb_base_url: Some(tmdb_mock.uri()),
         quark_web_api_base: Some(quark_mock.uri()),
         quark_tv_api_base: Some(quark_mock.uri()),
@@ -571,7 +577,7 @@ drives:
     assert_eq!(indexed_items[0]["hash_value"], sub_md5);
 
     // Verify DB binding & .strm playback URL
-    let db = super::super::connect_db(data_dir.path().join("db").to_str().unwrap())
+    let db = bigbrother::connect_db(data_dir.path().join("db").to_str().unwrap())
         .await
         .unwrap();
     let repo = SeaOrmMediaLibraryRepository::new(db);
@@ -706,21 +712,16 @@ drives:
         .mount(&quark_mock)
         .await;
 
-    let ctx = CliContext::new_with_test_endpoints(
+    bigbrother::run_auth_quark_with_endpoints(
         data_dir.path().to_str().unwrap(),
-        super::super::context::TestEndpointOverrides {
+        Some("quark-cli"),
+        Duration::from_millis(0),
+        EndpointOverrides {
             quark_web_api_base: Some(quark_mock.uri()),
             quark_tv_api_base: Some(quark_mock.uri()),
             quark_tv_auth_server_base: Some(format!("{}/quarkdrive", quark_mock.uri())),
             ..Default::default()
         },
-    )
-    .unwrap();
-
-    super::super::handler::run_auth_quark_with_ctx(
-        &ctx,
-        Some("quark-cli"),
-        Duration::from_millis(0),
     )
     .await
     .unwrap();

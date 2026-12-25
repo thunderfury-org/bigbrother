@@ -239,7 +239,6 @@ impl Client {
         )
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn with_open_api_base(
         username: &str,
         password: &str,

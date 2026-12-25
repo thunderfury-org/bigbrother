@@ -13,8 +13,11 @@ use wiremock::{
     matchers::{body_string_contains, header, method, path, query_param},
 };
 
-use super::*;
+use bigbrother::EndpointOverrides;
+use bigbrother_application::ports::MediaLibraryRepository;
+use bigbrother_domain::error::AppResult;
 use bigbrother_domain::media::MediaType;
+use bigbrother_infra::repo::media_library::SeaOrmMediaLibraryRepository;
 
 static PAN115_SERVER_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -57,7 +60,7 @@ fn free_port() -> u16 {
 
 async fn start_pan115_server(
     data_dir: &TempPan115DataDir,
-    endpoints: super::super::context::TestEndpointOverrides,
+    endpoints: EndpointOverrides,
     console_port: u16,
 ) -> (
     reqwest::Client,
@@ -68,9 +71,13 @@ async fn start_pan115_server(
     let (trigger_tx, trigger_rx) = tokio::sync::oneshot::channel::<()>();
     let data_dir_path = data_dir.path().to_str().unwrap().to_string();
     let server_task = tokio::spawn(async move {
-        run_with_shutdown_and_endpoints(&data_dir_path, endpoints, async move {
-            let _ = trigger_rx.await;
-        })
+        bigbrother::run_with_shutdown_with_options(
+            &data_dir_path,
+            bigbrother::ServerRuntimeOptions { endpoints },
+            async move {
+                let _ = trigger_rx.await;
+            },
+        )
         .await
     });
 
@@ -443,7 +450,7 @@ drives:
 
     let (client, console_base, trigger_tx, server_task) = start_pan115_server(
         &data_dir,
-        super::super::context::TestEndpointOverrides {
+        EndpointOverrides {
             tmdb_base_url: Some(tmdb_mock.uri()),
             pan115_api_url: Some(format!("{}/webapi/share/snap", pan115_share_mock.uri())),
             pan115_drive_base_url: Some(pan115_drive_mock.uri()),
@@ -526,8 +533,10 @@ drives:
     let strm_url = fs::read_to_string(&strm_path).unwrap();
 
     // Check DB persisted pickcode meta
-    let ctx = super::super::context::CliContext::new(data_dir.path().to_str().unwrap()).unwrap();
-    let repo = ctx.media_library_repo().await.unwrap();
+    let db = bigbrother::connect_db(data_dir.path().join("db").to_str().unwrap())
+        .await
+        .unwrap();
+    let repo = SeaOrmMediaLibraryRepository::new(db);
     let records = repo
         .find_media_library_files(MediaType::Movie, 27205, None, None)
         .await
@@ -659,7 +668,7 @@ drives:
 
     let (client, console_base, trigger_tx, server_task) = start_pan115_server(
         &data_dir,
-        super::super::context::TestEndpointOverrides {
+        EndpointOverrides {
             tmdb_base_url: Some(tmdb_mock.uri()),
             pan115_api_url: Some(format!("{}/webapi/share/snap", pan115_share_mock.uri())),
             ..Default::default()
@@ -798,18 +807,18 @@ drives:
         .mount(&pan115_mock)
         .await;
 
-    let ctx = super::super::context::CliContext::new_with_test_endpoints(
+    bigbrother::run_auth_pan115_with_endpoints(
         data_dir.path().to_str().unwrap(),
-        super::super::context::TestEndpointOverrides {
+        None,
+        false,
+        Duration::ZERO,
+        EndpointOverrides {
             pan115_drive_base_url: Some(pan115_mock.uri()),
             ..Default::default()
         },
     )
+    .await
     .unwrap();
-
-    super::super::handler::run_auth_pan115_with_ctx(&ctx, None, false, Duration::ZERO)
-        .await
-        .unwrap();
 
     let drive_cache = data_dir.path().join("cache/drives/pan115-cli");
     assert!(drive_cache.join("open_api_token.json").exists());

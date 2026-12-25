@@ -16,13 +16,6 @@ pub fn map_teloxide_request_err(e: teloxide::RequestError) -> AppError {
     }
 }
 
-pub fn map_teloxide_download_err(e: teloxide::DownloadError) -> AppError {
-    match e {
-        teloxide::DownloadError::Network(_) => AppError::Network(e.to_string(), true),
-        teloxide::DownloadError::Io(_) => AppError::Internal(e.to_string()),
-    }
-}
-
 pub(crate) fn map_db_err(e: DbErr) -> AppError {
     let retryable = matches!(
         e,
@@ -128,15 +121,6 @@ mod tests {
         let non_retryable = map_db_err(DbErr::RecordNotFound("missing".to_owned()));
         assert!(matches!(non_retryable, AppError::Database(_, false)));
         assert!(!non_retryable.is_retryable());
-    }
-
-    #[test]
-    fn teloxide_download_io_err_maps_to_non_retryable_internal() {
-        let error = map_teloxide_download_err(teloxide::DownloadError::Io(std::sync::Arc::new(
-            std::io::Error::other("disk full"),
-        )));
-        assert!(matches!(error, AppError::Internal(_)));
-        assert!(!error.is_retryable());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Coding Standards
 
-Review-time judgement calls for changes in this repository. Deterministic rules (formatting, `clippy --all-targets`, `await_holding_lock`, layer-import direction, `svelte-check`, tests) are enforced by `make lint` and `make test`.
+Review-time judgement calls for changes in this repository. Deterministic rules (formatting, `clippy --workspace --all-targets`, `await_holding_lock`, `svelte-check`, tests) are enforced by `make lint` and `make test`. Layer boundaries (`domain`, `application`, `config`, `clients`, `infra`, `web-assets`, `http`, `telegram`) are enforced directly by Cargo workspace dependencies.
 
 ## Async Snapshot Isolation
 
@@ -14,13 +14,13 @@ Review-time judgement calls for changes in this repository. Deterministic rules 
 
 ## Boundaries and Module Consistency
 
-- Keep third-party API field names, endpoints, and protocol quirks inside `infrastructure/client`; translate them into domain/application concepts in adapters under `infrastructure/`.
-- Map adapter errors into existing `AppError` variants at the boundary; keep HTTP and Telegram transport rendering in `interface` and delegate shared HTTP status mapping to `console::app_error_status` (extending only for upstream `502` where the route calls an external drive/media service directly).
+- Keep third-party API field names, endpoints, and protocol quirks inside `crates/clients`; translate them into domain/application concepts in adapters under `crates/infra`.
+- Map adapter errors into existing `AppError` variants at the boundary via explicit mapping helpers in `crates/infra/src/error_conversions.rs` (no cross-crate `impl From<...> for AppError`); keep HTTP and Telegram transport rendering in `crates/http` and `crates/telegram`, delegating shared HTTP status mapping to `crates/http/src/console/response.rs::app_error_status` (extending only for upstream `502` where the route calls an external drive/media service directly).
 - Match adjacent modules rather than introducing speculative cross-cutting abstractions or extra shared layers.
 
 ## Test Hygiene
 
-- `tools/check_arch.sh` enforces the 300-line cap on inline `#[cfg(test)] mod tests { ... }` modules, blocks adding >15 inline test lines to `LEGACY_INLINE_TEST_ALLOWLIST` files without extracting them into sibling `#[cfg(test)] #[path = "*_tests.rs"] mod tests;` files, and forbids non-test `interface` code from depending directly on `infrastructure::client::RequestError`.
+- `tools/check_arch.sh` enforces the 300-line cap on inline `#[cfg(test)] mod tests { ... }` modules across `crates/`, `src/`, and `tests/`, and asserts `LEGACY_INLINE_TEST_ALLOWLIST` remains empty. Extract larger unit test suites into sibling `#[cfg(test)] #[path = "*_tests.rs"] mod tests;` files, and place full-stack/DB E2E suites in `tests/e2e/main.rs` using `EndpointOverrides` / `ServerRuntimeOptions` from `src/lib.rs`.
 - Keep timing and rate-limit tests deterministic: warm HTTP connections first and assert lower bounds on multi-call client elapsed durations (or paused Tokio time) rather than server-arrival timestamps across cold sockets.
 
 ## Web Console UI & Visual Verification

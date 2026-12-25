@@ -9,9 +9,6 @@ use std::{
 
 use tokio::sync::Notify;
 
-use crate::{
-    cache::Cache, db::connect_in_memory_test_db, repo::media_library::SeaOrmMediaLibraryRepository,
-};
 use bigbrother_application::{
     library::library_locks::LibraryLockCoordinator,
     playback::resolve_download_url::ResolveDownloadUrlService,
@@ -28,6 +25,9 @@ use bigbrother_domain::{
     library::{LibraryFileRole, StrmTarget},
     media::MediaType,
     share::FileHash,
+};
+use bigbrother_infra::{
+    cache::Cache, db::connect_in_memory_test_db, repo::media_library::SeaOrmMediaLibraryRepository,
 };
 
 #[derive(Clone)]

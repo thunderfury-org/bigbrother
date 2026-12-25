@@ -5,10 +5,6 @@ use std::{
 
 use tokio::sync::Notify;
 
-use crate::{
-    migration::{Migrator, MigratorTrait},
-    repo::media_library::SeaOrmMediaLibraryRepository,
-};
 use bigbrother_application::{
     library::library_locks::LibraryLockCoordinator,
     library::sync_strm::{DriveSyncStatus, SyncStrmConfig, SyncStrmService, SyncTarget},
@@ -27,6 +23,9 @@ use bigbrother_domain::{
     library::{LibraryFileRole, StrmTarget, parse_strm_target},
     media::MediaType,
     share::FileHash,
+};
+use bigbrother_infra::{
+    db::connect_in_memory_test_db, repo::media_library::SeaOrmMediaLibraryRepository,
 };
 
 #[derive(Clone, Default)]
@@ -233,10 +232,7 @@ impl FileStore for MemoryFileStore {
 }
 
 async fn setup_repo() -> MediaLibraryRepo {
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
+    let db = connect_in_memory_test_db().await;
     Arc::new(SeaOrmMediaLibraryRepository::new(db))
 }
 

@@ -563,6 +563,17 @@ pub(crate) fn render_terminal_qr(content: &str) -> AppResult<String> {
         .build())
 }
 
+pub async fn run_auth_pan115_with_endpoints(
+    data_dir: &str,
+    drive_id: Option<&str>,
+    openapi_only: bool,
+    poll_interval: std::time::Duration,
+    endpoints: super::context::EndpointOverrides,
+) -> AppResult<()> {
+    let ctx = CliContext::new_with_endpoints(data_dir, endpoints)?;
+    run_auth_pan115_with_ctx(&ctx, drive_id, openapi_only, poll_interval).await
+}
+
 pub(crate) async fn run_auth_pan115_with_ctx(
     ctx: &CliContext,
     drive_id: Option<&str>,
@@ -724,6 +735,16 @@ fn resolve_quark_drive<'a>(
             )))
         }
     }
+}
+
+pub async fn run_auth_quark_with_endpoints(
+    data_dir: &str,
+    drive_id: Option<&str>,
+    poll_interval: std::time::Duration,
+    endpoints: super::context::EndpointOverrides,
+) -> AppResult<()> {
+    let ctx = CliContext::new_with_endpoints(data_dir, endpoints)?;
+    run_auth_quark_with_ctx(&ctx, drive_id, poll_interval).await
 }
 
 pub(crate) async fn run_auth_quark_with_ctx(
@@ -1012,7 +1033,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_auth_pan123_with_ctx_supports_cached_test_and_force_reauthorize() {
-        use crate::runtime::context::{CliContext, TestEndpointOverrides};
+        use crate::runtime::context::{CliContext, EndpointOverrides};
         use base64::{Engine, engine::general_purpose};
         use std::{
             fs,
@@ -1110,9 +1131,9 @@ drives:
             .mount(&server)
             .await;
 
-        let ctx = CliContext::new_with_test_endpoints(
+        let ctx = CliContext::new_with_endpoints(
             data_dir.to_str().unwrap(),
-            TestEndpointOverrides {
+            EndpointOverrides {
                 pan123_base_url: Some(server.uri()),
                 ..Default::default()
             },
