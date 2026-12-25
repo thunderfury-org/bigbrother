@@ -10,6 +10,7 @@ use crate::{
         file_index::FileIndexService,
         import::MediaImporterHandle,
         integration_check::IntegrationCheckService,
+        library_sync::LibrarySyncController,
         media_library::MediaLibraryWorkbenchService,
         ports::{
             CommunityCatalogHandle, DriveRegistryHandle, ImportRecordRepo, MediaLibraryRepo,
@@ -20,7 +21,6 @@ use crate::{
     interface::{
         config_coordinator::ConfigCoordinator,
         http::console_assets::{AssetFile, resolve_asset},
-        library_sync::LibrarySyncController,
         runtime::{IdentifyService, MediaDownloadUrlService, SubscriptionService},
     },
 };

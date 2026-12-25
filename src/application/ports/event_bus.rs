@@ -1,0 +1,22 @@
+use std::sync::Arc;
+
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::error::AppResult;
+
+pub trait Event: Serialize + DeserializeOwned + Send + 'static {
+    const NAME: &'static str;
+}
+
+/// Minimal object-safe publisher port over the durable event bus.
+#[async_trait::async_trait]
+pub trait EventPublisher: Send + Sync {
+    async fn publish_raw(&self, event_name: &'static str, payload_json: String) -> AppResult<()>;
+}
+
+pub type EventPublisherHandle = Arc<dyn EventPublisher>;
+
+pub async fn publish_event<E: Event>(publisher: &dyn EventPublisher, payload: &E) -> AppResult<()> {
+    let payload_json = serde_json::to_string(payload)?;
+    publisher.publish_raw(E::NAME, payload_json).await
+}

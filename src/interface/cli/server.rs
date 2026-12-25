@@ -7,6 +7,7 @@ use crate::{
         drive_auth::DriveAuthorizationService,
         import::MediaImporterHandle,
         integration_check::IntegrationCheckService,
+        library_sync::LibrarySyncController,
         media_source_observation::ProcessObservationService,
         ports::{
             CommunityCatalogHandle, DriveRegistryHandle, ImportRecordRepo, MediaLibraryRepo,
@@ -32,11 +33,10 @@ use crate::{
         http,
         http::console::{self, ConsoleDeps},
         http::media::{self, MediaServerContext},
-        library_sync::LibrarySyncController,
+        notifications::{NotificationDeliveryContext, on_send_telegram_message},
         runtime::{MediaDownloadUrlService, ObservationProcessor},
         telegram::{
             self,
-            delivery::NotificationDeliveryContext,
             handler::{ProcessMediaSourcesHandler, on_process_media_sources},
         },
     },
@@ -176,7 +176,7 @@ async fn run_with_shutdown_ctx(
     let bot_runtime = telegram::BotRuntime::new(telegram::BotRuntimeArgs {
         telegram: telegram_runtime.clone(),
         notify_service: EventBusPublisher::new(event_bus.clone()),
-        event_bus: event_bus.clone(),
+        event_bus: Arc::new(event_bus.clone()),
         document_stage: telegram_document_stage.clone(),
         delete_media_factory: Some(delete_media_factory.clone()),
     });
@@ -184,7 +184,7 @@ async fn run_with_shutdown_ctx(
     // Event delivery
     let notification_delivery = NotificationDeliveryContext::new(
         telegram_runtime.clone(),
-        event_bus.clone(),
+        Arc::new(event_bus.clone()),
         config.app_config(),
     );
     let subscription_repo = ctx.subscription_repo().await?;
@@ -445,10 +445,7 @@ async fn run_with_shutdown_ctx(
         // Event delivery
         async move {
             event_bus_for_delivery
-                .subscribe(
-                    notification_delivery,
-                    crate::interface::telegram::delivery::on_send_telegram_message,
-                )
+                .subscribe(notification_delivery, on_send_telegram_message)
                 .await?;
             event_bus_for_delivery
                 .subscribe(event_delivery_media_handler, on_process_media_sources)

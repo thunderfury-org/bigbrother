@@ -15,6 +15,7 @@ use crate::{
     infrastructure::{
         db::begin_write_transaction,
         entity::model::{file_description, file_index, file_location, file_location_description},
+        error_conversions::map_db_err,
     },
 };
 
@@ -22,16 +23,22 @@ pub async fn record_files<C>(db: &C, files: &[FileIndexRecordInput]) -> AppResul
 where
     C: ConnectionTrait + TransactionTrait,
 {
-    let txn = begin_write_transaction(db).await?;
+    let txn = begin_write_transaction(db).await.map_err(map_db_err)?;
     for file in files {
         let file_index_id = find_or_insert_file_index(&txn, file).await?;
         let file_location_id = find_or_insert_file_location(&txn, file_index_id, file).await?;
         if let Some(description) = file.description.as_deref() {
-            let file_description_id = find_or_insert_description(&txn, description).await?;
-            link_description(&txn, file_location_id, file_description_id).await?;
+            let file_description_id = find_or_insert_description(&txn, description)
+                .await
+                .map_err(map_db_err)?;
+            link_description(&txn, file_location_id, file_description_id)
+                .await
+                .map_err(map_db_err)?;
         }
         let mut descriptions_by_location =
-            load_descriptions_by_location_ids(&txn, &[file_location_id]).await?;
+            load_descriptions_by_location_ids(&txn, &[file_location_id])
+                .await
+                .map_err(map_db_err)?;
         let descriptions = descriptions_by_location
             .remove(&file_location_id)
             .unwrap_or_default();
@@ -44,7 +51,7 @@ where
         )
         .await?;
     }
-    txn.commit().await?;
+    txn.commit().await.map_err(map_db_err)?;
     Ok(())
 }
 
@@ -67,8 +74,12 @@ where
         .map(|(id, _)| *id)
         .collect::<Vec<_>>();
     let rank_by_location = ranked_locations.into_iter().collect::<HashMap<_, _>>();
-    let locations = load_locations_in_order(db, &location_ids).await?;
-    let hydration = LocationHydration::load(db, &locations).await?;
+    let locations = load_locations_in_order(db, &location_ids)
+        .await
+        .map_err(map_db_err)?;
+    let hydration = LocationHydration::load(db, &locations)
+        .await
+        .map_err(map_db_err)?;
     let mut by_fingerprint = HashMap::new();
     let mut order = Vec::new();
     for location in &locations {
@@ -93,15 +104,19 @@ where
     C: ConnectionTrait + TransactionTrait,
 {
     const BATCH_SIZE: u64 = 500;
-    let txn = begin_write_transaction(db).await?;
+    let txn = begin_write_transaction(db).await.map_err(map_db_err)?;
     loop {
         let missing_ids = super::file_location_fts::missing_location_ids(&txn, BATCH_SIZE).await?;
         if missing_ids.is_empty() {
             break;
         }
 
-        let locations = load_locations_in_order(&txn, &missing_ids).await?;
-        let descriptions = load_descriptions_by_location_ids(&txn, &missing_ids).await?;
+        let locations = load_locations_in_order(&txn, &missing_ids)
+            .await
+            .map_err(map_db_err)?;
+        let descriptions = load_descriptions_by_location_ids(&txn, &missing_ids)
+            .await
+            .map_err(map_db_err)?;
         for location in locations {
             let descs = descriptions.get(&location.id).cloned().unwrap_or_default();
             super::file_location_fts::upsert_location_fts(
@@ -114,7 +129,7 @@ where
             .await?;
         }
     }
-    txn.commit().await?;
+    txn.commit().await.map_err(map_db_err)?;
     Ok(())
 }
 
@@ -129,7 +144,8 @@ where
     let indices = file_index::Entity::find()
         .filter(file_index::Column::Id.is_in(ids.to_vec()))
         .all(db)
-        .await?;
+        .await
+        .map_err(map_db_err)?;
     if indices.is_empty() {
         return Ok(Vec::new());
     }
@@ -138,12 +154,15 @@ where
     let locations = file_location::Entity::find()
         .filter(file_location::Column::FileIndexId.is_in(index_ids))
         .all(db)
-        .await?;
+        .await
+        .map_err(map_db_err)?;
     let location_ids = locations
         .iter()
         .map(|location| location.id)
         .collect::<Vec<_>>();
-    let descriptions = load_descriptions_by_location_ids(db, &location_ids).await?;
+    let descriptions = load_descriptions_by_location_ids(db, &location_ids)
+        .await
+        .map_err(map_db_err)?;
 
     let mut locations_by_index: HashMap<i64, Vec<file_location::Model>> = HashMap::new();
     for location in locations {
@@ -232,7 +251,8 @@ where
         .filter(file_index::Column::HashType.eq(&file.hash_type))
         .filter(file_index::Column::HashValue.eq(&file.hash_value))
         .one(db)
-        .await?
+        .await
+        .map_err(map_db_err)?
     {
         return Ok(existing.id);
     }
@@ -247,7 +267,8 @@ where
         ..Default::default()
     }
     .insert(db)
-    .await?;
+    .await
+    .map_err(map_db_err)?;
     Ok(inserted.id)
 }
 
@@ -264,7 +285,8 @@ where
         .filter(file_location::Column::FileIndexId.eq(file_index_id))
         .filter(file_location::Column::LocationHash.eq(&hash))
         .one(db)
-        .await?
+        .await
+        .map_err(map_db_err)?
     {
         if existing.file_name != file.file_name || existing.file_path != file.file_path {
             return Err(AppError::Internal(
@@ -285,7 +307,8 @@ where
         ..Default::default()
     }
     .insert(db)
-    .await?;
+    .await
+    .map_err(map_db_err)?;
     Ok(inserted.id)
 }
 

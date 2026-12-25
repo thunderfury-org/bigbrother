@@ -341,7 +341,7 @@ async fn setup_runtime_with_seeded_tv() -> (
     let runtime = BotRuntime::new(BotRuntimeArgs {
         telegram: tg_handle,
         notify_service: EventBusPublisher::new(event_bus.clone()),
-        event_bus,
+        event_bus: Arc::new(event_bus),
         document_stage: TelegramDocumentStage::new(std::env::temp_dir().join("bb-tg-delete-test")),
         delete_media_factory: Some(Arc::new(move || delete_service.clone())),
     });

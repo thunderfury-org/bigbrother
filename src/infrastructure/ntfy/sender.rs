@@ -1,5 +1,6 @@
 use crate::{
     application::ports::{Message, MessageSender},
+    domain::ntfy::{DEFAULT_NTFY_TITLE, NtfyAuth},
     error::{AppError, AppResult},
     infrastructure::client::{RequestError, ntfy},
 };
@@ -32,7 +33,7 @@ impl NtfySender {
 
     pub fn try_new(
         server_url: &str,
-        auth: ntfy::NtfyAuth,
+        auth: NtfyAuth,
         topic: impl Into<String>,
         title: impl Into<String>,
         priority: u8,
@@ -70,7 +71,7 @@ impl MessageSender for NtfySender {
     async fn send(&self, payload: &Message) -> AppResult<()> {
         let trimmed_title = self.title.trim();
         let title = if trimmed_title.is_empty() {
-            ntfy::DEFAULT_NTFY_TITLE
+            DEFAULT_NTFY_TITLE
         } else {
             trimmed_title
         };

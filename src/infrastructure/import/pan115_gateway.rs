@@ -12,7 +12,10 @@ use crate::{
         DownloadUrlRequest, DownloadUrlSource, LibraryGateway, ShareSaveFileRequest,
         TransferSavedFile,
     },
-    domain::{import::LibraryFile, share::FileHash},
+    domain::{
+        import::LibraryFile,
+        share::{FileHash, parse_pan115_share_parts as parse_share_parts},
+    },
     error::{AppError, AppResult},
     infrastructure::{
         client::{
@@ -20,7 +23,6 @@ use crate::{
             pan115_drive::{Pan115DriveClient, Pan115File},
         },
         drive_auth::map_pan115_request_error,
-        share::pan115::parse_share_parts,
     },
 };
 

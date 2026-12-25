@@ -11,13 +11,12 @@ use crate::{
         ports::{
             DriveRegistry, DriveRegistryHandle, FileStore, LibraryGateway, LibraryMediaUpdate,
             LibraryUpdateNotifier, LocalEntry, MediaLibraryRepo, RegisteredDrive,
+            media_library::test_support::InMemoryMediaLibraryRepo,
         },
         sync_strm::{SyncStrmConfig, SyncTarget},
     },
     domain::{drive::DriveProviderKind, import::LibraryFile, share::FileHash},
     error::AppResult,
-    infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
-    migration::{Migrator, MigratorTrait},
 };
 
 #[derive(Clone, Default)]
@@ -133,11 +132,7 @@ impl LibraryUpdateNotifier for RecordingNotifier {
 
 #[tokio::test]
 async fn from_factory_isolates_inflight_sync_from_subsequent_factory_updates() {
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
-    let media_library: MediaLibraryRepo = Arc::new(SeaOrmMediaLibraryRepository::new(db));
+    let media_library: MediaLibraryRepo = Arc::new(InMemoryMediaLibraryRepo::default());
     let locks = LibraryLockCoordinator::new();
 
     let entered = Arc::new(Notify::new());

@@ -14,15 +14,18 @@ use crate::{
     },
     domain::{library::path_mapping::normalize_remote_path, media::MediaType},
     error::{AppError, AppResult},
-    infrastructure::entity::{
-        media_library::{
-            drive_file_to_record, drive_sync_state_to_record, escape_like_pattern,
-            library_file_to_record, media_episode_to_record, media_item_to_record,
-            media_season_to_record, to_i32, to_u64,
+    infrastructure::{
+        entity::{
+            media_library::{
+                drive_file_to_record, drive_sync_state_to_record, escape_like_pattern,
+                library_file_to_record, media_episode_to_record, media_item_to_record,
+                media_season_to_record, to_i32, to_u64,
+            },
+            model::{
+                drive_file, drive_sync_state, library_file, media_episode, media_item, media_season,
+            },
         },
-        model::{
-            drive_file, drive_sync_state, library_file, media_episode, media_item, media_season,
-        },
+        error_conversions::map_db_err,
     },
 };
 
@@ -35,7 +38,8 @@ impl SeaOrmMediaLibraryRepository {
     ) -> AppResult<Option<LibraryFileWithDriveRecord>> {
         let Some(lf) = library_file::Entity::find_by_id(library_file_id)
             .one(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
         else {
             return Ok(None);
         };
@@ -51,7 +55,8 @@ impl SeaOrmMediaLibraryRepository {
             .filter(drive_file::Column::RemoteFileId.eq(remote_file_id))
             .order_by_asc(drive_file::Column::Id)
             .all(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
             .into_iter()
             .map(drive_file_to_record)
             .collect()
@@ -64,7 +69,8 @@ impl SeaOrmMediaLibraryRepository {
             .column(drive_file::Column::Id)
             .into_tuple::<i64>()
             .one(&self.db)
-            .await?;
+            .await
+            .map_err(map_db_err)?;
         Ok(found.is_some())
     }
 
@@ -80,7 +86,8 @@ impl SeaOrmMediaLibraryRepository {
             .filter(media_item::Column::MediaType.eq(media_type.as_str()))
             .filter(media_item::Column::TmdbId.eq(tmdb_id_i32))
             .one(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
         else {
             return Ok(Vec::new());
         };
@@ -102,7 +109,8 @@ impl SeaOrmMediaLibraryRepository {
                         .filter(media_episode::Column::SeasonNumber.eq(season_i32))
                         .filter(media_episode::Column::EpisodeNumber.eq(ep_i32))
                         .one(&self.db)
-                        .await?
+                        .await
+                        .map_err(map_db_err)?
                     else {
                         return Ok(Vec::new());
                     };
@@ -117,7 +125,8 @@ impl SeaOrmMediaLibraryRepository {
                         .column(media_episode::Column::Id)
                         .into_tuple::<i64>()
                         .all(&self.db)
-                        .await?;
+                        .await
+                        .map_err(map_db_err)?;
                     if ep_ids.is_empty() {
                         return Ok(Vec::new());
                     }
@@ -132,7 +141,8 @@ impl SeaOrmMediaLibraryRepository {
                         .column(media_episode::Column::Id)
                         .into_tuple::<i64>()
                         .all(&self.db)
-                        .await?;
+                        .await
+                        .map_err(map_db_err)?;
                     if ep_ids.is_empty() {
                         return Ok(Vec::new());
                     }
@@ -142,7 +152,7 @@ impl SeaOrmMediaLibraryRepository {
             },
         }
 
-        let files = query.all(&self.db).await?;
+        let files = query.all(&self.db).await.map_err(map_db_err)?;
         hydrate_library_files_with_drive(&self.db, files).await
     }
 
@@ -161,7 +171,7 @@ impl SeaOrmMediaLibraryRepository {
             .into_tuple::<String>()
             .one(&self.db)
             .await
-            .map_err(AppError::from)
+            .map_err(map_db_err)
     }
 
     pub(super) async fn list_drive_files_by_drive_impl(
@@ -172,7 +182,8 @@ impl SeaOrmMediaLibraryRepository {
             .filter(drive_file::Column::DriveId.eq(drive_id))
             .order_by_asc(drive_file::Column::Id)
             .all(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
             .into_iter()
             .map(drive_file_to_record)
             .collect()
@@ -184,7 +195,8 @@ impl SeaOrmMediaLibraryRepository {
         let files = library_file::Entity::find()
             .order_by_asc(library_file::Column::Id)
             .all(&self.db)
-            .await?;
+            .await
+            .map_err(map_db_err)?;
         hydrate_library_files_with_drive(&self.db, files).await
     }
 
@@ -192,7 +204,8 @@ impl SeaOrmMediaLibraryRepository {
         let items = media_item::Entity::find()
             .order_by_asc(media_item::Column::Id)
             .all(&self.db)
-            .await?;
+            .await
+            .map_err(map_db_err)?;
         summarize_media_items(&self.db, items).await
     }
 
@@ -248,7 +261,8 @@ impl SeaOrmMediaLibraryRepository {
         };
         let rows = media_item::Model::find_by_statement(stmt)
             .all(&self.db)
-            .await?;
+            .await
+            .map_err(map_db_err)?;
         summarize_media_items(&self.db, rows).await
     }
 
@@ -262,7 +276,8 @@ impl SeaOrmMediaLibraryRepository {
             .filter(media_item::Column::MediaType.eq(media_type.as_str()))
             .filter(media_item::Column::TmdbId.eq(tmdb_i32))
             .one(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
         else {
             return Ok(None);
         };
@@ -275,7 +290,8 @@ impl SeaOrmMediaLibraryRepository {
     ) -> AppResult<Option<MediaItemTree>> {
         let Some(item_model) = media_item::Entity::find_by_id(media_item_id)
             .one(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
         else {
             return Ok(None);
         };
@@ -286,7 +302,8 @@ impl SeaOrmMediaLibraryRepository {
         drive_sync_state::Entity::find()
             .order_by_asc(drive_sync_state::Column::DriveId)
             .all(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
             .into_iter()
             .map(drive_sync_state_to_record)
             .collect()
@@ -298,7 +315,8 @@ impl SeaOrmMediaLibraryRepository {
         let items = media_item::Entity::find()
             .order_by_asc(media_item::Column::Id)
             .all(&self.db)
-            .await?;
+            .await
+            .map_err(map_db_err)?;
         if items.is_empty() {
             return Ok(Vec::new());
         }
@@ -339,7 +357,7 @@ impl SeaOrmMediaLibraryRepository {
             "#,
         ))
         .all(&self.db)
-        .await?;
+        .await.map_err(map_db_err)?;
 
         let drive_rows = ItemDriveRow::find_by_statement(Statement::from_string(
             DbBackend::Sqlite,
@@ -350,7 +368,8 @@ impl SeaOrmMediaLibraryRepository {
             "#,
         ))
         .all(&self.db)
-        .await?;
+        .await
+        .map_err(map_db_err)?;
 
         let spec_rows = ItemTechSpecRow::find_by_statement(Statement::from_string(
             DbBackend::Sqlite,
@@ -363,7 +382,8 @@ impl SeaOrmMediaLibraryRepository {
             "#,
         ))
         .all(&self.db)
-        .await?;
+        .await
+        .map_err(map_db_err)?;
 
         let season_counts = ItemCountRow::find_by_statement(Statement::from_string(
             DbBackend::Sqlite,
@@ -374,7 +394,8 @@ impl SeaOrmMediaLibraryRepository {
             "#,
         ))
         .all(&self.db)
-        .await?;
+        .await
+        .map_err(map_db_err)?;
 
         let episode_counts = ItemCountRow::find_by_statement(Statement::from_string(
             DbBackend::Sqlite,
@@ -385,7 +406,8 @@ impl SeaOrmMediaLibraryRepository {
             "#,
         ))
         .all(&self.db)
-        .await?;
+        .await
+        .map_err(map_db_err)?;
 
         #[derive(Default)]
         struct ItemStats {
@@ -473,7 +495,8 @@ impl SeaOrmMediaLibraryRepository {
         );
         drive_file::Model::find_by_statement(stmt)
             .all(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
             .into_iter()
             .map(drive_file_to_record)
             .collect()
@@ -484,7 +507,8 @@ impl SeaOrmMediaLibraryRepository {
             .filter(drive_file::Column::IsOrphaned.eq(true))
             .order_by_asc(drive_file::Column::Id)
             .all(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
             .into_iter()
             .map(drive_file_to_record)
             .collect()
@@ -496,7 +520,8 @@ impl SeaOrmMediaLibraryRepository {
     ) -> AppResult<Option<DriveFileRecord>> {
         drive_file::Entity::find_by_id(drive_file_id)
             .one(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
             .map(drive_file_to_record)
             .transpose()
     }
@@ -508,7 +533,8 @@ impl SeaOrmMediaLibraryRepository {
             .column(library_file::Column::Id)
             .into_tuple::<i64>()
             .one(&self.db)
-            .await?;
+            .await
+            .map_err(map_db_err)?;
         Ok(found.is_some())
     }
 
@@ -543,7 +569,8 @@ impl SeaOrmMediaLibraryRepository {
             "#,
         ))
         .all(&self.db)
-        .await?;
+        .await
+        .map_err(map_db_err)?;
 
         let orphaned_rows = NullableItemCountRow::find_by_statement(Statement::from_string(
             DbBackend::Sqlite,
@@ -555,7 +582,8 @@ impl SeaOrmMediaLibraryRepository {
             "#,
         ))
         .all(&self.db)
-        .await?;
+        .await
+        .map_err(map_db_err)?;
 
         let mut counts = PersistedAnomalyCounts::default();
         let mut conflict_group_ids: HashSet<i64> = HashSet::new();
@@ -597,7 +625,8 @@ impl SeaOrmMediaLibraryRepository {
             r#"SELECT COUNT(*) AS "cnt" FROM "drive_file" WHERE "is_orphaned" = 1"#,
         ))
         .one(&self.db)
-        .await?;
+        .await
+        .map_err(map_db_err)?;
         match row {
             Some(r) => to_u64(r.cnt, "drive_file.orphaned_cnt"),
             None => Ok(0),
@@ -611,7 +640,8 @@ impl SeaOrmMediaLibraryRepository {
             .filter(drive_file::Column::ShadowedByLibraryFileId.is_not_null())
             .order_by_asc(drive_file::Column::Id)
             .all(&self.db)
-            .await?;
+            .await
+            .map_err(map_db_err)?;
         if shadowed_models.is_empty() {
             return Ok(Vec::new());
         }
@@ -628,7 +658,8 @@ impl SeaOrmMediaLibraryRepository {
                 library_file::Entity::find()
                     .filter(library_file::Column::Id.is_in(chunk.iter().copied()))
                     .all(&self.db)
-                    .await?,
+                    .await
+                    .map_err(map_db_err)?,
             );
         }
         let hydrated = hydrate_library_files_with_drive(&self.db, lf_models).await?;
@@ -663,7 +694,8 @@ impl SeaOrmMediaLibraryRepository {
             .filter(drive_file::Column::MediaItemId.eq(media_item_id))
             .order_by_asc(drive_file::Column::Id)
             .all(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
             .into_iter()
             .map(drive_file_to_record)
             .collect()
@@ -685,7 +717,8 @@ impl SeaOrmMediaLibraryRepository {
         );
         drive_file::Model::find_by_statement(stmt)
             .all(&self.db)
-            .await?
+            .await
+            .map_err(map_db_err)?
             .into_iter()
             .map(drive_file_to_record)
             .collect()
@@ -720,7 +753,8 @@ async fn fetch_items_map<C: ConnectionTrait>(
         let models = media_item::Entity::find()
             .filter(media_item::Column::Id.is_in(chunk.iter().copied()))
             .all(db)
-            .await?;
+            .await
+            .map_err(map_db_err)?;
         for model in models {
             let rec = media_item_to_record(model)?;
             map.insert(rec.id, rec);
@@ -738,7 +772,8 @@ async fn fetch_episodes_map<C: ConnectionTrait>(
         let models = media_episode::Entity::find()
             .filter(media_episode::Column::Id.is_in(chunk.iter().copied()))
             .all(db)
-            .await?;
+            .await
+            .map_err(map_db_err)?;
         for model in models {
             let rec = media_episode_to_record(model)?;
             map.insert(rec.id, rec);
@@ -756,7 +791,8 @@ async fn fetch_drive_files_map<C: ConnectionTrait>(
         let models = drive_file::Entity::find()
             .filter(drive_file::Column::Id.is_in(chunk.iter().copied()))
             .all(db)
-            .await?;
+            .await
+            .map_err(map_db_err)?;
         for model in models {
             let rec = drive_file_to_record(model)?;
             map.insert(rec.id, rec);
@@ -860,7 +896,8 @@ async fn summarize_media_items<C: ConnectionTrait>(
         let mut batch = library_file::Entity::find()
             .filter(library_file::Column::MediaItemId.is_in(chunk.iter().copied()))
             .all(db)
-            .await?;
+            .await
+            .map_err(map_db_err)?;
         files.append(&mut batch);
     }
 
@@ -879,7 +916,8 @@ async fn summarize_media_items<C: ConnectionTrait>(
             .column(drive_file::Column::DriveId)
             .into_tuple::<(i64, String)>()
             .all(db)
-            .await?;
+            .await
+            .map_err(map_db_err)?;
         drive_ids_by_df.extend(rows);
     }
 
@@ -920,7 +958,8 @@ async fn build_media_item_tree<C: ConnectionTrait>(
         .filter(library_file::Column::MediaItemId.eq(item.id))
         .order_by_asc(library_file::Column::Id)
         .all(db)
-        .await?;
+        .await
+        .map_err(map_db_err)?;
     let hydrated = hydrate_library_files_with_drive(db, all_files).await?;
 
     let mut movie_files = Vec::new();
@@ -937,13 +976,15 @@ async fn build_media_item_tree<C: ConnectionTrait>(
         .filter(media_season::Column::MediaItemId.eq(item.id))
         .order_by_asc(media_season::Column::SeasonNumber)
         .all(db)
-        .await?;
+        .await
+        .map_err(map_db_err)?;
     let episodes_models = media_episode::Entity::find()
         .filter(media_episode::Column::MediaItemId.eq(item.id))
         .order_by_asc(media_episode::Column::SeasonNumber)
         .order_by_asc(media_episode::Column::EpisodeNumber)
         .all(db)
-        .await?;
+        .await
+        .map_err(map_db_err)?;
 
     let mut episodes_by_season: HashMap<i64, Vec<MediaEpisodeTree>> = HashMap::new();
     for ep_model in episodes_models {

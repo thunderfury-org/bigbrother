@@ -4,9 +4,8 @@ use crate::{
     application::media_source_observation::{MediaSourceObservation, ObservationNotice},
     application::ports::MessageSender,
     domain::import_record::ImportSource,
-    domain::share::RawFile,
+    domain::share::{RawFile, ShareFileParser},
     error::{AppError, AppResult},
-    infrastructure::share::file_parser::ShareFileParser,
     interface::import::{source_for_fslink, source_for_share_url, source_for_telegram_document},
     interface::runtime::{NotifyService, ObservationProcessor, ShareResolverRuntimeService},
     interface::telegram::{

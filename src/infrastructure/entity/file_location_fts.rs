@@ -1,6 +1,6 @@
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
-use crate::error::AppResult;
+use crate::{error::AppResult, infrastructure::error_conversions::map_db_err};
 
 pub async fn search_location_ids<C>(db: &C, keyword: &str, limit: u64) -> AppResult<Vec<(i64, i64)>>
 where
@@ -40,11 +40,15 @@ where
                 limit.into(),
             ],
         ))
-        .await?;
+        .await
+        .map_err(map_db_err)?;
 
     let mut ranked = Vec::with_capacity(rows.len());
     for row in rows {
-        ranked.push((row.try_get("", "id")?, row.try_get("", "rank")?));
+        ranked.push((
+            row.try_get("", "id").map_err(map_db_err)?,
+            row.try_get("", "rank").map_err(map_db_err)?,
+        ));
     }
     Ok(ranked)
 }
@@ -64,7 +68,8 @@ where
         "DELETE FROM file_location_fts WHERE rowid = ?",
         [location_id.into()],
     ))
-    .await?;
+    .await
+    .map_err(map_db_err)?;
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Sqlite,
         r#"
@@ -78,7 +83,8 @@ where
             fts_document(&descriptions.join(" ")).into(),
         ],
     ))
-    .await?;
+    .await
+    .map_err(map_db_err)?;
     Ok(())
 }
 
@@ -100,11 +106,12 @@ where
             "#,
             [limit.into()],
         ))
-        .await?;
+        .await
+        .map_err(map_db_err)?;
     rows.into_iter()
         .map(|row| row.try_get("", "id"))
         .collect::<Result<Vec<i64>, _>>()
-        .map_err(Into::into)
+        .map_err(map_db_err)
 }
 
 struct FtsQuery {

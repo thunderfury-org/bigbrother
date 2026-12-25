@@ -5,7 +5,9 @@ use sea_orm::DatabaseConnection;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
-    application::ports::DownloadUrlCache, error::AppResult, infrastructure::entity::cache,
+    application::ports::DownloadUrlCache,
+    error::AppResult,
+    infrastructure::{entity::cache, error_conversions::map_db_err},
 };
 
 /// JSON cache with optional TTL.
@@ -20,13 +22,15 @@ impl Cache {
     }
 
     pub async fn get<V: DeserializeOwned + Send>(&self, key: &str) -> AppResult<Option<V>> {
-        match cache::get_by_key(&self.db, key).await? {
+        match cache::get_by_key(&self.db, key).await.map_err(map_db_err)? {
             Some(record) => {
                 // Check expiration (lazy deletion)
                 if let Some(expired_at) = record.expired_at
                     && expired_at <= Utc::now()
                 {
-                    cache::delete_by_key(&self.db, key).await?;
+                    cache::delete_by_key(&self.db, key)
+                        .await
+                        .map_err(map_db_err)?;
                     return Ok(None);
                 }
 
@@ -47,17 +51,21 @@ impl Cache {
         let value_json = serde_json::to_string(value)?;
         let expired_at = ttl.map(|d| Utc::now() + chrono::Duration::from_std(d).unwrap());
 
-        cache::set_record(&self.db, key, &value_json, expired_at).await?;
+        cache::set_record(&self.db, key, &value_json, expired_at)
+            .await
+            .map_err(map_db_err)?;
         Ok(())
     }
 
     pub async fn delete(&self, key: &str) -> AppResult<()> {
-        cache::delete_by_key(&self.db, key).await?;
+        cache::delete_by_key(&self.db, key)
+            .await
+            .map_err(map_db_err)?;
         Ok(())
     }
 
     pub async fn clear_expired(&self) -> AppResult<u64> {
-        Ok(cache::delete_expired(&self.db).await?)
+        cache::delete_expired(&self.db).await.map_err(map_db_err)
     }
 }
 

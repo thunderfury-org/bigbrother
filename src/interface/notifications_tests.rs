@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
@@ -11,11 +12,8 @@ use wiremock::{
 
 use super::{NotificationDeliveryContext, on_send_telegram_message};
 use crate::{
-    application::ports::Message,
-    infrastructure::{
-        event::store::SeaOrmEventStore,
-        event_bus::{Event, EventBus},
-    },
+    application::ports::{Event, Message},
+    infrastructure::{event::store::SeaOrmEventStore, event_bus::EventBus},
     interface::{
         cli::config::{
             AppConfig, NotificationChannelConfig, NotificationProviderKind,
@@ -140,7 +138,7 @@ async fn reply_to_routes_to_source_telegram_while_async_notifications_route_to_c
 
     let (bus, _store) = test_bus().await;
     let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle.clone(), bus, &app_cfg);
+    let ctx = NotificationDeliveryContext::new(handle.clone(), Arc::new(bus), &app_cfg);
 
     on_send_telegram_message(ctx.clone(), Message::new("interactive reply", Some(42)))
         .await
@@ -235,7 +233,7 @@ async fn partial_delivery_failure_retries_only_failed_channel_without_duplicatin
 
     let (bus, store) = test_bus().await;
     let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, bus.clone(), &app_cfg);
+    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus.clone()), &app_cfg);
 
     bus.subscribe(ctx, on_send_telegram_message).await.unwrap();
     bus.publish(&Message::new("partial alert", None))
@@ -296,7 +294,7 @@ async fn targeted_channel_failure_returns_err_without_re_publishing() {
 
     let (bus, store) = test_bus().await;
     let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, bus, &app_cfg);
+    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus), &app_cfg);
 
     let err = on_send_telegram_message(ctx, Message::for_channel("retry me", "tg-flaky"))
         .await
@@ -366,7 +364,7 @@ async fn non_retryable_partial_failure_does_not_re_enqueue_targeted_event() {
 
     let (bus, store) = test_bus().await;
     let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, bus, &app_cfg);
+    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus), &app_cfg);
 
     on_send_telegram_message(ctx, Message::new("alert", None))
         .await
@@ -499,7 +497,7 @@ async fn mixed_telegram_and_ntfy_broadcast_excludes_reply_to_and_supports_hot_re
 
     let (bus, _store) = test_bus().await;
     let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, bus, &app_cfg);
+    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus), &app_cfg);
 
     // Interactive reply must NEVER hit ntfy mocks (verified by expect(1) on broadcast message only)
     on_send_telegram_message(ctx.clone(), Message::new("interactive reply", Some(7)))
@@ -607,7 +605,7 @@ async fn ntfy_transient_failure_retries_only_ntfy_while_permanent_error_is_dropp
 
     let (bus, store) = test_bus().await;
     let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, bus.clone(), &app_cfg);
+    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus.clone()), &app_cfg);
 
     bus.subscribe(ctx, on_send_telegram_message).await.unwrap();
     bus.publish(&Message::new("mixed alert", None))
@@ -667,7 +665,7 @@ async fn single_ntfy_channel_permanent_error_is_non_retryable_and_redacted() {
 
     let (bus, _store) = test_bus().await;
     let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, bus, &app_cfg);
+    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus), &app_cfg);
 
     let err = on_send_telegram_message(ctx, Message::new("alert", None))
         .await

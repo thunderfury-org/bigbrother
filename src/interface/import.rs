@@ -1,6 +1,6 @@
 use crate::application::import::ImportedMedia;
 use crate::domain::import_record::{ImportSource, ImportSourceKind};
-use crate::infrastructure::share::share_provider_kind;
+use crate::domain::share::share_provider_kind;
 
 pub(crate) fn source_for_share_url(raw_url: &str) -> ImportSource {
     let kind = url::Url::parse(raw_url)

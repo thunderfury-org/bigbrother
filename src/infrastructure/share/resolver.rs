@@ -1,11 +1,13 @@
 use crate::{
     application::ports::ShareResolver,
-    domain::share::RawFile,
+    domain::share::{
+        RawFile, parse_pan115_share_parts, parse_pan123_share_parts, parse_quark_share_parts,
+    },
     error::{AppError, AppResult},
     infrastructure::share::{
-        pan115::{self, Pan115ShareService, Pan115ShareSource},
-        pan123::{self, Pan123ShareService, Pan123ShareSource},
-        quark::{self, QuarkShareService, QuarkShareSource},
+        pan115::{Pan115ShareService, Pan115ShareSource},
+        pan123::{Pan123ShareService, Pan123ShareSource},
+        quark::{QuarkShareService, QuarkShareSource},
     },
 };
 use tracing::info;
@@ -43,19 +45,19 @@ where
             AppError::InvalidParameter(format!("invalid share url '{url}': {err}"))
         })?;
 
-        if let Some((share_key, password)) = pan123::parse_share_parts(&url) {
+        if let Some((share_key, password)) = parse_pan123_share_parts(&url) {
             info!("Resolving supported share url with provider pan123");
             self.pan123
                 .raw_files_from_share(&share_key, &password)
                 .await
                 .map(Some)
-        } else if let Some((share_code, receive_code)) = pan115::parse_share_parts(&url) {
+        } else if let Some((share_code, receive_code)) = parse_pan115_share_parts(&url) {
             info!("Resolving supported share url with provider pan115");
             self.pan115
                 .raw_files_from_share(&share_code, &receive_code)
                 .await
                 .map(Some)
-        } else if let Some(parts) = quark::parse_share_parts(&url) {
+        } else if let Some(parts) = parse_quark_share_parts(&url) {
             info!("Resolving supported share url with provider quark");
             self.quark.raw_files_from_share(&parts).await.map(Some)
         } else {

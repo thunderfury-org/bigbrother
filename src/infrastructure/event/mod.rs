@@ -1,4 +1,4 @@
-use crate::{application::ports::Message, infrastructure::event_bus::Event};
+use crate::application::ports::{Event, Message};
 
 pub mod publisher;
 pub mod store;

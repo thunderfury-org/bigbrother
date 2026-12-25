@@ -1,138 +1,13 @@
-use url::Url;
-
 use crate::{
-    domain::share::{FileHash, RawFile},
+    domain::share::{FileHash, QuarkShareParts, RawFile},
     error::{AppError, AppResult},
-    infrastructure::client::quark::{QuarkShareClient, QuarkShareEntry, encode_share_file_token},
+    infrastructure::{
+        client::quark::{QuarkShareClient, QuarkShareEntry, encode_share_file_token},
+        error_conversions::map_client_request_err,
+    },
 };
 
 use super::traversal::{DirectoryEntries, ShareTraversal, child_share_path};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct QuarkShareParts {
-    pub pwd_id: String,
-    pub passcode: String,
-    pub start_pdir_fid: String,
-    pub start_pdir_path: String,
-}
-
-pub(crate) fn parse_share_parts(url: &Url) -> Option<QuarkShareParts> {
-    if !(url
-        .host_str()
-        .is_some_and(|host| host.eq_ignore_ascii_case("pan.quark.cn"))
-        && url.path().starts_with("/s/"))
-    {
-        return None;
-    }
-
-    let pwd_id = url
-        .path()
-        .strip_prefix('/')
-        .and_then(|path| path.split('/').nth(1))
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_owned();
-    if pwd_id.is_empty() {
-        return None;
-    }
-
-    let passcode = url
-        .query_pairs()
-        .find(|(key, _)| key == "pwd")
-        .map(|(_, value)| value.trim().to_owned())
-        .unwrap_or_default();
-
-    let (start_pdir_fid, start_pdir_path) =
-        extract_fragment_pdir(url.fragment()).unwrap_or_else(|| ("0".to_owned(), String::new()));
-
-    Some(QuarkShareParts {
-        pwd_id,
-        passcode,
-        start_pdir_fid,
-        start_pdir_path,
-    })
-}
-
-fn is_valid_quark_fid(candidate: &str) -> bool {
-    candidate.len() == 32 && candidate.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn parse_fragment_segment(segment: &str) -> Option<(String, Option<String>)> {
-    let trimmed = segment.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let (fid_raw, name_raw) = match trimmed.split_once('-') {
-        Some((fid, name)) => (fid.trim(), Some(name)),
-        None => (trimmed, None),
-    };
-    if !is_valid_quark_fid(fid_raw) {
-        return None;
-    }
-    let name = name_raw.and_then(|raw| {
-        let decoded = decode_percent(raw);
-        let trimmed_name = decoded.trim();
-        (!trimmed_name.is_empty()).then(|| trimmed_name.to_owned())
-    });
-    Some((fid_raw.to_owned(), name))
-}
-
-fn decode_percent(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out)
-        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn extract_fragment_pdir(fragment: Option<&str>) -> Option<(String, String)> {
-    let frag = fragment?.trim();
-    let frag_path = frag.split('?').next().unwrap_or(frag);
-    let rest = frag_path
-        .strip_prefix("/list/share/")
-        .or_else(|| frag_path.strip_prefix("list/share/"))?;
-    let segments: Vec<&str> = rest
-        .split('/')
-        .map(str::trim)
-        .filter(|seg| !seg.is_empty())
-        .collect();
-    let last = *segments.last()?;
-    let (target_fid, _) = parse_fragment_segment(last)?;
-
-    let mut path_parts = Vec::new();
-    for segment in segments {
-        if let Some((_, Some(name))) = parse_fragment_segment(segment) {
-            path_parts.push(name);
-        }
-    }
-    let start_path = if path_parts.is_empty() {
-        String::new()
-    } else {
-        format!("/{}", path_parts.join("/"))
-    };
-    Some((target_fid, start_path))
-}
 
 #[derive(Clone)]
 pub struct QuarkShareService<S> {
@@ -157,7 +32,9 @@ pub(crate) trait QuarkShareSource: Clone {
 
 impl QuarkShareSource for QuarkShareClient {
     async fn get_share_stoken(&self, pwd_id: &str, passcode: &str) -> AppResult<String> {
-        Ok(self.get_share_stoken(pwd_id, passcode).await?)
+        self.get_share_stoken(pwd_id, passcode)
+            .await
+            .map_err(map_client_request_err)
     }
 
     async fn list_share_files(
@@ -167,9 +44,9 @@ impl QuarkShareSource for QuarkShareClient {
         stoken: &str,
         pdir_fid: &str,
     ) -> AppResult<Vec<QuarkShareEntry>> {
-        Ok(self
-            .list_share_files(pwd_id, passcode, stoken, pdir_fid)
-            .await?)
+        self.list_share_files(pwd_id, passcode, stoken, pdir_fid)
+            .await
+            .map_err(map_client_request_err)
     }
 }
 
@@ -249,73 +126,12 @@ mod tests {
     use std::collections::HashMap;
     use url::Url;
 
-    use super::{QuarkShareParts, QuarkShareService, QuarkShareSource, parse_share_parts};
+    use super::{QuarkShareParts, QuarkShareService, QuarkShareSource};
     use crate::{
+        domain::share::parse_quark_share_parts as parse_share_parts,
         error::AppResult,
         infrastructure::client::quark::{QuarkShareEntry, decode_share_file_token},
     };
-
-    #[test]
-    fn parses_basic_password_and_fragment_subdir_quark_urls() {
-        let basic = Url::parse("https://pan.quark.cn/s/abc12345").unwrap();
-        assert_eq!(
-            parse_share_parts(&basic),
-            Some(QuarkShareParts {
-                pwd_id: "abc12345".into(),
-                passcode: String::new(),
-                start_pdir_fid: "0".into(),
-                start_pdir_path: String::new(),
-            })
-        );
-
-        let with_pwd = Url::parse("https://pan.quark.cn/s/abc12345?pwd=9876").unwrap();
-        assert_eq!(
-            parse_share_parts(&with_pwd),
-            Some(QuarkShareParts {
-                pwd_id: "abc12345".into(),
-                passcode: "9876".into(),
-                start_pdir_fid: "0".into(),
-                start_pdir_path: String::new(),
-            })
-        );
-
-        let sub = Url::parse(
-            "https://pan.quark.cn/s/abc12345?pwd=1111#/list/share/0123456789abcdef0123456789abcdef-Breaking-Bad%20(2008)/fedcba9876543210fedcba9876543210-Season%2001/",
-        )
-        .unwrap();
-        assert_eq!(
-            parse_share_parts(&sub),
-            Some(QuarkShareParts {
-                pwd_id: "abc12345".into(),
-                passcode: "1111".into(),
-                start_pdir_fid: "fedcba9876543210fedcba9876543210".into(),
-                start_pdir_path: "/Breaking-Bad (2008)/Season 01".into(),
-            })
-        );
-
-        let fid_only = Url::parse(
-            "https://pan.quark.cn/s/abc12345#/list/share/0123456789abcdef0123456789abcdef",
-        )
-        .unwrap();
-        assert_eq!(
-            parse_share_parts(&fid_only),
-            Some(QuarkShareParts {
-                pwd_id: "abc12345".into(),
-                passcode: String::new(),
-                start_pdir_fid: "0123456789abcdef0123456789abcdef".into(),
-                start_pdir_path: String::new(),
-            })
-        );
-
-        assert_eq!(
-            parse_share_parts(&Url::parse("https://pan.quark.cn/s/").unwrap()),
-            None
-        );
-        assert_eq!(
-            parse_share_parts(&Url::parse("https://example.com/s/abc12345").unwrap()),
-            None
-        );
-    }
 
     #[derive(Clone, Default)]
     struct FakeQuarkShareSource {

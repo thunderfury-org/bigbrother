@@ -1,6 +1,9 @@
 use sea_orm::DatabaseConnection;
 
-use crate::{error::AppResult, infrastructure::entity::event};
+use crate::{
+    error::AppResult,
+    infrastructure::{entity::event, error_conversions::map_db_err},
+};
 
 #[derive(Debug, Clone)]
 pub struct EventRecord {
@@ -19,13 +22,16 @@ impl SeaOrmEventStore {
     }
 
     pub async fn append(&self, name: &str, payload: &str) -> AppResult<()> {
-        event::add_record(&self.db, name, payload).await?;
+        event::add_record(&self.db, name, payload)
+            .await
+            .map_err(map_db_err)?;
         Ok(())
     }
 
     pub async fn list_pending(&self, name: &str, limit: u64) -> AppResult<Vec<EventRecord>> {
         Ok(event::list_next_records(&self.db, name, limit)
-            .await?
+            .await
+            .map_err(map_db_err)?
             .into_iter()
             .map(|record| EventRecord {
                 id: record.id,
@@ -35,7 +41,9 @@ impl SeaOrmEventStore {
     }
 
     pub async fn ack(&self, id: i64) -> AppResult<()> {
-        event::mark_as_acknowledged(&self.db, id).await?;
+        event::mark_as_acknowledged(&self.db, id)
+            .await
+            .map_err(map_db_err)?;
         Ok(())
     }
 }

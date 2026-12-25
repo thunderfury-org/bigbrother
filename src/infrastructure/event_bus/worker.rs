@@ -4,8 +4,7 @@ use tokio::time::sleep;
 use tracing::error;
 
 use crate::{
-    error::AppResult,
-    infrastructure::{event::store::SeaOrmEventStore, event_bus::Event},
+    application::ports::Event, error::AppResult, infrastructure::event::store::SeaOrmEventStore,
 };
 
 #[derive(Clone)]

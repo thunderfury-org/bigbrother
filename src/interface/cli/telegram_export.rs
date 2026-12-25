@@ -10,8 +10,8 @@ use crate::{
         FileIndexRepository, ShareResolver, TelegramExportStateRecord,
         TelegramExportStateRepository,
     },
+    domain::share::ShareFileParser,
     error::{AppError, AppResult},
-    infrastructure::share::file_parser::ShareFileParser,
     interface::telegram::{
         export::{ExportRoot, extract_media_sources, message_description},
         file_index::MediaSource,

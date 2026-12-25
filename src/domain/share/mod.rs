@@ -1,3 +1,12 @@
+pub mod file_parser;
+pub mod links;
+
+pub use file_parser::ShareFileParser;
+pub use links::{
+    QuarkShareParts, is_supported_share_url, parse_pan115_share_parts, parse_pan123_share_parts,
+    parse_quark_share_parts, share_provider_kind,
+};
+
 #[derive(Debug, Clone)]
 pub struct RawFile {
     pub id: Option<String>,

@@ -1,44 +1,13 @@
-use std::fmt;
-
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use serde::{Deserialize, Serialize};
+
+use crate::domain::ntfy::{NtfyAuth, is_valid_ntfy_topic, validate_ntfy_server_url};
 
 use super::{
     RequestError, RequestResult, map_probe_reqwest_error, map_probe_status_error,
     probe_http_client, sanitize_error_message,
 };
-
-pub const DEFAULT_NTFY_SERVER_URL: &str = "https://ntfy.sh";
-pub const DEFAULT_NTFY_TITLE: &str = "BigBrother";
-pub const DEFAULT_NTFY_PRIORITY: u8 = 3;
-pub const MIN_NTFY_PRIORITY: u8 = 1;
-pub const MAX_NTFY_PRIORITY: u8 = 5;
-
-#[derive(Clone, Default, PartialEq, Eq)]
-pub enum NtfyAuth {
-    #[default]
-    None,
-    Bearer(String),
-    Basic {
-        username: String,
-        password: String,
-    },
-}
-
-impl fmt::Debug for NtfyAuth {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::None => f.write_str("None"),
-            Self::Bearer(_) => f.write_str("Bearer([REDACTED])"),
-            Self::Basic { username, .. } => f
-                .debug_struct("Basic")
-                .field("username", username)
-                .field("password", &"[REDACTED]")
-                .finish(),
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NtfyPublishRequest {
@@ -71,72 +40,6 @@ struct PublishJsonPayload<'a> {
 
 fn is_empty_slice(slice: &[String]) -> bool {
     slice.is_empty()
-}
-
-pub fn is_valid_ntfy_topic(topic: &str) -> bool {
-    !topic.is_empty()
-        && !topic
-            .chars()
-            .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#'))
-}
-
-pub fn normalize_ntfy_tags(tags: impl IntoIterator<Item = String>) -> Vec<String> {
-    tags.into_iter()
-        .map(|tag| tag.trim().to_owned())
-        .filter(|tag| !tag.is_empty())
-        .collect()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NtfyAuthConfigError {
-    Conflict,
-    MissingUsername,
-    MissingPassword,
-}
-
-pub fn resolve_ntfy_auth(
-    token: &str,
-    username: &str,
-    password: &str,
-) -> Result<NtfyAuth, NtfyAuthConfigError> {
-    let trimmed_token = token.trim();
-    let trimmed_username = username.trim();
-    let has_token = !trimmed_token.is_empty();
-    let has_username = !trimmed_username.is_empty();
-    let has_password = !password.is_empty();
-
-    if has_token && (has_username || has_password) {
-        Err(NtfyAuthConfigError::Conflict)
-    } else if has_username && !has_password {
-        Err(NtfyAuthConfigError::MissingPassword)
-    } else if !has_username && has_password {
-        Err(NtfyAuthConfigError::MissingUsername)
-    } else if has_token {
-        Ok(NtfyAuth::Bearer(trimmed_token.to_owned()))
-    } else if has_username && has_password {
-        Ok(NtfyAuth::Basic {
-            username: trimmed_username.to_owned(),
-            password: password.to_owned(),
-        })
-    } else {
-        Ok(NtfyAuth::None)
-    }
-}
-
-pub fn validate_ntfy_server_url(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("ntfy server_url must not be empty".to_owned());
-    }
-    let parsed = url::Url::parse(trimmed)
-        .map_err(|err| format!("ntfy server_url is not a valid URL: {err}"))?;
-    if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err("ntfy server_url must use http or https scheme".to_owned());
-    }
-    if parsed.cannot_be_a_base() || parsed.host_str().is_none_or(str::is_empty) {
-        return Err("ntfy server_url must include a valid host".to_owned());
-    }
-    Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
 pub fn build_auth_header_value(auth: &NtfyAuth) -> Option<String> {

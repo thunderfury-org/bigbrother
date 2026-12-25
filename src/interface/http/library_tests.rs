@@ -10,6 +10,7 @@ use tower::ServiceExt;
 use crate::{
     application::{
         library_locks::LibraryLockCoordinator,
+        library_sync::LibrarySyncController,
         ports::{
             DriveRegistry, DriveRegistryHandle, FileStore, LibraryGateway, LocalEntry,
             MediaLibraryRepo, RegisteredDrive,
@@ -19,7 +20,7 @@ use crate::{
     domain::{drive::DriveProviderKind, import::LibraryFile, share::FileHash},
     error::AppResult,
     infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
-    interface::{http::console::LibraryWorkbenchDeps, library_sync::LibrarySyncController},
+    interface::http::console::LibraryWorkbenchDeps,
     migration::{Migrator, MigratorTrait},
 };
 

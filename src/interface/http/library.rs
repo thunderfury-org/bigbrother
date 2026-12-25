@@ -14,14 +14,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     application::{
+        library_sync::{LibrarySyncController, LibrarySyncState as ControllerSyncState, StartSync},
         ports::{DriveSyncStateRecord, PersistedDriveSyncStatus},
         sync_strm::{MediaConflictCandidate, MediaSyncConflict, SyncReport, SyncTarget},
     },
     domain::drive::DriveProviderKind,
     error::AppError,
-    interface::library_sync::{
-        LibrarySyncController, LibrarySyncState as ControllerSyncState, StartSync,
-    },
 };
 
 use super::console::{LibraryWorkbenchDeps, app_error_to_response, json_response};

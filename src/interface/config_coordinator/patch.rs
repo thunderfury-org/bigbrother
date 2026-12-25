@@ -1,11 +1,13 @@
 use serde::Deserialize;
 
 use crate::{
-    domain::drive::DriveProviderKind,
-    infrastructure::client::ntfy::{
-        DEFAULT_NTFY_PRIORITY, DEFAULT_NTFY_SERVER_URL, DEFAULT_NTFY_TITLE, MAX_NTFY_PRIORITY,
-        MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic, normalize_ntfy_tags,
-        resolve_ntfy_auth,
+    domain::{
+        drive::DriveProviderKind,
+        ntfy::{
+            DEFAULT_NTFY_PRIORITY, DEFAULT_NTFY_SERVER_URL, DEFAULT_NTFY_TITLE, MAX_NTFY_PRIORITY,
+            MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic, normalize_ntfy_tags,
+            resolve_ntfy_auth,
+        },
     },
     interface::cli::config::{
         AppConfig, DEFAULT_DRIVE_PRIORITY, DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL,
