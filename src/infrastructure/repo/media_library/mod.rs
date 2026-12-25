@@ -5,7 +5,7 @@ mod queries;
 
 use sea_orm::DatabaseConnection;
 
-use crate::application::ports::{
+use bigbrother_application::ports::{
     CommitLibraryFileInput, CommitLibraryFileResult, DriveDirInput, DriveFileRecord,
     DriveFileUpsert, DriveSyncStateRecord, DriveSyncStateUpsert, LibraryFileWithDriveRecord,
     MediaItemCatalogRow, MediaItemRecord, MediaItemSummary, MediaItemTree, MediaLibraryRepository,
@@ -172,11 +172,6 @@ impl MediaLibraryRepository for SeaOrmMediaLibraryRepository {
 
     async fn list_media_item_catalog_rows(&self) -> AppResult<Vec<MediaItemCatalogRow>> {
         self.list_media_item_catalog_rows_impl().await
-    }
-
-    #[cfg(test)]
-    async fn list_unbound_active_drive_files(&self) -> AppResult<Vec<DriveFileRecord>> {
-        self.list_unbound_active_drive_files_impl().await
     }
 
     async fn list_orphaned_drive_files(&self) -> AppResult<Vec<DriveFileRecord>> {

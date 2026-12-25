@@ -8,8 +8,8 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::application::{
-    integration_check::{
+use bigbrother_application::{
+    ops::integration_check::{
         IntegrationCheckFailure, IntegrationCheckOutcome, IntegrationCheckService,
     },
     ports::{IntegrationProbeDetails, IntegrationTarget},
@@ -110,7 +110,7 @@ pub(super) async fn test_notification_channel(
 }
 
 async fn run_integration_check(
-    service: &crate::application::integration_check::IntegrationCheckService,
+    service: &bigbrother_application::ops::integration_check::IntegrationCheckService,
     target: IntegrationTarget,
 ) -> Response {
     match service.test_connection(target).await {

@@ -6,18 +6,18 @@ use sea_orm::DatabaseConnection;
 use tower::ServiceExt;
 
 use crate::{
-    application::{
-        delete_media::DeleteMediaService,
-        library_locks::LibraryLockCoordinator,
-        ports::{
-            CommitLibraryFileInput, DriveFileUpsert, DriveRegistry, EpisodeSlotInput, FileStore,
-            LibraryFileMetadataInput, LibraryGateway, LibraryMediaUpdate, LibraryMediaUpdateKind,
-            LibraryUpdateNotifier, LocalEntry, MediaItemUpsert, MediaLibraryRepository,
-            RegisteredDrive, library_update::test_support::RecordingLibraryUpdateNotifier,
-        },
-    },
     infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     migration::{Migrator, MigratorTrait},
+};
+use bigbrother_application::{
+    library::delete_media::DeleteMediaService,
+    library::library_locks::LibraryLockCoordinator,
+    ports::{
+        CommitLibraryFileInput, DriveFileUpsert, DriveRegistry, EpisodeSlotInput, FileStore,
+        LibraryFileMetadataInput, LibraryGateway, LibraryMediaUpdate, LibraryMediaUpdateKind,
+        LibraryUpdateNotifier, LocalEntry, MediaItemUpsert, MediaLibraryRepository,
+        RegisteredDrive, library_update::test_support::RecordingLibraryUpdateNotifier,
+    },
 };
 use bigbrother_domain::{
     drive::DriveProviderKind, error::AppResult, import::LibraryFile, library::LibraryFileRole,

@@ -1,11 +1,11 @@
-use crate::application::{
+use bigbrother_application::{
+    import::recorded_import::RecordedImportService,
     import::{ImportRouteContext, MetadataLookup, ParsedMediaInfo},
-    recorded_import::RecordedImportService,
-    sync_strm::SyncTarget,
+    library::sync_strm::SyncTarget,
 };
 use bigbrother_domain::error::{self, AppResult};
 
-use crate::interface::import::{
+use bigbrother_application::ops::import_summary::{
     NO_NEW_MEDIA_MESSAGE, format_import_summaries, format_verbose_import_notes,
     source_for_share_url,
 };
@@ -388,7 +388,7 @@ fn display_share_path(path: &str) -> &str {
 }
 
 async fn resolve_share_url_raw_files(
-    resolver: &dyn crate::application::ports::ShareResolver,
+    resolver: &dyn bigbrother_application::ports::ShareResolver,
     url: &str,
 ) -> AppResult<Vec<bigbrother_domain::share::RawFile>> {
     resolver.raw_files_from_url(url).await?.ok_or_else(|| {
@@ -569,7 +569,7 @@ pub(crate) async fn run_auth_pan115_with_ctx(
     openapi_only: bool,
     poll_interval: std::time::Duration,
 ) -> AppResult<()> {
-    use crate::application::ports::{DriveQrAuthMode, DriveQrPollOutcome};
+    use bigbrother_application::ports::{DriveQrAuthMode, DriveQrPollOutcome};
 
     let (resolved_id, pan115_config) = resolve_pan115_drive(ctx.config().get_drives(), drive_id)?;
     let drive_auth = ctx.drive_auth_service();
@@ -731,8 +731,8 @@ pub(crate) async fn run_auth_quark_with_ctx(
     drive_id: Option<&str>,
     poll_interval: std::time::Duration,
 ) -> AppResult<()> {
-    use crate::application::ports::DriveQrPollOutcome;
     use base64::Engine;
+    use bigbrother_application::ports::DriveQrPollOutcome;
 
     let (resolved_id, quark_config) = resolve_quark_drive(ctx.config().get_drives(), drive_id)?;
     let drive_auth = ctx.drive_auth_service();
@@ -887,7 +887,7 @@ pub(crate) async fn run_sync(data_dir: &str, drive_id: Option<&str>) -> AppResul
 #[cfg(test)]
 mod tests {
     use super::{format_file_size, format_share_list_output, resolve_share_url_raw_files};
-    use crate::application::ports::ShareResolver;
+    use bigbrother_application::ports::ShareResolver;
     use bigbrother_domain::{
         error::AppResult,
         share::{FileHash, RawFile},

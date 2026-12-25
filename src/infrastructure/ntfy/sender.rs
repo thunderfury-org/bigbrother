@@ -1,4 +1,4 @@
-use crate::application::ports::{Message, MessageSender};
+use bigbrother_application::ports::{Message, MessageSender};
 use bigbrother_clients::{RequestError, ntfy};
 use bigbrother_domain::{
     error::{AppError, AppResult},

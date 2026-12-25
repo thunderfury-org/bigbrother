@@ -4,7 +4,6 @@ use futures::future::join_all;
 use tracing::{debug, error, info, warn};
 
 use crate::{
-    application::ports::{EventPublisherHandle, Message, MessageSender, publish_event},
     infrastructure::{ntfy::sender::NtfySender, telegram::sender::TelegramBotSender},
     interface::{
         cli::config::{AppConfig, NotificationProviderSettings},
@@ -12,6 +11,7 @@ use crate::{
         telegram::TelegramRuntimeHandle,
     },
 };
+use bigbrother_application::ports::{EventPublisherHandle, Message, MessageSender, publish_event};
 use bigbrother_domain::{
     error::{AppError, AppResult},
     ntfy::{

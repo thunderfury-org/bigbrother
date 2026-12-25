@@ -9,11 +9,11 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::application::{
-    community::CommunityService,
-    file_index::FileIndexService,
+use bigbrother_application::{
+    file_index::index::FileIndexService,
+    import::recorded_import::RecordedImportService,
+    ops::community::CommunityService,
     ports::{CommunityThread, ShareResolverHandle},
-    recorded_import::RecordedImportService,
 };
 
 use super::console::{
@@ -69,7 +69,7 @@ pub(super) struct ImportThreadsRequest {
 
 #[derive(Debug, Serialize)]
 struct ImportThreadsResponse {
-    results: Vec<crate::application::community::CommunityImportResult>,
+    results: Vec<bigbrother_application::ops::community::CommunityImportResult>,
 }
 
 pub(super) async fn search_threads(
@@ -174,14 +174,14 @@ fn threads_to_json(threads: Vec<CommunityThread>) -> CommunityThreadPageJson {
 mod tests {
     use super::*;
     use crate::{
-        application::{
-            file_index::FileIndexService,
-            ports::{CommunityCatalog, CommunityCatalogHandle, CommunityThreadShares},
-        },
         infrastructure::repo::file_index::SeaOrmFileIndexRepository,
         migration::{Migrator, MigratorTrait},
     };
     use axum::body::to_bytes;
+    use bigbrother_application::{
+        file_index::index::FileIndexService,
+        ports::{CommunityCatalog, CommunityCatalogHandle, CommunityThreadShares},
+    };
     use bigbrother_domain::error::AppResult;
     use sea_orm::{ConnectOptions, Database};
     use tower::ServiceExt;

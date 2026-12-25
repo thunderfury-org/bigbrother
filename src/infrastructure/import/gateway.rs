@@ -6,9 +6,9 @@ use tokio::sync::RwLock;
 use tracing::warn;
 
 use super::dir_cache::{LibraryDirCache, MkdirOutcome, invalidate_dir_cache, resolve_dir_walk};
-use crate::{
-    application::ports::{DownloadUrlRequest, DownloadUrlSource, LibraryGateway, MetadataCatalog},
-    infrastructure::{cache::Cache, error_conversions::map_client_request_err},
+use crate::infrastructure::{cache::Cache, error_conversions::map_client_request_err};
+use bigbrother_application::ports::{
+    DownloadUrlRequest, DownloadUrlSource, LibraryGateway, MetadataCatalog,
 };
 use bigbrother_clients::{RequestError, pan123, tmdb};
 use bigbrother_domain::{

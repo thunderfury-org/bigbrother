@@ -10,10 +10,8 @@ use axum::{
 use reqwest::StatusCode;
 use tracing::error;
 
-use crate::{
-    application::resolve_download_url::ResolveDownloadUrlService,
-    interface::runtime::MediaDownloadUrlService,
-};
+use crate::interface::runtime::MediaDownloadUrlService;
+use bigbrother_application::playback::resolve_download_url::ResolveDownloadUrlService;
 use bigbrother_domain::{error::AppError, library::parse_strm_target_from_query_params};
 
 #[derive(Clone)]

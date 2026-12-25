@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
-use crate::application::ports::{DownloadUrlRequest, DownloadUrlSource, LibraryGateway};
+use bigbrother_application::ports::{DownloadUrlRequest, DownloadUrlSource, LibraryGateway};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path, query_param, query_param_is_missing},

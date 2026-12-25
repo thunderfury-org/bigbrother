@@ -4,7 +4,7 @@ use sea_orm::{
     QuerySelect,
 };
 
-use crate::application::ports::{
+use bigbrother_application::ports::{
     ImportRecordCreate, ImportRecordFilter, ImportRecordFinalize, ImportRecordPage,
     ImportRecordPaging, ImportRecordView,
 };

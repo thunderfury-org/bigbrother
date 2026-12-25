@@ -4,7 +4,7 @@ use sea_orm::{
     sea_query::OnConflict,
 };
 
-use crate::application::ports::TelegramExportStateRecord;
+use bigbrother_application::ports::TelegramExportStateRecord;
 
 use super::model::telegram_export_state;
 

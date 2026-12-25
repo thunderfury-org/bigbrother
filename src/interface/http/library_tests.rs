@@ -8,18 +8,18 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use crate::{
-    application::{
-        library_locks::LibraryLockCoordinator,
-        library_sync::LibrarySyncController,
-        ports::{
-            DriveRegistry, DriveRegistryHandle, FileStore, LibraryGateway, LocalEntry,
-            MediaLibraryRepo, RegisteredDrive,
-        },
-        sync_strm::{SyncStrmConfig, SyncStrmService},
-    },
     infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     interface::http::console::LibraryWorkbenchDeps,
     migration::{Migrator, MigratorTrait},
+};
+use bigbrother_application::{
+    library::library_locks::LibraryLockCoordinator,
+    library::library_sync::LibrarySyncController,
+    library::sync_strm::{SyncStrmConfig, SyncStrmService},
+    ports::{
+        DriveRegistry, DriveRegistryHandle, FileStore, LibraryGateway, LocalEntry,
+        MediaLibraryRepo, RegisteredDrive,
+    },
 };
 use bigbrother_domain::{
     drive::DriveProviderKind, error::AppResult, import::LibraryFile, share::FileHash,
@@ -152,7 +152,7 @@ async fn router_with_drives_and_db(
         media_library.clone(),
         LibraryLockCoordinator::new(),
         Arc::new(FakeFileStore),
-        Arc::new(crate::application::ports::NoopLibraryUpdateNotifier),
+        Arc::new(bigbrother_application::ports::NoopLibraryUpdateNotifier),
         SyncStrmConfig {
             local_path: "/local".into(),
             strm_download_url: "https://host/d".into(),
@@ -471,7 +471,7 @@ async fn get_library_sync_persists_across_restart_and_reflects_cli_sync() {
     // Simulate CLI `bigbrother sync` writing directly to shared SQLite DB while Web server wasn't running
     let (_, cli_service) = router_with_drives_and_db(db.clone(), drives.clone()).await;
     cli_service
-        .execute_target(crate::application::sync_strm::SyncTarget::AllEnabled)
+        .execute_target(bigbrother_application::library::sync_strm::SyncTarget::AllEnabled)
         .await
         .unwrap();
 

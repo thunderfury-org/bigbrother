@@ -1,12 +1,12 @@
-use crate::{
-    application::{
-        file_index::FileIndexService,
-        import::{ParseService, TransferWorkflow, identify::MediaIdentifyService},
-        media_source_observation::ProcessObservationService,
-        resolve_download_url::ResolveDownloadUrlService,
-        subscription::manage::ManageSubscriptionsService,
-    },
-    infrastructure::{event::publisher::EventBusPublisher, share::resolver::ShareResolverService},
+use crate::infrastructure::{
+    event::publisher::EventBusPublisher, share::resolver::ShareResolverService,
+};
+use bigbrother_application::{
+    file_index::index::FileIndexService,
+    import::media_source_observation::ProcessObservationService,
+    import::{ParseService, TransferWorkflow, identify::MediaIdentifyService},
+    playback::resolve_download_url::ResolveDownloadUrlService,
+    subscription::manage::ManageSubscriptionsService,
 };
 use bigbrother_clients::{pan115, pan123, quark};
 

@@ -1,7 +1,5 @@
-use crate::{
-    application::ports::{Message, MessageSender},
-    infrastructure::event_bus::EventBus,
-};
+use crate::infrastructure::event_bus::EventBus;
+use bigbrother_application::ports::{Message, MessageSender};
 use bigbrother_domain::error::AppResult;
 
 #[derive(Clone)]

@@ -9,12 +9,10 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::{
-    application::{
-        file_index::FileIndexService, ports::ShareResolverHandle,
-        recorded_import::RecordedImportService, share_import::ShareImportService,
-    },
-    interface::import::source_for_share_url,
+use bigbrother_application::ops::import_summary::source_for_share_url;
+use bigbrother_application::{
+    file_index::index::FileIndexService, import::recorded_import::RecordedImportService,
+    import::share_import::ShareImportService, ports::ShareResolverHandle,
 };
 
 use super::console::{ImportPipelineFactory, app_error_to_response, json_response};
@@ -90,13 +88,13 @@ pub(super) async fn import_share(
 mod tests {
     use super::*;
     use crate::{
-        application::file_index::FileIndexService,
         infrastructure::repo::{
             file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
         },
         migration::{Migrator, MigratorTrait},
     };
     use axum::body::to_bytes;
+    use bigbrother_application::file_index::index::FileIndexService;
     use sea_orm::{ConnectOptions, Database};
     use tower::ServiceExt;
 
@@ -160,15 +158,6 @@ mod tests {
         use std::sync::Arc;
 
         use crate::{
-            application::{
-                import_local_store::ImportLocalStore,
-                library_locks::LibraryLockCoordinator,
-                ports::{
-                    DriveRegistry, DriveRegistryHandle, ImportRecordFilter, ImportRecordPaging,
-                    ImportRecordRepository, MediaLibraryRepo, NoopLibraryUpdateNotifier,
-                    RegisteredDrive,
-                },
-            },
             infrastructure::{
                 fs::tokio_file_store::TokioFileStore,
                 import::gateway::{PanLibraryGateway, TmdbMetadataGateway},
@@ -180,6 +169,15 @@ mod tests {
                 title_extractor::TitleExtractorService,
             },
             interface::runtime::{IdentifyService, ImportService, ShareResolverRuntimeService},
+        };
+        use bigbrother_application::{
+            import::local_store::ImportLocalStore,
+            library::library_locks::LibraryLockCoordinator,
+            ports::{
+                DriveRegistry, DriveRegistryHandle, ImportRecordFilter, ImportRecordPaging,
+                ImportRecordRepository, MediaLibraryRepo, NoopLibraryUpdateNotifier,
+                RegisteredDrive,
+            },
         };
         use bigbrother_clients::{pan115, pan123, tmdb};
         use bigbrother_domain::drive::DriveProviderKind;
@@ -235,7 +233,8 @@ mod tests {
             ),
         ));
 
-        let importer: crate::application::import::MediaImporterHandle = Arc::new(import_service);
+        let importer: bigbrother_application::import::MediaImporterHandle =
+            Arc::new(import_service);
         let router = router(ShareState {
             file_index_service: Arc::new(files),
             import_pipeline_factory: Some(Arc::new(move || {

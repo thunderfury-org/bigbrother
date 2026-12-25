@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::application::ports::{FileStore, LocalEntry};
+use bigbrother_application::ports::{FileStore, LocalEntry};
 use bigbrother_domain::error::AppResult;
 
 #[derive(Clone, Copy, Default)]

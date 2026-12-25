@@ -9,11 +9,11 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::application::{
-    file_index::FileIndexService,
-    file_index_import::{FileIndexImportService, ImportFileResult},
+use bigbrother_application::{
+    file_index::import::{FileIndexImportService, ImportFileResult},
+    file_index::index::FileIndexService,
+    import::recorded_import::RecordedImportService,
     ports::{FileLocationRecord, FileSearchRecord},
-    recorded_import::RecordedImportService,
 };
 
 use super::{

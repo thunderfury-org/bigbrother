@@ -12,10 +12,8 @@ use tokio::sync::{
 use tokio::task::JoinHandle;
 use tracing::{error, info};
 
-use crate::{
-    application::ports::{Event, EventPublisher, publish_event},
-    infrastructure::event::store::SeaOrmEventStore,
-};
+use crate::infrastructure::event::store::SeaOrmEventStore;
+use bigbrother_application::ports::{Event, EventPublisher, publish_event};
 use bigbrother_domain::error::{AppError, AppResult};
 
 pub(crate) mod worker;
@@ -164,11 +162,9 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use tokio::time::{Duration, sleep};
 
+    use crate::infrastructure::event::publisher::EventBusPublisher;
     use crate::migration::{Migrator, MigratorTrait};
-    use crate::{
-        application::ports::{Message, MessageSender},
-        infrastructure::event::publisher::EventBusPublisher,
-    };
+    use bigbrother_application::ports::{Message, MessageSender};
 
     #[derive(Clone, Serialize, Deserialize)]
     struct SampleEvent;
@@ -206,7 +202,7 @@ mod tests {
         let bus = test_bus().await;
         let received = Arc::new(Mutex::new(Vec::new()));
 
-        bus.subscribe::<Arc<Mutex<Vec<String>>>, crate::application::ports::Message, _, _>(
+        bus.subscribe::<Arc<Mutex<Vec<String>>>, bigbrother_application::ports::Message, _, _>(
             received.clone(),
             |received, payload| async move {
                 received.lock().unwrap().push(payload.message);
@@ -236,7 +232,7 @@ mod tests {
         let bus = test_bus().await;
         let received = Arc::new(Mutex::new(Vec::new()));
 
-        bus.subscribe::<Arc<Mutex<Vec<String>>>, crate::application::ports::Message, _, _>(
+        bus.subscribe::<Arc<Mutex<Vec<String>>>, bigbrother_application::ports::Message, _, _>(
             received.clone(),
             |received, payload| async move {
                 received.lock().unwrap().push(payload.message);
@@ -246,7 +242,7 @@ mod tests {
         .await
         .unwrap();
 
-        let port: crate::application::ports::EventPublisherHandle = Arc::new(bus);
+        let port: bigbrother_application::ports::EventPublisherHandle = Arc::new(bus);
         publish_event(port.as_ref(), &Message::new("via port", Some(9)))
             .await
             .unwrap();

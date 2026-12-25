@@ -5,12 +5,12 @@ use sea_orm::{ConnectOptions, Database};
 use tower::ServiceExt;
 
 use crate::{
-    application::{
-        file_index::FileIndexService,
-        ports::{FileIndexRecordInput, FileIndexRepository},
-    },
     infrastructure::repo::file_index::SeaOrmFileIndexRepository,
     migration::{Migrator, MigratorTrait},
+};
+use bigbrother_application::{
+    file_index::index::FileIndexService,
+    ports::{FileIndexRecordInput, FileIndexRepository},
 };
 
 use super::*;

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use qrcode::{QrCode, render::svg};
 
-use crate::application::ports::{
+use bigbrother_application::ports::{
     DriveAuthInspection, DriveAuthSession, DriveAuthTokenSnapshot, DriveAuthVerifyOutput,
     DriveQrAuthMode, DriveQrPollOutcome, DriveQrSessionStart,
 };

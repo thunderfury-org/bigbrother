@@ -9,19 +9,16 @@ use std::{
 
 use tokio::sync::Notify;
 
-use crate::{
-    application::{
-        library_locks::LibraryLockCoordinator,
-        ports::{
-            CommitLibraryFileInput, DownloadUrlRequest, DownloadUrlSource, DriveFileUpsert,
-            DriveRegistry, DriveRegistryHandle, LibraryFileMetadataInput, LibraryGateway,
-            MediaItemUpsert, MediaLibraryRepo, RegisteredDrive,
-        },
-        resolve_download_url::ResolveDownloadUrlService,
-    },
-    infrastructure::{
-        cache::Cache, db::connect_in_memory_test_db,
-        repo::media_library::SeaOrmMediaLibraryRepository,
+use crate::infrastructure::{
+    cache::Cache, db::connect_in_memory_test_db, repo::media_library::SeaOrmMediaLibraryRepository,
+};
+use bigbrother_application::{
+    library::library_locks::LibraryLockCoordinator,
+    playback::resolve_download_url::ResolveDownloadUrlService,
+    ports::{
+        CommitLibraryFileInput, DownloadUrlRequest, DownloadUrlSource, DriveFileUpsert,
+        DriveRegistry, DriveRegistryHandle, LibraryFileMetadataInput, LibraryGateway,
+        MediaItemUpsert, MediaLibraryRepo, RegisteredDrive,
     },
 };
 use bigbrother_domain::{

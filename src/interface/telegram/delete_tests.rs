@@ -9,15 +9,6 @@ use wiremock::{
 };
 
 use super::*;
-use crate::application::{
-    delete_media::DeleteMediaService,
-    library_locks::LibraryLockCoordinator,
-    ports::{
-        CommitLibraryFileInput, DriveFileUpsert, DriveRegistry, EpisodeSlotInput, FileStore,
-        LibraryFileMetadataInput, LibraryGateway, LocalEntry, MediaItemUpsert,
-        MediaLibraryRepository, NoopLibraryUpdateNotifier, RegisteredDrive,
-    },
-};
 use crate::infrastructure::{
     event::publisher::EventBusPublisher, event_bus::EventBus,
     repo::media_library::SeaOrmMediaLibraryRepository,
@@ -27,6 +18,15 @@ use crate::interface::telegram::{
     BotRuntime, BotRuntimeArgs, TelegramDocumentStage, TelegramRuntimeHandle, handle_message,
 };
 use crate::migration::{Migrator, MigratorTrait};
+use bigbrother_application::{
+    library::delete_media::DeleteMediaService,
+    library::library_locks::LibraryLockCoordinator,
+    ports::{
+        CommitLibraryFileInput, DriveFileUpsert, DriveRegistry, EpisodeSlotInput, FileStore,
+        LibraryFileMetadataInput, LibraryGateway, LocalEntry, MediaItemUpsert,
+        MediaLibraryRepository, NoopLibraryUpdateNotifier, RegisteredDrive,
+    },
+};
 use bigbrother_domain::error::AppResult;
 use bigbrother_domain::{
     drive::DriveProviderKind, import::LibraryFile, library::LibraryFileRole, media::MediaType,

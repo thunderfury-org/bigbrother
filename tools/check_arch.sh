@@ -13,9 +13,7 @@ check_forbidden() {
     fi
 }
 
-# error/domain layer boundaries are enforced by Cargo workspace dependencies.
-check_forbidden "src/application" "crate::(infrastructure|interface)\b" \
-    "application must not depend on infrastructure or interface"
+# error/domain/application layer boundaries are enforced by Cargo workspace dependencies.
 
 # Keep RequestError translation inside infrastructure adapters rather than interface handlers.
 while IFS= read -r file; do
@@ -36,12 +34,11 @@ done < <(find src/interface -type f -name '*.rs' | sort)
 MAX_INLINE_TEST_LINES=300
 MAX_LEGACY_INLINE_TEST_GROWTH=15
 LEGACY_INLINE_TEST_ALLOWLIST=(
-    "src/application/file_index_import.rs"
-    "src/application/media_source_observation.rs"
-    "src/application/share_import.rs"
-    "src/application/subscription/import_filter.rs"
-    "src/application/subscription/manage.rs"
-    "src/application/subscription/rescan.rs"
+    "crates/application/src/file_index/import.rs"
+    "crates/application/src/import/media_source_observation.rs"
+    "crates/application/src/subscription/import_filter.rs"
+    "crates/application/src/subscription/manage.rs"
+    "crates/application/src/subscription/rescan.rs"
     "crates/domain/src/import/policy.rs"
     "crates/clients/src/http.rs"
     "crates/clients/src/pan115.rs"

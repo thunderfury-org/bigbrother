@@ -14,7 +14,7 @@ use wiremock::{
 };
 
 use super::Pan115DriveAuthSession;
-use crate::application::ports::{DriveAuthSession, DriveQrAuthMode, DriveQrPollOutcome};
+use bigbrother_application::ports::{DriveAuthSession, DriveQrAuthMode, DriveQrPollOutcome};
 use bigbrother_clients::pan115_drive::{Pan115BaseUrls, Pan115DriveClient};
 
 struct TempDirGuard {

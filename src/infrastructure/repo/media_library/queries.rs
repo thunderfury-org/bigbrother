@@ -6,25 +6,23 @@ use sea_orm::{
 };
 
 use super::SeaOrmMediaLibraryRepository;
-use crate::{
-    application::ports::{
-        DriveFileRecord, DriveSyncStateRecord, LibraryFileWithDriveRecord, MediaEpisodeTree,
-        MediaItemCatalogRow, MediaItemRecord, MediaItemSummary, MediaItemTree, MediaSeasonTree,
-        PersistedAnomalyCounts, ShadowedDriveFileWithWinner,
-    },
-    infrastructure::{
-        entity::{
-            media_library::{
-                drive_file_to_record, drive_sync_state_to_record, escape_like_pattern,
-                library_file_to_record, media_episode_to_record, media_item_to_record,
-                media_season_to_record, to_i32, to_u64,
-            },
-            model::{
-                drive_file, drive_sync_state, library_file, media_episode, media_item, media_season,
-            },
+use crate::infrastructure::{
+    entity::{
+        media_library::{
+            drive_file_to_record, drive_sync_state_to_record, escape_like_pattern,
+            library_file_to_record, media_episode_to_record, media_item_to_record,
+            media_season_to_record, to_i32, to_u64,
         },
-        error_conversions::map_db_err,
+        model::{
+            drive_file, drive_sync_state, library_file, media_episode, media_item, media_season,
+        },
     },
+    error_conversions::map_db_err,
+};
+use bigbrother_application::ports::{
+    DriveFileRecord, DriveSyncStateRecord, LibraryFileWithDriveRecord, MediaEpisodeTree,
+    MediaItemCatalogRow, MediaItemRecord, MediaItemSummary, MediaItemTree, MediaSeasonTree,
+    PersistedAnomalyCounts, ShadowedDriveFileWithWinner,
 };
 use bigbrother_domain::{
     error::{AppError, AppResult},
@@ -479,9 +477,7 @@ impl SeaOrmMediaLibraryRepository {
     }
 
     #[cfg(test)]
-    pub(super) async fn list_unbound_active_drive_files_impl(
-        &self,
-    ) -> AppResult<Vec<DriveFileRecord>> {
+    pub(crate) async fn list_unbound_active_drive_files(&self) -> AppResult<Vec<DriveFileRecord>> {
         let stmt = Statement::from_string(
             DbBackend::Sqlite,
             r#"
@@ -750,7 +746,7 @@ impl SeaOrmMediaLibraryRepository {
 async fn fetch_items_map<C: ConnectionTrait>(
     db: &C,
     ids: &[i64],
-) -> AppResult<HashMap<i64, crate::application::ports::MediaItemRecord>> {
+) -> AppResult<HashMap<i64, bigbrother_application::ports::MediaItemRecord>> {
     let mut map = HashMap::new();
     for chunk in ids.chunks(SQLITE_IN_CHUNK_SIZE) {
         let models = media_item::Entity::find()
@@ -769,7 +765,7 @@ async fn fetch_items_map<C: ConnectionTrait>(
 async fn fetch_episodes_map<C: ConnectionTrait>(
     db: &C,
     ids: &[i64],
-) -> AppResult<HashMap<i64, crate::application::ports::MediaEpisodeRecord>> {
+) -> AppResult<HashMap<i64, bigbrother_application::ports::MediaEpisodeRecord>> {
     let mut map = HashMap::new();
     for chunk in ids.chunks(SQLITE_IN_CHUNK_SIZE) {
         let models = media_episode::Entity::find()

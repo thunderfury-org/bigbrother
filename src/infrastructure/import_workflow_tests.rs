@@ -10,22 +10,20 @@ use std::{
 
 use tokio::sync::Notify;
 
-use crate::{
-    application::{
-        import::{ImportRouteContext, ImportedMedia, TransferWorkflow},
-        import_local_store::ImportLocalStore,
-        library_locks::LibraryLockCoordinator,
-        ports::{
-            CommitLibraryFileInput, DriveDirInput, DriveFileUpsert, DriveRegistry,
-            EpisodeSlotInput, LibraryFileMetadataInput, LibraryGateway, LibraryMediaUpdate,
-            LibraryMediaUpdateKind, LibraryUpdateNotifierHandle, MediaItemUpsert,
-            MediaLibraryRepository, NoopLibraryUpdateNotifier, RegisteredDrive,
-            ShareSaveFileRequest, library_update::test_support::RecordingLibraryUpdateNotifier,
-        },
-    },
-    infrastructure::{
-        db::connect_in_memory_test_db, fs::tokio_file_store::TokioFileStore,
-        repo::media_library::SeaOrmMediaLibraryRepository,
+use crate::infrastructure::{
+    db::connect_in_memory_test_db, fs::tokio_file_store::TokioFileStore,
+    repo::media_library::SeaOrmMediaLibraryRepository,
+};
+use bigbrother_application::{
+    import::local_store::ImportLocalStore,
+    import::{ImportRouteContext, ImportedMedia, TransferWorkflow},
+    library::library_locks::LibraryLockCoordinator,
+    ports::{
+        CommitLibraryFileInput, DriveDirInput, DriveFileUpsert, DriveRegistry, EpisodeSlotInput,
+        LibraryFileMetadataInput, LibraryGateway, LibraryMediaUpdate, LibraryMediaUpdateKind,
+        LibraryUpdateNotifierHandle, MediaItemUpsert, MediaLibraryRepository,
+        NoopLibraryUpdateNotifier, RegisteredDrive, ShareSaveFileRequest,
+        library_update::test_support::RecordingLibraryUpdateNotifier,
     },
 };
 use bigbrother_domain::{
@@ -325,7 +323,7 @@ impl LibraryGateway for ConfigurableFakeGateway {
     async fn save_from_share_with_meta(
         &self,
         request: &ShareSaveFileRequest,
-    ) -> AppResult<Option<crate::application::ports::TransferSavedFile>> {
+    ) -> AppResult<Option<bigbrother_application::ports::TransferSavedFile>> {
         let delay = {
             let mut s = self.state.lock().unwrap();
             s.current_in_flight += 1;
@@ -366,7 +364,7 @@ impl LibraryGateway for ConfigurableFakeGateway {
         static NEXT_SHARE_FILE_ID: std::sync::atomic::AtomicU64 =
             std::sync::atomic::AtomicU64::new(50_000);
         let id = NEXT_SHARE_FILE_ID.fetch_add(1, Ordering::Relaxed) + 1;
-        Ok(Some(crate::application::ports::TransferSavedFile {
+        Ok(Some(bigbrother_application::ports::TransferSavedFile {
             remote_file_id: id.to_string(),
             provider_meta_json: None,
         }))
@@ -1213,7 +1211,7 @@ async fn slice4_share_route_prefers_matching_provider_by_priority_then_falls_bac
 
     assert!(matches!(
         imported_interstellar.as_slice(),
-        [crate::application::import::ImportedMedia::Movie {
+        [bigbrother_application::import::ImportedMedia::Movie {
             has_failed: true,
             ..
         }]

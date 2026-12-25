@@ -14,7 +14,7 @@ use wiremock::{
 };
 
 use super::*;
-use crate::application::ports::MediaLibraryRepository;
+use bigbrother_application::ports::MediaLibraryRepository;
 use bigbrother_domain::media::MediaType;
 
 static QUARK_SERVER_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);

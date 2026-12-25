@@ -6,19 +6,19 @@ use std::{
 use tokio::sync::Notify;
 
 use crate::{
-    application::{
-        library_locks::LibraryLockCoordinator,
-        ports::{
-            CommitLibraryFileInput, DriveFileSyncState, DriveFileUpsert, DriveRegistry,
-            DriveRegistryHandle, FileStore, LibraryFileMetadataInput, LibraryGateway,
-            LibraryMediaUpdateKind, LibraryUpdateNotifierHandle, LocalEntry, MediaItemUpsert,
-            MediaLibraryRepo, NoopLibraryUpdateNotifier, RegisteredDrive,
-            library_update::test_support::RecordingLibraryUpdateNotifier,
-        },
-        sync_strm::{DriveSyncStatus, SyncStrmConfig, SyncStrmService, SyncTarget},
-    },
     infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     migration::{Migrator, MigratorTrait},
+};
+use bigbrother_application::{
+    library::library_locks::LibraryLockCoordinator,
+    library::sync_strm::{DriveSyncStatus, SyncStrmConfig, SyncStrmService, SyncTarget},
+    ports::{
+        CommitLibraryFileInput, DriveFileSyncState, DriveFileUpsert, DriveRegistry,
+        DriveRegistryHandle, FileStore, LibraryFileMetadataInput, LibraryGateway,
+        LibraryMediaUpdateKind, LibraryUpdateNotifierHandle, LocalEntry, MediaItemUpsert,
+        MediaLibraryRepo, NoopLibraryUpdateNotifier, RegisteredDrive,
+        library_update::test_support::RecordingLibraryUpdateNotifier,
+    },
 };
 use bigbrother_domain::{
     drive::DriveProviderKind,

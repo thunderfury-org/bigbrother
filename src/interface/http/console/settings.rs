@@ -2,18 +2,16 @@ use std::sync::Arc;
 
 use axum::Router;
 
-use crate::{
-    application::{
-        drive_auth::DriveAuthorizationService, integration_check::IntegrationCheckService,
+use crate::interface::{
+    config_coordinator::ConfigCoordinator,
+    http::{
+        config::{self, ConfigState},
+        drive_auth::{self, DriveAuthState},
+        integration_check::{self, IntegrationCheckState},
     },
-    interface::{
-        config_coordinator::ConfigCoordinator,
-        http::{
-            config::{self, ConfigState},
-            drive_auth::{self, DriveAuthState},
-            integration_check::{self, IntegrationCheckState},
-        },
-    },
+};
+use bigbrother_application::{
+    drive_auth::DriveAuthorizationService, ops::integration_check::IntegrationCheckService,
 };
 
 pub(crate) struct SettingsDeps {

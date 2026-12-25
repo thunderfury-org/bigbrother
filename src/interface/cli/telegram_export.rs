@@ -4,16 +4,13 @@ use time::OffsetDateTime;
 use tokio::time::sleep;
 use tracing::info;
 
-use crate::{
-    application::file_index::FileIndexService,
-    application::ports::{
-        FileIndexRepository, ShareResolver, TelegramExportStateRecord,
-        TelegramExportStateRepository,
-    },
-    interface::telegram::{
-        export::{ExportRoot, extract_media_sources, message_description},
-        file_index::MediaSource,
-    },
+use crate::interface::telegram::{
+    export::{ExportRoot, extract_media_sources, message_description},
+    file_index::MediaSource,
+};
+use bigbrother_application::file_index::index::FileIndexService;
+use bigbrother_application::ports::{
+    FileIndexRepository, ShareResolver, TelegramExportStateRecord, TelegramExportStateRepository,
 };
 use bigbrother_domain::{
     error::{AppError, AppResult},
@@ -29,9 +26,9 @@ const STATUS_PERMANENT_FAILED: &str = "permanent_failed";
 
 #[derive(Clone)]
 pub struct TelegramExportIndexRunner {
-    share_resolver: crate::application::ports::ShareResolverHandle,
+    share_resolver: bigbrother_application::ports::ShareResolverHandle,
     file_index_service: FileIndexService,
-    state_repo: crate::application::ports::TelegramExportStateRepo,
+    state_repo: bigbrother_application::ports::TelegramExportStateRepo,
 }
 
 impl TelegramExportIndexRunner {
@@ -249,7 +246,7 @@ fn classify_error_status(err: &AppError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::ports::{FileIndexRecordInput, FileSearchRecord};
+    use bigbrother_application::ports::{FileIndexRecordInput, FileSearchRecord};
     use bigbrother_domain::share::{FileHash, RawFile};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};

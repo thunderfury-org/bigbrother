@@ -1,6 +1,6 @@
-use crate::{
-    application::ports::{LibraryMediaUpdate, LibraryMediaUpdateKind, LibraryUpdateNotifier},
-    infrastructure::error_conversions::map_client_request_err,
+use crate::infrastructure::error_conversions::map_client_request_err;
+use bigbrother_application::ports::{
+    LibraryMediaUpdate, LibraryMediaUpdateKind, LibraryUpdateNotifier,
 };
 use bigbrother_clients::emby::{self, Client};
 use bigbrother_domain::error::AppResult;
@@ -83,7 +83,7 @@ fn map_library_path(local_path: &str, local_prefix: &str, emby_prefix: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::ports::LibraryMediaUpdateKind;
+    use bigbrother_application::ports::LibraryMediaUpdateKind;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{body_json, header, method, path},

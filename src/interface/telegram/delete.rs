@@ -7,7 +7,7 @@ use teloxide::{
 };
 use tracing::{error, info};
 
-use crate::application::delete_media::{DeleteMediaTarget, MediaDeleteCandidate};
+use bigbrother_application::library::delete_media::{DeleteMediaTarget, MediaDeleteCandidate};
 use bigbrother_domain::{error::AppError, media::MediaType};
 
 use super::BotRuntime;

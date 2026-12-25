@@ -1,7 +1,5 @@
-use crate::{
-    application::ports::{CommunityCatalog, CommunityThread, CommunityThreadShares},
-    infrastructure::error_conversions::map_client_request_err,
-};
+use crate::infrastructure::error_conversions::map_client_request_err;
+use bigbrother_application::ports::{CommunityCatalog, CommunityThread, CommunityThreadShares};
 use bigbrother_clients::pan1;
 use bigbrother_domain::error::{AppError, AppResult};
 

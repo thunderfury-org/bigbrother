@@ -527,6 +527,7 @@ dependencies = [
  "axum",
  "backtrace",
  "base64 0.23.1",
+ "bigbrother-application",
  "bigbrother-clients",
  "bigbrother-domain",
  "bigbrother-web-assets",
@@ -554,6 +555,23 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "wiremock",
+]
+
+[[package]]
+name = "bigbrother-application"
+version = "0.8.2"
+dependencies = [
+ "async-trait",
+ "bigbrother-domain",
+ "chrono",
+ "futures",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

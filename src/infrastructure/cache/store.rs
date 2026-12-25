@@ -4,10 +4,8 @@ use chrono::Utc;
 use sea_orm::DatabaseConnection;
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{
-    application::ports::DownloadUrlCache,
-    infrastructure::{entity::cache, error_conversions::map_db_err},
-};
+use crate::infrastructure::{entity::cache, error_conversions::map_db_err};
+use bigbrother_application::ports::DownloadUrlCache;
 use bigbrother_domain::error::AppResult;
 
 /// JSON cache with optional TTL.

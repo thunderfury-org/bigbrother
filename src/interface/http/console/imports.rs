@@ -8,12 +8,9 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    application::ports::{
-        ImportRecordFilter, ImportRecordPage, ImportRecordPaging, ImportRecordRepo,
-        ImportRecordView,
-    },
-    interface::import::format_episodes,
+use bigbrother_application::ops::import_summary::format_episodes;
+use bigbrother_application::ports::{
+    ImportRecordFilter, ImportRecordPage, ImportRecordPaging, ImportRecordRepo, ImportRecordView,
 };
 use bigbrother_domain::import_record::{
     EpisodeOutcome, ImportSourceKind, ImportStatus, RecordSummary, SummaryItem,
