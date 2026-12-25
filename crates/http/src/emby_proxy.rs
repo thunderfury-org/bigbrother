@@ -74,6 +74,10 @@ impl EmbyProxyContext {
         resolver: impl DownloadUrlResolver + 'static,
     ) -> AppResult<Self> {
         let upstream_base_url = parse_upstream_url(&upstream_base_url)?;
+        // reqwest 0.13 uses `rustls-no-provider` to reuse `ring` (no PQ support)
+        // instead of pulling `aws-lc-sys` (~40s build).
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_gzip()

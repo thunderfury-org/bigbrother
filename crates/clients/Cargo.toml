@@ -12,7 +12,7 @@ base64.workspace = true
 futures.workspace = true
 hex.workspace = true
 reqwest = { workspace = true, features = [
-  "rustls",
+  "rustls-no-provider",
   "json",
   "query",
   "form",
@@ -23,6 +23,7 @@ reqwest = { workspace = true, features = [
 ] }
 reqwest-middleware = { version = "0.5", features = ["query", "form", "json"] }
 reqwest-retry = "0.9"
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

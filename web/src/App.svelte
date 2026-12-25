@@ -8,14 +8,16 @@
   import Settings from '@lucide/svelte/icons/settings';
   import Sun from '@lucide/svelte/icons/sun';
   import Moon from '@lucide/svelte/icons/moon';
-  import ImportsPage from './routes/ImportsPage.svelte';
-  import FilesPage from './routes/FilesPage.svelte';
-  import MediaDirsPage from './routes/MediaDirsPage.svelte';
-  import SubscriptionsPage from './routes/SubscriptionsPage.svelte';
-  import SettingsPage from './routes/SettingsPage.svelte';
+  import LazyRoute from './lib/LazyRoute.svelte';
   import ToastContainer from './lib/ToastContainer.svelte';
   import ShareImportDialog from './lib/ShareImportDialog.svelte';
   import { theme } from './lib/theme.svelte';
+
+  const loadSubscriptionsPage = () => import('./routes/SubscriptionsPage.svelte');
+  const loadImportsPage = () => import('./routes/ImportsPage.svelte');
+  const loadFilesPage = () => import('./routes/FilesPage.svelte');
+  const loadMediaDirsPage = () => import('./routes/MediaDirsPage.svelte');
+  const loadSettingsPage = () => import('./routes/SettingsPage.svelte');
 
   let { url = '' }: { url?: string } = $props();
 </script>
@@ -110,12 +112,12 @@
       </header>
 
       <main class="main">
-        <Route path="/subscriptions"><SubscriptionsPage /></Route>
-        <Route path="/imports/*"><ImportsPage /></Route>
-        <Route path="/files"><FilesPage /></Route>
-        <Route path="/media"><MediaDirsPage /></Route>
-        <Route path="/settings"><SettingsPage /></Route>
-        <Route path="/"><SubscriptionsPage /></Route>
+        <Route path="/subscriptions"><LazyRoute loader={loadSubscriptionsPage} /></Route>
+        <Route path="/imports/*"><LazyRoute loader={loadImportsPage} /></Route>
+        <Route path="/files"><LazyRoute loader={loadFilesPage} /></Route>
+        <Route path="/media"><LazyRoute loader={loadMediaDirsPage} /></Route>
+        <Route path="/settings"><LazyRoute loader={loadSettingsPage} /></Route>
+        <Route path="/"><LazyRoute loader={loadSubscriptionsPage} /></Route>
       </main>
     </Router>
   </div>

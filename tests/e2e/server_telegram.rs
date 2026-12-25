@@ -45,6 +45,7 @@ media:
         .await
     });
 
+    bigbrother_clients::install_rustls_ring_provider();
     let client = reqwest::Client::new();
     let mut ready = false;
     for _ in 0..60 {

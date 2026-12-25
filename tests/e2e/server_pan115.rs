@@ -81,6 +81,7 @@ async fn start_pan115_server(
         .await
     });
 
+    bigbrother_clients::install_rustls_ring_provider();
     let client = reqwest::Client::new();
     let console_base = format!("http://127.0.0.1:{console_port}");
     let mut ready = false;

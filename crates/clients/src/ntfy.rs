@@ -160,6 +160,7 @@ impl Client {
         auth: NtfyAuth,
         timeout: std::time::Duration,
     ) -> RequestResult<Self> {
+        crate::install_rustls_ring_provider();
         let http = reqwest::Client::builder()
             .timeout(timeout)
             .build()

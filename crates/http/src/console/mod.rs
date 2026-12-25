@@ -1,8 +1,13 @@
 use std::sync::Arc;
 
-use axum::{Router, extract::OriginalUri, response::Response, routing::get};
+use axum::{
+    Router,
+    extract::{OriginalUri, State},
+    response::Response,
+    routing::get,
+};
 
-use crate::console_assets::{AssetFile, resolve_asset};
+use crate::console_assets::{AssetLookup, resolve_asset};
 use bigbrother_application::{
     drive_auth::DriveAuthorizationService,
     file_index::index::FileIndexService,
@@ -93,18 +98,14 @@ pub struct ConsoleDeps {
     pub config_coordinator: ConfigCoordinator,
     pub drive_auth: DriveAuthorizationService,
     pub integration_check: IntegrationCheckService,
+    pub asset_lookup: AssetLookup,
 }
 
-fn embedded_lookup(path: &str) -> Option<AssetFile> {
-    let file = bigbrother_web_assets::get_asset(path)?;
-    Some(AssetFile {
-        bytes: file.bytes,
-        mime: file.mime,
-    })
-}
-
-async fn static_handler(OriginalUri(uri): OriginalUri) -> Response {
-    resolve_asset(uri.path(), embedded_lookup)
+async fn static_handler(
+    State(asset_lookup): State<AssetLookup>,
+    OriginalUri(uri): OriginalUri,
+) -> Response {
+    resolve_asset(uri.path(), |path| asset_lookup(path))
 }
 
 pub fn new_router(deps: ConsoleDeps) -> Router {
@@ -167,5 +168,5 @@ pub fn new_router(deps: ConsoleDeps) -> Router {
         .merge(subscriptions_router)
         .merge(library_router)
         .merge(settings_router)
-        .fallback(get(static_handler))
+        .fallback(get(static_handler).with_state(deps.asset_lookup))
 }

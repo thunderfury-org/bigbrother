@@ -25,6 +25,7 @@ use bigbrother_domain::error::{AppError, AppResult};
 use bigbrother_http::{
     self as http,
     console::{self, ConsoleDeps},
+    console_assets::AssetFile,
     media::{self, MediaServerContext},
 };
 use bigbrother_infra::{
@@ -106,6 +107,7 @@ async fn run_with_shutdown_ctx(
     ctx: CliContext,
     shutdown_trigger: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> AppResult<()> {
+    bigbrother_clients::install_rustls_ring_provider();
     let config = ctx.config();
 
     logger::init(config.get_log_dir().as_str());
@@ -385,6 +387,13 @@ async fn run_with_shutdown_ctx(
                 config_coordinator,
                 drive_auth,
                 integration_check,
+                asset_lookup: Arc::new(|path| {
+                    let file = bigbrother_web_assets::get_asset(path)?;
+                    Some(AssetFile {
+                        bytes: file.bytes,
+                        mime: file.mime,
+                    })
+                }),
             })),
         )
     } else {

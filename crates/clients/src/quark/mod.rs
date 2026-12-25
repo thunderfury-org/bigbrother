@@ -65,6 +65,7 @@ const TASK_POLL_MAX_ATTEMPTS: usize = 30;
 const TASK_POLL_INTERVAL_MS: u64 = 250;
 
 pub(super) static QUARK_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    crate::install_rustls_ring_provider();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()

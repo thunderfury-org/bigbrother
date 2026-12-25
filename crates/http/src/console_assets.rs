@@ -1,16 +1,18 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 
-pub(crate) struct AssetFile {
+pub struct AssetFile {
     pub bytes: Cow<'static, [u8]>,
     pub mime: Cow<'static, str>,
 }
 
-pub(crate) fn resolve_asset(path: &str, lookup: impl Fn(&str) -> Option<AssetFile>) -> Response {
+pub type AssetLookup = Arc<dyn Fn(&str) -> Option<AssetFile> + Send + Sync>;
+
+pub fn resolve_asset(path: &str, lookup: impl Fn(&str) -> Option<AssetFile>) -> Response {
     let trimmed = path.trim_start_matches('/');
     let lookup_key = if trimmed.is_empty() {
         "index.html"
