@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (pending phased rollout: Phase 0–3)
+Accepted
 
 ## Context
 

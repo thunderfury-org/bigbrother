@@ -12,7 +12,11 @@ use bigbrother_infra::DatabaseConnection;
 
 pub(crate) use aliases::*;
 
-pub(crate) async fn connect_db(db_dir: &str) -> AppResult<DatabaseConnection> {
+pub use context::EndpointOverrides;
+pub use handler::{run_auth_pan115_with_endpoints, run_auth_quark_with_endpoints};
+pub use server::{ServerRuntimeOptions, run_with_shutdown, run_with_shutdown_with_options};
+
+pub async fn connect_db(db_dir: &str) -> AppResult<DatabaseConnection> {
     if !std::fs::exists(db_dir)? {
         std::fs::create_dir_all(db_dir)?;
     }

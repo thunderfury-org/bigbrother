@@ -62,9 +62,8 @@ use bigbrother_config::config::{
     EmbyConfig, LlmConfig, Pan115DriveConfig, Pan123DriveConfig, QuarkDriveConfig,
 };
 
-#[cfg(test)]
 #[derive(Debug, Default, Clone)]
-pub(crate) struct TestEndpointOverrides {
+pub struct EndpointOverrides {
     pub pan123_base_url: Option<String>,
     pub tmdb_base_url: Option<String>,
     pub pan115_api_url: Option<String>,
@@ -779,10 +778,9 @@ impl CliContext {
         ))
     }
 
-    #[cfg(test)]
-    pub(crate) fn new_with_test_endpoints(
+    pub(crate) fn new_with_endpoints(
         data_dir: &str,
-        overrides: TestEndpointOverrides,
+        overrides: EndpointOverrides,
     ) -> AppResult<Self> {
         let config = config::Manager::from_str(data_dir.trim())?;
         let interval =
@@ -1079,7 +1077,6 @@ fn build_pan123_client(
     open_api_base: Option<&str>,
 ) -> client::pan123::Client {
     let cache_dir = drive_cache_dir(cache_dir_root, drive_id);
-    #[cfg(test)]
     if let Some(base_url) = open_api_base {
         return client::pan123::Client::with_open_api_base(
             &cfg.username,
@@ -1089,7 +1086,6 @@ fn build_pan123_client(
             base_url,
         );
     }
-    let _ = open_api_base;
     client::pan123::Client::new(
         &cfg.username,
         &cfg.password,
@@ -1106,7 +1102,6 @@ fn build_pan115_client(
     request_interval: Duration,
 ) -> Pan115DriveClient {
     let cache_dir = drive_cache_dir(cache_dir_root, drive_id);
-    #[cfg(test)]
     if let Some(base_url) = pan115_drive_base_url {
         return Pan115DriveClient::with_bases(
             &cfg.client_id,
@@ -1122,7 +1117,6 @@ fn build_pan115_client(
         )
         .with_web_request_interval(request_interval);
     }
-    let _ = pan115_drive_base_url;
     Pan115DriveClient::new(&cfg.client_id, &cfg.refresh_token, &cfg.cookie, &cache_dir)
         .with_web_request_interval(request_interval)
 }
@@ -1136,28 +1130,22 @@ fn build_quark_client(
     quark_tv_auth_server_base: Option<&str>,
 ) -> QuarkDriveClient {
     let cache_dir = drive_cache_dir(cache_dir_root, drive_id);
-    #[cfg_attr(not(test), allow(unused_mut))]
     let mut bases = QuarkBaseUrls {
         tv_auth_server_base: cfg.tv_auth_server_base_url.clone(),
         ..QuarkBaseUrls::default()
     };
-    #[cfg(test)]
-    {
-        if let Some(url) = quark_web_api_base {
-            bases.web_api_base = url.to_owned();
-        }
-        if let Some(url) = quark_tv_api_base {
-            bases.tv_api_base = url.to_owned();
-        }
-        if let Some(url) = quark_tv_auth_server_base {
-            bases.tv_auth_server_base = url.to_owned();
-        }
+    let has_override = quark_web_api_base.is_some()
+        || quark_tv_api_base.is_some()
+        || quark_tv_auth_server_base.is_some();
+    if let Some(url) = quark_web_api_base {
+        bases.web_api_base = url.to_owned();
     }
-    let _ = (
-        quark_web_api_base,
-        quark_tv_api_base,
-        quark_tv_auth_server_base,
-    );
+    if let Some(url) = quark_tv_api_base {
+        bases.tv_api_base = url.to_owned();
+    }
+    if let Some(url) = quark_tv_auth_server_base {
+        bases.tv_auth_server_base = url.to_owned();
+    }
     let client = QuarkDriveClient::new(
         &cfg.cookie,
         &cfg.refresh_token,
@@ -1165,9 +1153,11 @@ fn build_quark_client(
         &cache_dir,
         bases,
     );
-    #[cfg(test)]
-    let client = client.with_task_poll_interval(Duration::from_millis(5));
-    client
+    if has_override {
+        client.with_task_poll_interval(Duration::from_millis(5))
+    } else {
+        client
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

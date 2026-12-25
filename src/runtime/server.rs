@@ -45,25 +45,30 @@ use bigbrother_telegram::{
 use super::{context::CliContext, logger};
 use bigbrother_config::config::{NotificationProviderSettings, SourceSiteSettings};
 
+#[derive(Debug, Default, Clone)]
+pub struct ServerRuntimeOptions {
+    pub endpoints: super::context::EndpointOverrides,
+}
+
 pub(crate) async fn run(data_dir: &str) -> AppResult<()> {
     run_with_shutdown(data_dir, shutdown_signal("server")).await
 }
 
-pub(super) async fn run_with_shutdown(
+pub async fn run_with_shutdown(
     data_dir: &str,
     shutdown_trigger: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> AppResult<()> {
-    run_with_shutdown_ctx(CliContext::new(data_dir)?, shutdown_trigger).await
+    run_with_shutdown_with_options(data_dir, ServerRuntimeOptions::default(), shutdown_trigger)
+        .await
 }
 
-#[cfg(test)]
-pub(super) async fn run_with_shutdown_and_endpoints(
+pub async fn run_with_shutdown_with_options(
     data_dir: &str,
-    endpoints: super::context::TestEndpointOverrides,
+    options: ServerRuntimeOptions,
     shutdown_trigger: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> AppResult<()> {
     run_with_shutdown_ctx(
-        CliContext::new_with_test_endpoints(data_dir, endpoints)?,
+        CliContext::new_with_endpoints(data_dir, options.endpoints)?,
         shutdown_trigger,
     )
     .await
@@ -508,15 +513,3 @@ struct EmbyProxyConfig {
     advertise_base_url: String,
     strm_path_prefix: String,
 }
-
-#[cfg(test)]
-#[path = "server_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "pan115_server_tests.rs"]
-mod pan115_tests;
-
-#[cfg(test)]
-#[path = "quark_server_tests.rs"]
-mod quark_tests;

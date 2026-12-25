@@ -21,10 +21,3 @@ pub use db::DatabaseConnection;
 
 #[cfg(feature = "test-support")]
 pub mod test_support;
-
-#[cfg(test)]
-mod import_workflow_tests;
-#[cfg(test)]
-mod playback_tests;
-#[cfg(test)]
-mod sync_strm_db_tests;

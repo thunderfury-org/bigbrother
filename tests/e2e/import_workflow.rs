@@ -10,10 +10,6 @@ use std::{
 
 use tokio::sync::Notify;
 
-use crate::{
-    db::connect_in_memory_test_db, fs::tokio_file_store::TokioFileStore,
-    repo::media_library::SeaOrmMediaLibraryRepository,
-};
 use bigbrother_application::{
     import::local_store::ImportLocalStore,
     import::{ImportRouteContext, ImportedMedia, TransferWorkflow},
@@ -36,6 +32,10 @@ use bigbrother_domain::{
     library::{LibraryFileRole, StrmTarget, parse_strm_target},
     media::{MediaType, Metadata},
     share::{FileHash, RawFile},
+};
+use bigbrother_infra::{
+    db::connect_in_memory_test_db, fs::tokio_file_store::TokioFileStore,
+    repo::media_library::SeaOrmMediaLibraryRepository,
 };
 
 struct TempDirGuard {

@@ -347,7 +347,6 @@ impl QuarkDriveClient {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn with_task_poll_interval(mut self, interval: Duration) -> Self {
         self.task_poll_interval = interval;
         self

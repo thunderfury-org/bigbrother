@@ -350,3 +350,12 @@ async fn cleanup_stale_temp_files_removes_only_aged_tmp_files() {
     assert!(!stale_tmp.exists());
     assert!(staged_dir.join(&key).exists());
 }
+
+#[test]
+fn teloxide_download_io_err_maps_to_non_retryable_internal() {
+    let error = super::map_teloxide_download_err(teloxide::DownloadError::Io(Arc::new(
+        std::io::Error::other("disk full"),
+    )));
+    assert!(matches!(error, AppError::Internal(_)));
+    assert!(!error.is_retryable());
+}

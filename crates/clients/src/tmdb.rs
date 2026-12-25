@@ -98,7 +98,6 @@ impl Client {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn with_host(api_key: &str, host: &str) -> Self {
         Client {
             api_key: Arc::new(RwLock::new(api_key.to_owned())),

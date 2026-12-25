@@ -3,45 +3,11 @@ set -euo pipefail
 
 fail=0
 
-check_forbidden() {
-    local target="$1"
-    local pattern="$2"
-    local label="$3"
-    if grep -rnE "$pattern" "$target"; then
-        echo "Architecture boundary violation: $label" >&2
-        fail=1
-    fi
-}
-
-# Layer boundaries (domain/application/config/http/telegram/infra) are enforced by Cargo workspace dependencies.
+# Layer boundaries (domain/application/config/http/telegram/clients/infra/web-assets)
+# are enforced by Cargo workspace dependencies.
 
 MAX_INLINE_TEST_LINES=300
-MAX_LEGACY_INLINE_TEST_GROWTH=15
-LEGACY_INLINE_TEST_ALLOWLIST=(
-    "crates/application/src/file_index/import.rs"
-    "crates/application/src/import/media_source_observation.rs"
-    "crates/application/src/subscription/import_filter.rs"
-    "crates/application/src/subscription/manage.rs"
-    "crates/application/src/subscription/rescan.rs"
-    "crates/domain/src/import/policy.rs"
-    "crates/clients/src/http.rs"
-    "crates/clients/src/pan115.rs"
-    "crates/infra/src/repo/file_index.rs"
-    "crates/infra/src/repo/import_record.rs"
-    "crates/http/src/emby_proxy.rs"
-    "crates/telegram/src/file_index.rs"
-    "src/runtime/telegram_export.rs"
-)
-
-is_legacy_allowlisted() {
-    local target="$1"
-    for item in "${LEGACY_INLINE_TEST_ALLOWLIST[@]}"; do
-        if [[ "$item" == "$target" ]]; then
-            return 0
-        fi
-    done
-    return 1
-}
+LEGACY_INLINE_TEST_ALLOWLIST=()
 
 inline_test_start_line() {
     awk '
@@ -69,93 +35,17 @@ inline_test_lines() {
     fi
 }
 
-resolve_diff_base() {
-    if [[ -n "${CHECK_ARCH_BASE:-}" ]] && git rev-parse --verify "$CHECK_ARCH_BASE" >/dev/null 2>&1; then
-        git merge-base "$CHECK_ARCH_BASE" HEAD 2>/dev/null || echo "$CHECK_ARCH_BASE"
-        return 0
-    fi
-    if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        return 1
-    fi
-    for ref in origin/main main origin/master master; do
-        if git rev-parse --verify "$ref" >/dev/null 2>&1; then
-            local mb
-            mb=$(git merge-base "$ref" HEAD 2>/dev/null || true)
-            if [[ -n "$mb" ]]; then
-                echo "$mb"
-                return 0
-            fi
-        fi
-    done
-    if git rev-parse --verify HEAD >/dev/null 2>&1; then
-        echo "HEAD"
-        return 0
-    fi
-    return 1
-}
-
-diff_added_test_lines() {
-    local file="$1"
-    local base="$2"
-    local test_start="$3"
-    git diff -M --unified=0 "$base" | awk -v target="b/$file" -v start="$test_start" '
-        /^\+\+\+ / { in_file = ($2 == target); next }
-        in_file && /^@@ / {
-            if (match($0, /\+[0-9]+(,[0-9]+)?/)) {
-                plus_part = substr($0, RSTART + 1, RLENGTH - 1)
-                n = split(plus_part, parts, ",")
-                hunk_start = parts[1] + 0
-                hunk_len = (n >= 2 ? parts[2] + 0 : 1)
-                if (hunk_len > 0) {
-                    hunk_end = hunk_start + hunk_len - 1
-                    if (hunk_end >= start) {
-                        eff_start = (hunk_start > start ? hunk_start : start)
-                        added += (hunk_end - eff_start + 1)
-                    }
-                }
-            }
-        }
-        END { print added + 0 }
-    '
-}
+if (( ${#LEGACY_INLINE_TEST_ALLOWLIST[@]} > 0 )); then
+    echo "LEGACY_INLINE_TEST_ALLOWLIST must remain empty; extract inline tests into sibling *_tests.rs files" >&2
+    fail=1
+fi
 
 while IFS= read -r file; do
     lines=$(inline_test_lines "$file")
-    if (( lines > MAX_INLINE_TEST_LINES )) && ! is_legacy_allowlisted "$file"; then
+    if (( lines > MAX_INLINE_TEST_LINES )); then
         echo "Inline test module limit exceeded ($lines > $MAX_INLINE_TEST_LINES lines): $file — extract into sibling *_tests.rs" >&2
         fail=1
     fi
-done < <(find crates src -type f -name '*.rs' | sort)
-
-diff_base=""
-if diff_base=$(resolve_diff_base); then
-    :
-else
-    diff_base=""
-fi
-
-for legacy in "${LEGACY_INLINE_TEST_ALLOWLIST[@]}"; do
-    if [[ ! -f "$legacy" ]]; then
-        echo "Stale entry in LEGACY_INLINE_TEST_ALLOWLIST (missing file): $legacy" >&2
-        fail=1
-        continue
-    fi
-    lines=$(inline_test_lines "$legacy")
-    if (( lines <= MAX_INLINE_TEST_LINES )); then
-        echo "Extracted legacy test file no longer exceeds $MAX_INLINE_TEST_LINES lines ($lines): remove $legacy from LEGACY_INLINE_TEST_ALLOWLIST in tools/check_arch.sh" >&2
-        fail=1
-        continue
-    fi
-    if [[ -n "$diff_base" ]]; then
-        test_start=$(inline_test_start_line "$legacy")
-        if (( test_start > 0 )); then
-            added=$(diff_added_test_lines "$legacy" "$diff_base" "$test_start")
-            if (( added > MAX_LEGACY_INLINE_TEST_GROWTH )); then
-                echo "Legacy inline test file grew by $added lines (> $MAX_LEGACY_INLINE_TEST_GROWTH) against $diff_base: $legacy — extract inline tests into sibling *_tests.rs and remove from LEGACY_INLINE_TEST_ALLOWLIST" >&2
-                fail=1
-            fi
-        fi
-    fi
-done
+done < <(find crates src tests -type f -name '*.rs' 2>/dev/null | sort)
 
 exit "$fail"
