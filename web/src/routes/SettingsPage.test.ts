@@ -1782,6 +1782,14 @@ describe('SettingsPage refresh concurrency locking', () => {
     expect((within(createForm).getByLabelText('渠道 ID') as HTMLInputElement).value).toBe('ntfy-main');
     expect((within(createForm).getByLabelText('渠道名称') as HTMLInputElement).value).toBe('ntfy 通知');
 
+    // Switching provider in a new draft counts as dirty so refresh requires confirmation
+    await fireEvent.click(screen.getByRole('button', { name: '刷新配置' }));
+    const refreshConfirm = await screen.findByRole('alert');
+    expect(refreshConfirm.textContent).toContain('有未保存更改，刷新将覆盖当前草稿');
+    expect((within(createForm).getByLabelText('渠道 ID') as HTMLInputElement).value).toBe('ntfy-main');
+    expect((within(createForm).getByLabelText('渠道名称') as HTMLInputElement).value).toBe('ntfy 通知');
+    await fireEvent.click(within(refreshConfirm).getByRole('button', { name: '取消' }));
+
     // Submit empty topic shows client-side field validation (summary banner + field error)
     await fireEvent.click(within(createForm).getByRole('button', { name: '确认添加' }));
     expect(within(createForm).getAllByText('启用 ntfy 通知渠道时目标主题不能为空')).toHaveLength(2);

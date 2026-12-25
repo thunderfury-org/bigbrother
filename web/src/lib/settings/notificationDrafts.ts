@@ -99,6 +99,7 @@ export function formatNtfyTagsInput(tags: readonly string[]): string {
 export interface NotificationDraft {
   channel_id: string;
   exists: boolean;
+  readonly initial_provider: NotificationProviderKind;
   provider: NotificationProviderKind;
   name: string;
   enabled: boolean;
@@ -123,6 +124,7 @@ export function notificationDraftFromView(channel: NotificationChannelView): Not
   const base = {
     channel_id: channel.id,
     exists: true,
+    initial_provider: channel.provider,
     provider: channel.provider,
     name: channel.name,
     enabled: channel.enabled,
@@ -175,6 +177,7 @@ export function createEmptyNotificationDraft(
       existingChannels.map((c) => c.id),
     ),
     exists: false,
+    initial_provider: provider,
     provider,
     name: suggestNotificationName(provider, existingChannels),
     enabled: true,
@@ -195,6 +198,9 @@ export function createEmptyNotificationDraft(
 }
 
 export function isCreateNotificationDraftDirty(draft: NotificationDraft): boolean {
+  if (draft.provider !== draft.initial_provider) {
+    return true;
+  }
   if (draft.provider === 'telegram') {
     const chatTrimmed = String(draft.chat_id ?? '').trim();
     return (

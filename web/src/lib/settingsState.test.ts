@@ -944,6 +944,13 @@ describe('ntfy notification draft helpers', () => {
     expect(isCreateNotificationDraftDirty(createToggle)).toBe(true);
     createToggle.auth_mode = 'none';
     expect(isCreateNotificationDraftDirty(createToggle)).toBe(false);
+
+    const providerSwitch = createEmptyNotificationDraft('telegram', []);
+    expect(isCreateNotificationDraftDirty(providerSwitch)).toBe(false);
+    providerSwitch.provider = 'ntfy';
+    expect(isCreateNotificationDraftDirty(providerSwitch)).toBe(true);
+    providerSwitch.provider = 'telegram';
+    expect(isCreateNotificationDraftDirty(providerSwitch)).toBe(false);
   });
 
   test('validates topic, priority, and active auth mode credentials on client', () => {
