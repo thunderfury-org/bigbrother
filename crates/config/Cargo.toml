@@ -1,0 +1,16 @@
+[package]
+name = "bigbrother-config"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+bigbrother-domain = { path = "../domain" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0"
+tokio = { version = "1", features = ["rt", "sync"] }
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

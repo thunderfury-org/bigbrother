@@ -482,6 +482,6 @@ pub trait MediaLibraryRepository: Send + Sync {
 
 pub type MediaLibraryRepo = Arc<dyn MediaLibraryRepository>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "media_library_test_support.rs"]
-pub(crate) mod test_support;
+pub mod test_support;
