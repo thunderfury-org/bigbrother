@@ -130,8 +130,7 @@
             id="sources-telegram-user-id"
             type="number"
             min="0"
-            class="s-input mono tabular-nums"
-            class:is-invalid={Boolean(fieldErrors['sources.telegram']?.user_id)}
+            class={['s-input mono tabular-nums', { "is-invalid": Boolean(fieldErrors['sources.telegram']?.user_id) }]}
             bind:value={drafts.sources_telegram.user_id}
             disabled={refreshing}
           />
@@ -147,8 +146,7 @@
           <input
             id="sources-telegram-api-url"
             type="url"
-            class="s-input mono"
-            class:is-invalid={Boolean(fieldErrors['sources.telegram']?.api_url)}
+            class={['s-input mono', { "is-invalid": Boolean(fieldErrors['sources.telegram']?.api_url) }]}
             bind:value={drafts.sources_telegram.api_url}
             disabled={refreshing}
             placeholder="https://api.telegram.org"
@@ -187,8 +185,7 @@
           type="number"
           min="0"
           max="60000"
-          class="s-input mono tabular-nums"
-          class:is-invalid={Boolean(fieldErrors['sources.parsers']?.['pan115.request_interval_ms'])}
+          class={['s-input mono tabular-nums', { "is-invalid": Boolean(fieldErrors['sources.parsers']?.['pan115.request_interval_ms']) }]}
           bind:value={drafts.sources_parsers.request_interval_ms}
           disabled={refreshing}
         />
@@ -259,8 +256,7 @@
                 <input
                   id="new-site-id"
                   type="text"
-                  class="s-input mono"
-                  class:is-invalid={Boolean(createSiteFieldErrors.id)}
+                  class={['s-input mono', { "is-invalid": Boolean(createSiteFieldErrors.id) }]}
                   bind:value={createSiteDraft.site_id}
                 />
                 {#if createSiteFieldErrors.id}
@@ -273,8 +269,7 @@
                 <input
                   id="new-site-name"
                   type="text"
-                  class="s-input"
-                  class:is-invalid={Boolean(createSiteFieldErrors.name)}
+                  class={['s-input', { "is-invalid": Boolean(createSiteFieldErrors.name) }]}
                   bind:value={createSiteDraft.name}
                   placeholder="123 分享社区"
                 />
@@ -287,8 +282,7 @@
                 <input
                   id="new-site-base-url"
                   type="url"
-                  class="s-input mono"
-                  class:is-invalid={Boolean(createSiteFieldErrors.base_url)}
+                  class={['s-input mono', { "is-invalid": Boolean(createSiteFieldErrors.base_url) }]}
                   bind:value={createSiteDraft.base_url}
                   placeholder="https://123panfx.com"
                 />
@@ -350,9 +344,9 @@
     {:else if drafts.sources_sites.length > 0}
       <div class="settings-grid">
         {#each drafts.sources_sites as site (site.site_id)}
-          {@const siteId = site.site_id}
-          {@const testKey = `site:${siteId}` as IntegrationTestTarget}
-          {@const siteLabel = site.name.trim() || siteId}
+          {const siteId = $derived(site.site_id)}
+          {const testKey = $derived(`site:${siteId}` as IntegrationTestTarget)}
+          {const siteLabel = $derived(site.name.trim() || siteId)}
           <SettingsSectionBand
             id={`section-site-${siteId}`}
             title={siteLabel}
@@ -393,8 +387,7 @@
               <input
                 id={`site-name-${siteId}`}
                 type="text"
-                class="s-input"
-                class:is-invalid={Boolean(siteFieldErrors[siteId]?.name)}
+                class={['s-input', { "is-invalid": Boolean(siteFieldErrors[siteId]?.name) }]}
                 bind:value={site.name}
                 disabled={refreshing}
                 placeholder="123 分享社区"
@@ -409,8 +402,7 @@
               <input
                 id={`site-base-url-${siteId}`}
                 type="url"
-                class="s-input mono"
-                class:is-invalid={Boolean(siteFieldErrors[siteId]?.base_url)}
+                class={['s-input mono', { "is-invalid": Boolean(siteFieldErrors[siteId]?.base_url) }]}
                 bind:value={site.base_url}
                 disabled={refreshing}
                 placeholder="https://123panfx.com"
@@ -435,8 +427,7 @@
               <input
                 id={`site-reply-${siteId}`}
                 type="text"
-                class="s-input"
-                class:is-invalid={Boolean(siteFieldErrors[siteId]?.reply_message)}
+                class={['s-input', { "is-invalid": Boolean(siteFieldErrors[siteId]?.reply_message) }]}
                 bind:value={site.reply_message}
                 disabled={refreshing}
                 placeholder="感谢分享，太棒了！"

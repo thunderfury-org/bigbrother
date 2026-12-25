@@ -148,9 +148,7 @@
 </script>
 
 <article
-  class="s-surface drive-card"
-  class:is-highlighted={dirty}
-  class:is-disabled={!draft.enabled}
+  class={['s-surface drive-card', { "is-highlighted": dirty, "is-disabled": !draft.enabled }]}
   data-testid={`drive-card-${draft.drive_id}`}
   aria-label={driveLabel}
 >
@@ -164,7 +162,7 @@
       <div class="drive-card-meta-row">
         <code class="drive-id mono">{draft.drive_id}</code>
         <span class="s-pill">{driveProviderLabel(draft.provider)}</span>
-        <span class="s-pill" class:is-live={draft.enabled} class:is-readonly={!draft.enabled}>
+        <span class={['s-pill', { "is-live": draft.enabled, "is-readonly": !draft.enabled }]}>
           {draft.enabled ? '已启用' : '已停用'}
         </span>
         {#if dirty}
@@ -174,11 +172,7 @@
     </div>
 
     <span
-      class="s-pill auth-status-pill"
-      class:is-live={authSummary.tone === 'ok'}
-      class:is-warn={authSummary.tone === 'warn'}
-      class:is-danger={authSummary.tone === 'danger'}
-      class:is-readonly={authSummary.tone === 'muted'}
+      class={['s-pill auth-status-pill', { "is-live": authSummary.tone === 'ok', "is-warn": authSummary.tone === 'warn', "is-danger": authSummary.tone === 'danger', "is-readonly": authSummary.tone === 'muted' }]}
     >
       <span class="s-pill-dot" aria-hidden="true"></span>
       <span>{authSummary.label}</span>

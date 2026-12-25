@@ -21,7 +21,7 @@
   }: Props = $props();
 </script>
 
-<div class="ui-error-state" class:is-compact={compact} role="alert">
+<div class={['ui-error-state', { "is-compact": compact }]} role="alert">
   <div class="ui-error-icon" aria-hidden="true">
     <AlertCircle size={compact ? 18 : 22} />
   </div>

@@ -70,8 +70,7 @@
         <input
           id={`${idPrefix}-id`}
           type="text"
-          class="s-input mono"
-          class:is-invalid={Boolean(fieldErrors.id)}
+          class={['s-input mono', { "is-invalid": Boolean(fieldErrors.id) }]}
           bind:value={draft.drive_id}
           {disabled}
           placeholder="pan123-main"
@@ -92,8 +91,7 @@
       <input
         id={`${idPrefix}-name`}
         type="text"
-        class="s-input"
-        class:is-invalid={Boolean(fieldErrors.name)}
+        class={['s-input', { "is-invalid": Boolean(fieldErrors.name) }]}
         bind:value={draft.name}
         {disabled}
         placeholder="例如：主 123 云盘"
@@ -109,8 +107,7 @@
       <input
         id={`${idPrefix}-priority`}
         type="number"
-        class="s-input mono tabular-nums"
-        class:is-invalid={Boolean(fieldErrors.priority)}
+        class={['s-input mono tabular-nums', { "is-invalid": Boolean(fieldErrors.priority) }]}
         bind:value={draft.priority}
         {disabled}
       />
@@ -128,8 +125,7 @@
       <input
         id={`${idPrefix}-remote-path`}
         type="text"
-        class="s-input mono"
-        class:is-invalid={Boolean(fieldErrors.remote_path)}
+        class={['s-input mono', { "is-invalid": Boolean(fieldErrors.remote_path) }]}
         bind:value={draft.remote_path}
         {disabled}
         placeholder="/Media"
@@ -157,8 +153,7 @@
         <input
           id={`${idPrefix}-username`}
           type="text"
-          class="s-input"
-          class:is-invalid={Boolean(fieldErrors.username)}
+          class={['s-input', { "is-invalid": Boolean(fieldErrors.username) }]}
           bind:value={draft.username}
           {disabled}
           placeholder="手机号或邮箱账号"
@@ -173,8 +168,7 @@
         <input
           id={`${idPrefix}-auth-url`}
           type="url"
-          class="s-input mono"
-          class:is-invalid={Boolean(fieldErrors.auth_server_base_url)}
+          class={['s-input mono', { "is-invalid": Boolean(fieldErrors.auth_server_base_url) }]}
           bind:value={draft.auth_server_base_url}
           {disabled}
           placeholder={DEFAULT_AUTH_SERVER_BASE_URL}
@@ -209,8 +203,7 @@
       <input
         id={`${idPrefix}-client-id`}
         type="text"
-        class="s-input mono"
-        class:is-invalid={Boolean(fieldErrors.client_id)}
+        class={['s-input mono', { "is-invalid": Boolean(fieldErrors.client_id) }]}
         bind:value={draft.client_id}
         {disabled}
         placeholder="留空使用默认 115 应用 ID (100197303)"
@@ -278,8 +271,7 @@
         <input
           id={`${idPrefix}-device-id`}
           type="text"
-          class="s-input mono"
-          class:is-invalid={Boolean(fieldErrors.device_id)}
+          class={['s-input mono', { "is-invalid": Boolean(fieldErrors.device_id) }]}
           bind:value={draft.device_id}
           {disabled}
           placeholder="留空将在首次授权时自动生成"
@@ -294,8 +286,7 @@
         <input
           id={`${idPrefix}-tv-auth-url`}
           type="text"
-          class="s-input mono"
-          class:is-invalid={Boolean(fieldErrors.tv_auth_server_base_url)}
+          class={['s-input mono', { "is-invalid": Boolean(fieldErrors.tv_auth_server_base_url) }]}
           bind:value={draft.tv_auth_server_base_url}
           {disabled}
           placeholder={DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL}

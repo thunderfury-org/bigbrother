@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    str::FromStr,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -74,7 +75,7 @@ async fn router_for_dir(dir: &TempDataDir) -> Router {
     let db = fresh_db().await;
     let repo = SeaOrmImportRecordRepository::new(db.clone());
     let files = FileIndexService::new(SeaOrmFileIndexRepository::new(db));
-    let manager = ConfigManager::try_from(dir.path().to_str().unwrap()).unwrap();
+    let manager = ConfigManager::from_str(dir.path().to_str().unwrap()).unwrap();
     let coordinator =
         ConfigCoordinator::new(manager.config_file_path(), manager.app_config().clone());
     new_router(ConsoleContext::new_with_config(repo, files, coordinator))
@@ -308,7 +309,7 @@ metadata:
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let manager = ConfigManager::try_from(dir.path().to_str().unwrap()).unwrap();
+    let manager = ConfigManager::from_str(dir.path().to_str().unwrap()).unwrap();
     assert_eq!(
         manager.get_drives()[0].pan123().unwrap().password,
         "initial-password"
@@ -373,7 +374,7 @@ metadata:
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let manager = ConfigManager::try_from(dir.path().to_str().unwrap()).unwrap();
+    let manager = ConfigManager::from_str(dir.path().to_str().unwrap()).unwrap();
     assert!(manager.get_tmdb_config().api_key.is_empty());
     assert_eq!(manager.get_llm_config().api_key, "sk-updated-9999");
 }
@@ -791,7 +792,7 @@ async fn concurrent_section_updates_create_config_dir_and_preserve_all_writes() 
     assert_eq!(r3.unwrap().status(), StatusCode::OK);
     assert_eq!(r4.unwrap().status(), StatusCode::OK);
 
-    let manager = ConfigManager::try_from(dir.path().to_str().unwrap()).unwrap();
+    let manager = ConfigManager::from_str(dir.path().to_str().unwrap()).unwrap();
     assert_eq!(
         manager.get_pan115_parser_config().get_request_interval_ms(),
         2200

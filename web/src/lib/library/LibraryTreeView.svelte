@@ -318,9 +318,9 @@
       </thead>
       <tbody>
         {#each items as item (item.dir_id)}
-          {@const relPath = itemPath(item)}
+          {const relPath = $derived(itemPath(item))}
           {#if item.deletable}
-            <tr class:is-selected={selected.has(item.dir_id)}>
+            <tr class={{ "is-selected": selected.has(item.dir_id) }}>
               <td class="col-check">
                 <input
                   type="checkbox"

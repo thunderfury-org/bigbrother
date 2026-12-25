@@ -17,7 +17,7 @@
   import ShareImportDialog from './lib/ShareImportDialog.svelte';
   import { theme } from './lib/theme.svelte';
 
-  export let url = '';
+  let { url = '' }: { url?: string } = $props();
 </script>
 
 <Tooltip.Provider>

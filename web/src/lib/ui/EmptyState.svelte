@@ -23,7 +23,7 @@
   }: Props = $props();
 </script>
 
-<div class="ui-empty-state" class:is-compact={compact} role="status">
+<div class={['ui-empty-state', { "is-compact": compact }]} role="status">
   <div class="ui-empty-icon" aria-hidden="true">
     <Icon size={compact ? 18 : 22} />
   </div>

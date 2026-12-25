@@ -217,8 +217,7 @@
       <div class="seg seg-inline" role="group" aria-label="视图切换">
         <button
           type="button"
-          class="seg-btn"
-          class:is-active={viewMode === 'catalog'}
+          class={['seg-btn', { "is-active": viewMode === 'catalog' }]}
           aria-pressed={viewMode === 'catalog'}
           onclick={() => {
             viewMode = 'catalog';
@@ -228,8 +227,7 @@
         </button>
         <button
           type="button"
-          class="seg-btn"
-          class:is-active={viewMode === 'tree'}
+          class={['seg-btn', { "is-active": viewMode === 'tree' }]}
           aria-pressed={viewMode === 'tree'}
           onclick={() => {
             viewMode = 'tree';

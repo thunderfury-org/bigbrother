@@ -221,9 +221,7 @@
       <div class="qr-meta">
         {#if qrNotice}
           <p
-            class="qr-notice"
-            class:is-ok={qrPhase === 'confirmed'}
-            class:is-warn={qrPhase === 'fallback' || qrPhase === 'scanned'}
+            class={['qr-notice', { "is-ok": qrPhase === 'confirmed', "is-warn": qrPhase === 'fallback' || qrPhase === 'scanned' }]}
           >
             {qrNotice}
           </p>

@@ -271,8 +271,7 @@
       <button
         type="button"
         role="tab"
-        class="tab"
-        class:is-active={activeTab === 'files'}
+        class={['tab', { "is-active": activeTab === 'files' }]}
         aria-selected={activeTab === 'files'}
         onclick={() => {
           activeTab = 'files';
@@ -286,8 +285,7 @@
       <button
         type="button"
         role="tab"
-        class="tab"
-        class:is-active={activeTab === 'community'}
+        class={['tab', { "is-active": activeTab === 'community' }]}
         aria-selected={activeTab === 'community'}
         onclick={() => {
           activeTab = 'community';
@@ -385,7 +383,7 @@
         </thead>
         <tbody>
           {#each items as item (item.id)}
-            <tr class:is-selected={selectedIds.has(item.id)}>
+            <tr class={{ "is-selected": selectedIds.has(item.id) }}>
               <td class="col-check">
                 <input
                   type="checkbox"

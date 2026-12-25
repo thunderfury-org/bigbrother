@@ -23,6 +23,9 @@ use tracing_subscriber::{
     layer::SubscriberExt,
     util::SubscriberInitExt,
 };
+// Satisfy cargo::unused_dependencies under cfg(test), where file logging and panic hooks are gated off.
+#[cfg(test)]
+use {backtrace as _, tracing_appender as _};
 
 #[cfg(not(test))]
 const CONFIG: EncodedConfig = Config::DEFAULT

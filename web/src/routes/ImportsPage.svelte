@@ -253,9 +253,7 @@
       <div class="stat-card">
         <span class="stat-label">处理中 / 异常</span>
         <div
-          class="stat-val"
-          class:is-warn={stats.running > 0}
-          class:is-danger={stats.running === 0 && stats.failed > 0}
+          class={['stat-val', { "is-warn": stats.running > 0, "is-danger": stats.running === 0 && stats.failed > 0 }]}
         >
           {stats.running} / {stats.failed}
           <span class="stat-sub">{stats.running > 0 ? '进行中' : '全部结束'}</span>
@@ -361,8 +359,8 @@
         </thead>
         <tbody>
           {#each items as item (item.id)}
-            {@const listTitle = formatListTitle(item)}
-            {@const errLine = item.error ? formatErrorLine(item.error) : ''}
+            {const listTitle = $derived(formatListTitle(item))}
+            {const errLine = $derived(item.error ? formatErrorLine(item.error) : '')}
             <tr
               class="is-clickable"
               tabindex="0"

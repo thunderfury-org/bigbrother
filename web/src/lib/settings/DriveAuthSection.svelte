@@ -72,11 +72,7 @@
         <h5 class="s-card-title">访问授权</h5>
         {#if authMeta}
           <span
-            class="s-pill"
-            class:is-live={authMeta.tone === 'ok'}
-            class:is-warn={authMeta.tone === 'warn'}
-            class:is-danger={authMeta.tone === 'danger'}
-            class:is-readonly={authMeta.tone === 'muted'}
+            class={['s-pill', { "is-live": authMeta.tone === 'ok', "is-warn": authMeta.tone === 'warn', "is-danger": authMeta.tone === 'danger', "is-readonly": authMeta.tone === 'muted' }]}
           >
             <span class="s-pill-dot" aria-hidden="true"></span>
             <span>{authMeta.label}</span>
@@ -103,7 +99,7 @@
       {/if}
 
       {#if driveAuth}
-        <dl class="telemetry-grid" class:is-quad={provider === 'pan115' || provider === 'quark'}>
+        <dl class={['telemetry-grid', { "is-quad": provider === 'pan115' || provider === 'quark' }]}>
           <div class="telemetry-cell">
             <dt>令牌过期时间</dt>
             <dd class="mono tabular-nums">{formatDriveTimestamp(driveAuth.expires_at)}</dd>
@@ -126,9 +122,7 @@
 
         {#if driveAuth.last_check}
           <div
-            class="auth-check-box"
-            class:is-ok={driveAuth.last_check.ok}
-            class:is-fail={!driveAuth.last_check.ok}
+            class={['auth-check-box', { "is-ok": driveAuth.last_check.ok, "is-fail": !driveAuth.last_check.ok }]}
           >
             <div class="auth-check-header">
               <strong>

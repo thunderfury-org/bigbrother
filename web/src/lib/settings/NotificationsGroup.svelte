@@ -128,8 +128,7 @@
               <input
                 id="new-notify-id"
                 type="text"
-                class="s-input mono"
-                class:is-invalid={Boolean(createNotificationFieldErrors.id)}
+                class={['s-input mono', { "is-invalid": Boolean(createNotificationFieldErrors.id) }]}
                 bind:value={createNotificationDraft.channel_id}
               />
               {#if createNotificationFieldErrors.id}
@@ -176,8 +175,7 @@
               id="new-notify-chat-id"
               type="number"
               step="1"
-              class="s-input mono tabular-nums"
-              class:is-invalid={Boolean(createNotificationFieldErrors.chat_id)}
+              class={['s-input mono tabular-nums', { "is-invalid": Boolean(createNotificationFieldErrors.chat_id) }]}
               bind:value={createNotificationDraft.chat_id}
             />
             {#if createNotificationFieldErrors.chat_id}
@@ -208,8 +206,7 @@
               <input
                 id="new-notify-api-url"
                 type="url"
-                class="s-input mono"
-                class:is-invalid={Boolean(createNotificationFieldErrors.api_url)}
+                class={['s-input mono', { "is-invalid": Boolean(createNotificationFieldErrors.api_url) }]}
                 bind:value={createNotificationDraft.api_url}
                 placeholder="https://api.telegram.org"
               />
@@ -248,9 +245,9 @@
   {:else if drafts.notifications.length > 0}
     <div class="settings-grid">
       {#each drafts.notifications as channel (channel.channel_id)}
-        {@const channelId = channel.channel_id}
-        {@const testKey = `notification:${channelId}` as IntegrationTestTarget}
-        {@const channelLabel = channel.name.trim() || channelId}
+        {const channelId = $derived(channel.channel_id)}
+        {const testKey = $derived(`notification:${channelId}` as IntegrationTestTarget)}
+        {const channelLabel = $derived(channel.name.trim() || channelId)}
         <SettingsSectionBand
           id={`section-notify-${channelId}`}
           title={channelLabel}
@@ -294,8 +291,7 @@
               <input
                 id={`notify-name-${channelId}`}
                 type="text"
-                class="s-input"
-                class:is-invalid={Boolean(notificationFieldErrors[channelId]?.name)}
+                class={['s-input', { "is-invalid": Boolean(notificationFieldErrors[channelId]?.name) }]}
                 bind:value={channel.name}
                 disabled={refreshing}
                 placeholder="Telegram 通知"
@@ -308,8 +304,7 @@
                 id={`notify-chat-id-${channelId}`}
                 type="number"
                 step="1"
-                class="s-input mono tabular-nums"
-                class:is-invalid={Boolean(notificationFieldErrors[channelId]?.chat_id)}
+                class={['s-input mono tabular-nums', { "is-invalid": Boolean(notificationFieldErrors[channelId]?.chat_id) }]}
                 bind:value={channel.chat_id}
                 disabled={refreshing}
               />
@@ -368,8 +363,7 @@
               <input
                 id={`notify-api-url-${channelId}`}
                 type="url"
-                class="s-input mono"
-                class:is-invalid={Boolean(notificationFieldErrors[channelId]?.api_url)}
+                class={['s-input mono', { "is-invalid": Boolean(notificationFieldErrors[channelId]?.api_url) }]}
                 bind:value={channel.api_url}
                 disabled={refreshing}
                 placeholder="https://api.telegram.org"

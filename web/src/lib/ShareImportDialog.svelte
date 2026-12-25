@@ -16,10 +16,8 @@
 
   function portal(node: HTMLElement) {
     document.body.appendChild(node);
-    return {
-      destroy() {
-        node.remove();
-      },
+    return () => {
+      node.remove();
     };
   }
 
@@ -84,7 +82,7 @@
   <div
     class="modal-backdrop"
     role="presentation"
-    use:portal
+    {@attach portal}
     onclick={(event) => {
       if (event.target === event.currentTarget) closeDialog();
     }}

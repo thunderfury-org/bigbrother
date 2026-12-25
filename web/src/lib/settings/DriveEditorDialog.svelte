@@ -133,10 +133,8 @@
 
   function portal(node: HTMLElement) {
     document.body.appendChild(node);
-    return {
-      destroy() {
-        node.remove();
-      },
+    return () => {
+      node.remove();
     };
   }
 
@@ -231,7 +229,7 @@
   <div
     class="modal-backdrop"
     role="presentation"
-    use:portal
+    {@attach portal}
     onclick={(event) => {
       if (event.target === event.currentTarget) attemptClose();
     }}
@@ -259,19 +257,13 @@
               <span class="s-pill">{driveProviderLabel(editingDraft.provider)}</span>
               <code class="s-pill mono">{editingDraft.drive_id}</code>
               <span
-                class="s-pill"
-                class:is-live={editingDraft.enabled}
-                class:is-readonly={!editingDraft.enabled}
+                class={['s-pill', { "is-live": editingDraft.enabled, "is-readonly": !editingDraft.enabled }]}
               >
                 {editingDraft.enabled ? '已启用' : '已停用'}
               </span>
               {#if authMeta && !authSlot?.unsupported}
                 <span
-                  class="s-pill"
-                  class:is-live={authMeta.tone === 'ok'}
-                  class:is-warn={authMeta.tone === 'warn'}
-                  class:is-danger={authMeta.tone === 'danger'}
-                  class:is-readonly={authMeta.tone === 'muted'}
+                  class={['s-pill', { "is-live": authMeta.tone === 'ok', "is-warn": authMeta.tone === 'warn', "is-danger": authMeta.tone === 'danger', "is-readonly": authMeta.tone === 'muted' }]}
                 >
                   <span class="s-pill-dot" aria-hidden="true"></span>
                   <span>{authMeta.label}</span>
@@ -351,8 +343,7 @@
             />
 
             <form
-              class="s-surface compartment-form"
-              class:is-highlighted={dirty}
+              class={['s-surface compartment-form', { "is-highlighted": dirty }]}
               aria-label={`${driveLabel} 凭据`}
               aria-busy={disabled || saving || undefined}
               novalidate
