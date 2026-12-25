@@ -1,9 +1,9 @@
 use clap::Parser;
 
-mod interface;
-mod util;
+pub mod cli;
+pub mod runtime;
 
 pub async fn run() -> bigbrother_domain::error::AppResult<()> {
-    let cli = interface::cli::Cli::parse();
-    interface::cli::run(cli).await
+    let cli = cli::Cli::parse();
+    cli::run(cli).await
 }

@@ -17,24 +17,19 @@ codegen-units = 1
 strip = true
 
 [dependencies]
-bigbrother-domain = { path = "crates/domain" }
 bigbrother-application = { path = "crates/application" }
 bigbrother-clients = { path = "crates/clients" }
+bigbrother-config = { path = "crates/config" }
+bigbrother-domain = { path = "crates/domain" }
+bigbrother-http = { path = "crates/http" }
 bigbrother-infra = { path = "crates/infra" }
-bigbrother-web-assets = { path = "crates/web-assets" }
-axum = "0.8"
-tower = "0"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-serde_yaml = "0"
-tokio = { version = "1", features = ["full"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["time", "local-time"] }
-tracing-appender = "0.2"
-trace_id = { version = "0.1", features = ["axum"] }
+bigbrother-telegram = { path = "crates/telegram" }
+async-trait = "0.1"
 backtrace = "0.3"
+base64 = "0.23"
 clap = { version = "4.5", features = ["derive"] }
-time = { version = "0.3", features = ["serde"] }
+futures = "0.3"
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 reqwest = { version = "0.13", features = [
   "rustls",
   "json",
@@ -45,24 +40,22 @@ reqwest = { version = "0.13", features = [
   "deflate",
   "brotli",
 ], default-features = false }
-url = "2"
-thiserror = "2"
-regex = "1"
+serde_json = "1"
 teloxide = { version = "0.17", default-features = false, features = [
   "ctrlc_handler",
   "rustls",
 ] }
-futures = "0.3"
-async-trait = "0.1"
-chrono = { version = "0.4", features = ["serde"] }
-base64 = "0.23"
-hex = "0.4"
-sha2 = "0.11"
-qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+time = { version = "0.3", features = ["serde"] }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["time", "local-time"] }
+url = "2"
 
 [dev-dependencies]
-bigbrother-domain = { path = "crates/domain", features = ["test-support"] }
 bigbrother-application = { path = "crates/application", features = ["test-support"] }
 bigbrother-clients = { path = "crates/clients", features = ["test-support"] }
+bigbrother-domain = { path = "crates/domain", features = ["test-support"] }
 bigbrother-infra = { path = "crates/infra", features = ["test-support"] }
+chrono = { version = "0.4", features = ["serde"] }
 wiremock = "0.6"

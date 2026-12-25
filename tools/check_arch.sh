@@ -13,23 +13,7 @@ check_forbidden() {
     fi
 }
 
-# error/domain/application layer boundaries are enforced by Cargo workspace dependencies.
-
-# Keep RequestError translation inside infrastructure adapters rather than interface handlers.
-while IFS= read -r file; do
-    [[ "$file" == *_tests.rs ]] && continue
-    if awk '
-        /^[[:space:]]*#\[cfg\(test\)\][[:space:]]*$/ { in_test = 1 }
-        !in_test && /(^|[^A-Za-z0-9_])RequestError([^A-Za-z0-9_]|$)/ {
-            printf "%s:%d:%s\n", FILENAME, NR, $0
-            found = 1
-        }
-        END { exit(found ? 0 : 1) }
-    ' "$file"; then
-        echo "Architecture boundary violation: interface non-test code must not depend directly on infrastructure RequestError ($file)" >&2
-        fail=1
-    fi
-done < <(find src/interface -type f -name '*.rs' | sort)
+# Layer boundaries (domain/application/config/http/telegram/infra) are enforced by Cargo workspace dependencies.
 
 MAX_INLINE_TEST_LINES=300
 MAX_LEGACY_INLINE_TEST_GROWTH=15
@@ -44,9 +28,9 @@ LEGACY_INLINE_TEST_ALLOWLIST=(
     "crates/clients/src/pan115.rs"
     "crates/infra/src/repo/file_index.rs"
     "crates/infra/src/repo/import_record.rs"
-    "src/interface/cli/telegram_export.rs"
-    "src/interface/http/emby_proxy.rs"
-    "src/interface/telegram/file_index.rs"
+    "crates/http/src/emby_proxy.rs"
+    "crates/telegram/src/file_index.rs"
+    "src/runtime/telegram_export.rs"
 )
 
 is_legacy_allowlisted() {
