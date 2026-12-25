@@ -11,6 +11,7 @@ pub const UA_VALUE: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Appl
 pub const AUTH_KEY: &str = "Authorization";
 
 static HTTP_CLIENT: LazyLock<ClientWithMiddleware> = LazyLock::new(|| {
+    super::install_rustls_ring_provider();
     let req_client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()

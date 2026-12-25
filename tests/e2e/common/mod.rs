@@ -81,6 +81,7 @@ pub async fn start_server_and_wait_ready(
         .await
     });
 
+    bigbrother_clients::install_rustls_ring_provider();
     let client = reqwest::Client::new();
     let console_base = format!("http://127.0.0.1:{console_port}");
     let mut ready = false;

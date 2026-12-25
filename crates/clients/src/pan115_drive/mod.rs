@@ -41,6 +41,7 @@ pub(crate) const OPEN_API_TOKEN_CACHE_FILE: &str = "open_api_token.json";
 pub(crate) const WEB_SESSION_CACHE_FILE: &str = "web_session.json";
 
 static PAN115_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    crate::install_rustls_ring_provider();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()

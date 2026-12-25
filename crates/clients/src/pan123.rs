@@ -1068,6 +1068,7 @@ impl Client {
             ("accesstoken", web_token.as_str()),
         ];
 
+        crate::install_rustls_ring_provider();
         let no_redirect_client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()

@@ -59,6 +59,7 @@ media:
     );
 
     // Verify that HTTP server responds to requests
+    bigbrother_clients::install_rustls_ring_provider();
     let client = reqwest::Client::new();
     let resp = client
         .get(format!("http://{media_addr}/unknown-path"))
@@ -194,6 +195,7 @@ async fn server_starts_from_empty_data_dir_with_console_enabled_and_config_round
         .await
     });
 
+    bigbrother_clients::install_rustls_ring_provider();
     let client = reqwest::Client::new();
     let mut ready = false;
     for _ in 0..80 {

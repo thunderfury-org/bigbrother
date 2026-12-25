@@ -9,6 +9,7 @@ pub use runtime::{
 };
 
 pub async fn run() -> bigbrother_domain::error::AppResult<()> {
+    bigbrother_clients::install_rustls_ring_provider();
     let cli = cli::Cli::parse();
     cli::run(cli).await
 }

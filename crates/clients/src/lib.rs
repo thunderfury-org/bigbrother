@@ -17,7 +17,18 @@ use reqwest::StatusCode;
 
 pub(crate) const MAX_PROBE_ERROR_PAYLOAD_CHARS: usize = 240;
 
+/// Installs `ring` as the process-default `rustls` `CryptoProvider`.
+///
+/// `reqwest` 0.13 uses `rustls-no-provider` to avoid pulling `aws-lc-sys`
+/// alongside the `ring` provider already brought in by `teloxide` / `sea-orm`.
+/// Safe to call multiple times; subsequent calls are no-ops.
+#[allow(deprecated)] // Reuses `ring` (no PQ support) to avoid the ~40s aws-lc-sys build.
+pub fn install_rustls_ring_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 static PROBE_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    install_rustls_ring_provider();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()

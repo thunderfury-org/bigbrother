@@ -46,6 +46,7 @@ impl Client {
     }
 
     pub fn with_timeout(base_url: &str, api_key: &str, timeout: Duration) -> Self {
+        crate::install_rustls_ring_provider();
         let http = reqwest::Client::builder()
             .timeout(timeout)
             .build()
