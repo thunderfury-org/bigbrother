@@ -38,6 +38,7 @@
     integrationResults: Partial<Record<IntegrationTestTarget, IntegrationCheckResult>>;
     onRunNotificationTest: (channelId: string) => void;
     onOpenCreateNotification: () => void;
+    onClearCreateNotificationErrors?: () => void;
     onCancelCreateNotification: () => void;
     onSubmitCreateNotification: (e: SubmitEvent) => void;
     onSubmitNotification: (channelId: string, e: SubmitEvent) => void;
@@ -63,6 +64,7 @@
     integrationResults,
     onRunNotificationTest,
     onOpenCreateNotification,
+    onClearCreateNotificationErrors,
     onCancelCreateNotification,
     onSubmitCreateNotification,
     onSubmitNotification,
@@ -84,6 +86,7 @@
   function handleCreateProviderChange(provider: NotificationProviderKind) {
     if (!createNotificationDraft) return;
     createNotificationDraft.provider = provider;
+    onClearCreateNotificationErrors?.();
     if (!createIdEdited) {
       createNotificationDraft.channel_id = suggestNotificationId(
         provider,

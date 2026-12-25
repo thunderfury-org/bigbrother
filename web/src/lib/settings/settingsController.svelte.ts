@@ -1128,11 +1128,10 @@ export function createSettingsController() {
     }
 
     const label = draft.name.trim() || channelId;
-    const payload = buildNotificationPatchFromDraft(
-      draft,
-      false,
-      draft.provider === 'telegram' ? validation.parsedChatId : validation.parsedPriority,
-    );
+    const payload = buildNotificationPatchFromDraft(draft, false, {
+      chatId: validation.parsedChatId,
+      priority: validation.parsedPriority,
+    });
     savingNotifications = { ...savingNotifications, [channelId]: true };
     clearNotificationErrors(channelId);
     try {
@@ -1166,11 +1165,15 @@ export function createSettingsController() {
     createNotificationFieldErrors = {};
   }
 
+  function clearCreateNotificationErrors() {
+    createNotificationError = '';
+    createNotificationFieldErrors = {};
+  }
+
   function cancelCreateNotification() {
     if (creatingNotification) return;
     createNotificationDraft = null;
-    createNotificationError = '';
-    createNotificationFieldErrors = {};
+    clearCreateNotificationErrors();
   }
 
   async function submitCreateNotification(event: SubmitEvent) {
@@ -1190,11 +1193,10 @@ export function createSettingsController() {
     }
 
     const label = draft.name.trim() || draft.channel_id.trim();
-    const payload = buildNotificationPatchFromDraft(
-      draft,
-      true,
-      draft.provider === 'telegram' ? validation.parsedChatId : validation.parsedPriority,
-    );
+    const payload = buildNotificationPatchFromDraft(draft, true, {
+      chatId: validation.parsedChatId,
+      priority: validation.parsedPriority,
+    });
     creatingNotification = true;
     createNotificationError = '';
     createNotificationFieldErrors = {};
@@ -1565,6 +1567,7 @@ export function createSettingsController() {
     resetNotification,
     submitNotification,
     openCreateNotification,
+    clearCreateNotificationErrors,
     cancelCreateNotification,
     submitCreateNotification,
     handleDeleteNotification,

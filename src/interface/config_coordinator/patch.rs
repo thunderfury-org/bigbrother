@@ -4,7 +4,8 @@ use crate::{
     domain::drive::DriveProviderKind,
     infrastructure::client::ntfy::{
         DEFAULT_NTFY_PRIORITY, DEFAULT_NTFY_SERVER_URL, DEFAULT_NTFY_TITLE, MAX_NTFY_PRIORITY,
-        MIN_NTFY_PRIORITY, is_valid_ntfy_topic, normalize_ntfy_tags,
+        MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic, normalize_ntfy_tags,
+        resolve_ntfy_auth,
     },
     interface::cli::config::{
         AppConfig, DEFAULT_DRIVE_PRIORITY, DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL,
@@ -829,25 +830,28 @@ pub(super) fn build_notification_from_patch(
                 errors,
             );
             if token_ok && password_ok {
-                let has_token = !token.trim().is_empty();
-                let has_username = !username.trim().is_empty();
-                let has_password = !password.is_empty();
-                if has_token && (has_username || has_password) {
-                    errors.push(FieldValidationError {
-                        field: format!("{field_prefix}token"),
-                        message: "Access Token 与用户名密码不能同时配置，请先清除另一种鉴权凭据"
-                            .to_owned(),
-                    });
-                } else if has_username && !has_password {
-                    errors.push(FieldValidationError {
-                        field: format!("{field_prefix}password"),
-                        message: "使用用户名密码鉴权时密码不能为空".to_owned(),
-                    });
-                } else if !has_username && has_password {
-                    errors.push(FieldValidationError {
-                        field: format!("{field_prefix}username"),
-                        message: "使用用户名密码鉴权时用户名不能为空".to_owned(),
-                    });
+                match resolve_ntfy_auth(&token, &username, &password) {
+                    Ok(_) => {}
+                    Err(NtfyAuthConfigError::Conflict) => {
+                        errors.push(FieldValidationError {
+                            field: format!("{field_prefix}token"),
+                            message:
+                                "Access Token 与用户名密码不能同时配置，请先清除另一种鉴权凭据"
+                                    .to_owned(),
+                        });
+                    }
+                    Err(NtfyAuthConfigError::MissingPassword) => {
+                        errors.push(FieldValidationError {
+                            field: format!("{field_prefix}password"),
+                            message: "使用用户名密码鉴权时密码不能为空".to_owned(),
+                        });
+                    }
+                    Err(NtfyAuthConfigError::MissingUsername) => {
+                        errors.push(FieldValidationError {
+                            field: format!("{field_prefix}username"),
+                            message: "使用用户名密码鉴权时用户名不能为空".to_owned(),
+                        });
+                    }
                 }
             }
             let title = match patch.title {

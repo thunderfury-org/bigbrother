@@ -46,7 +46,7 @@ pub(crate) fn sanitize_error_message(message: &str, secrets: &[&str]) -> String 
 }
 
 pub(crate) fn redact_authorization_header(text: &mut String) {
-    let needle = b"authorization:";
+    let needle = b"authorization";
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut pos = 0usize;
@@ -59,24 +59,49 @@ pub(crate) fn redact_authorization_header(text: &mut String) {
             out.push_str(&text[pos..]);
             break;
         };
-        let header_end = pos + rel_idx + needle.len();
+        let key_start = pos + rel_idx;
+        let key_end = key_start + needle.len();
+        let after_key = &bytes[key_end..];
+
+        // Match optional closing quote (`"authorization":`), optional horizontal whitespace, then `:`.
+        let mut sep = 0usize;
+        if matches!(after_key.first(), Some(b'"' | b'\'')) {
+            sep += 1;
+        }
+        while matches!(after_key.get(sep), Some(b' ' | b'\t')) {
+            sep += 1;
+        }
+        if after_key.get(sep) != Some(&b':') {
+            out.push_str(&text[pos..key_end]);
+            pos = key_end;
+            continue;
+        }
+        sep += 1;
+        while matches!(after_key.get(sep), Some(b' ' | b'\t')) {
+            sep += 1;
+        }
+
+        let header_end = key_end + sep;
         out.push_str(&text[pos..header_end]);
 
-        let rest = &text[header_end..];
-        let ws_len = rest
-            .bytes()
-            .take_while(|b| matches!(b, b' ' | b'\t'))
-            .count();
-        out.push_str(&rest[..ws_len]);
-
-        let after_ws = &rest[ws_len..];
-        let val_end = after_ws
-            .find(['\r', '\n', ';', '"', '\'', '}', ']', ','])
-            .unwrap_or(after_ws.len());
+        let after_ws = &text[header_end..];
+        let (quote, content) = match after_ws.as_bytes().first().copied() {
+            Some(q @ (b'"' | b'\'')) => {
+                out.push(q as char);
+                (Some(q as char), &after_ws[1..])
+            }
+            _ => (None, after_ws),
+        };
+        let val_end = match quote {
+            Some(q) => content.find([q, '\r', '\n']).unwrap_or(content.len()),
+            None => content
+                .find(['\r', '\n', ';', '"', '\'', '}', ']', ','])
+                .unwrap_or(content.len()),
+        };
         if val_end > 0 {
             out.push_str("[REDACTED]");
         }
-        pos = header_end + ws_len + val_end;
+        pos = header_end + usize::from(quote.is_some()) + val_end;
     }
 
     *text = out;

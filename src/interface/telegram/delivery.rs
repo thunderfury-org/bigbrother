@@ -8,8 +8,8 @@ use crate::{
     error::{AppError, AppResult},
     infrastructure::{
         client::ntfy::{
-            MAX_NTFY_PRIORITY, MIN_NTFY_PRIORITY, NtfyAuth, is_valid_ntfy_topic,
-            validate_ntfy_server_url,
+            MAX_NTFY_PRIORITY, MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic,
+            resolve_ntfy_auth, validate_ntfy_server_url,
         },
         event_bus::EventBus,
         ntfy::sender::NtfySender,
@@ -175,40 +175,38 @@ fn build_prepared_channels(config: &AppConfig) -> Vec<PreparedNotificationChanne
                     });
                     continue;
                 }
-                let has_token = !ntfy_cfg.token.trim().is_empty();
-                let has_username = !ntfy_cfg.username.trim().is_empty();
-                let has_password = !ntfy_cfg.password.is_empty();
-                let auth = if has_token && (has_username || has_password) {
-                    warn!(
-                        channel_id = %channel.id,
-                        "Ignoring ntfy notification channel with conflicting auth settings"
-                    );
-                    prepared.push(PreparedNotificationChannel {
-                        id: channel.id.clone(),
-                        target: None,
-                        skip_reason: "ntfy auth settings are conflicting",
-                    });
-                    continue;
-                } else if has_username != has_password {
-                    warn!(
-                        channel_id = %channel.id,
-                        "Ignoring ntfy notification channel with incomplete basic auth settings"
-                    );
-                    prepared.push(PreparedNotificationChannel {
-                        id: channel.id.clone(),
-                        target: None,
-                        skip_reason: "ntfy basic auth settings are incomplete",
-                    });
-                    continue;
-                } else if has_token {
-                    NtfyAuth::Bearer(ntfy_cfg.token.trim().to_owned())
-                } else if has_username && has_password {
-                    NtfyAuth::Basic {
-                        username: ntfy_cfg.username.trim().to_owned(),
-                        password: ntfy_cfg.password.clone(),
+                let auth = match resolve_ntfy_auth(
+                    &ntfy_cfg.token,
+                    &ntfy_cfg.username,
+                    &ntfy_cfg.password,
+                ) {
+                    Ok(auth) => auth,
+                    Err(NtfyAuthConfigError::Conflict) => {
+                        warn!(
+                            channel_id = %channel.id,
+                            "Ignoring ntfy notification channel with conflicting auth settings"
+                        );
+                        prepared.push(PreparedNotificationChannel {
+                            id: channel.id.clone(),
+                            target: None,
+                            skip_reason: "ntfy auth settings are conflicting",
+                        });
+                        continue;
                     }
-                } else {
-                    NtfyAuth::None
+                    Err(
+                        NtfyAuthConfigError::MissingUsername | NtfyAuthConfigError::MissingPassword,
+                    ) => {
+                        warn!(
+                            channel_id = %channel.id,
+                            "Ignoring ntfy notification channel with incomplete basic auth settings"
+                        );
+                        prepared.push(PreparedNotificationChannel {
+                            id: channel.id.clone(),
+                            target: None,
+                            skip_reason: "ntfy basic auth settings are incomplete",
+                        });
+                        continue;
+                    }
                 };
 
                 match NtfySender::try_new(

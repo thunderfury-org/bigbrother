@@ -5,7 +5,8 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    RequestError, RequestResult, map_probe_status_error, probe_http_client, sanitize_error_message,
+    RequestError, RequestResult, map_probe_reqwest_error, map_probe_status_error,
+    probe_http_client, sanitize_error_message,
 };
 
 pub const DEFAULT_NTFY_SERVER_URL: &str = "https://ntfy.sh";
@@ -86,18 +87,54 @@ pub fn normalize_ntfy_tags(tags: impl IntoIterator<Item = String>) -> Vec<String
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NtfyAuthConfigError {
+    Conflict,
+    MissingUsername,
+    MissingPassword,
+}
+
+pub fn resolve_ntfy_auth(
+    token: &str,
+    username: &str,
+    password: &str,
+) -> Result<NtfyAuth, NtfyAuthConfigError> {
+    let trimmed_token = token.trim();
+    let trimmed_username = username.trim();
+    let has_token = !trimmed_token.is_empty();
+    let has_username = !trimmed_username.is_empty();
+    let has_password = !password.is_empty();
+
+    if has_token && (has_username || has_password) {
+        Err(NtfyAuthConfigError::Conflict)
+    } else if has_username && !has_password {
+        Err(NtfyAuthConfigError::MissingPassword)
+    } else if !has_username && has_password {
+        Err(NtfyAuthConfigError::MissingUsername)
+    } else if has_token {
+        Ok(NtfyAuth::Bearer(trimmed_token.to_owned()))
+    } else if has_username && has_password {
+        Ok(NtfyAuth::Basic {
+            username: trimmed_username.to_owned(),
+            password: password.to_owned(),
+        })
+    } else {
+        Ok(NtfyAuth::None)
+    }
+}
+
 pub fn validate_ntfy_server_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("ntfy server_url 不能为空".to_owned());
+        return Err("ntfy server_url must not be empty".to_owned());
     }
-    let parsed =
-        url::Url::parse(trimmed).map_err(|err| format!("ntfy server_url 不是合法 URL: {err}"))?;
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|err| format!("ntfy server_url is not a valid URL: {err}"))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err("ntfy server_url 仅支持 http 或 https 协议".to_owned());
+        return Err("ntfy server_url must use http or https scheme".to_owned());
     }
     if parsed.cannot_be_a_base() || parsed.host_str().is_none_or(str::is_empty) {
-        return Err("ntfy server_url 必须包含有效主机名".to_owned());
+        return Err("ntfy server_url must include a valid host".to_owned());
     }
     Ok(trimmed.trim_end_matches('/').to_owned())
 }
@@ -235,14 +272,14 @@ impl Client {
         let response = builder
             .send()
             .await
-            .map_err(|err| map_ntfy_reqwest_error(err, &secret_refs))?;
+            .map_err(|err| map_probe_reqwest_error(err, &secret_refs))?;
 
         let status = response.status();
         let final_url = response.url().to_string();
         let text = response
             .text()
             .await
-            .map_err(|err| map_ntfy_reqwest_error(err, &secret_refs))?;
+            .map_err(|err| map_probe_reqwest_error(err, &secret_refs))?;
 
         if status.is_success() {
             return Ok(serde_json::from_str::<NtfyPublishResponse>(&text).unwrap_or_default());
@@ -254,22 +291,6 @@ impl Client {
             &text,
             &secret_refs,
         ))
-    }
-}
-
-fn map_ntfy_reqwest_error(err: reqwest::Error, secrets: &[&str]) -> RequestError {
-    let is_timeout = err.is_timeout();
-    let is_connect = err.is_connect() || err.is_request() || err.is_body();
-    let is_builder = err.is_builder();
-    let sanitized = sanitize_error_message(&err.without_url().to_string(), secrets);
-    if is_timeout {
-        RequestError::Timeout(sanitized)
-    } else if is_connect {
-        RequestError::ConnectError(sanitized)
-    } else if is_builder {
-        RequestError::BadRequest(sanitized)
-    } else {
-        RequestError::Other(sanitized)
     }
 }
 

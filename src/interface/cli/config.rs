@@ -7,7 +7,8 @@ use crate::domain::drive::DriveProviderKind;
 use crate::error::{AppError, AppResult};
 use crate::infrastructure::client::ntfy::{
     DEFAULT_NTFY_PRIORITY, DEFAULT_NTFY_SERVER_URL, DEFAULT_NTFY_TITLE, MAX_NTFY_PRIORITY,
-    MIN_NTFY_PRIORITY, is_valid_ntfy_topic, normalize_ntfy_tags, validate_ntfy_server_url,
+    MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic, normalize_ntfy_tags,
+    resolve_ntfy_auth, validate_ntfy_server_url,
 };
 
 pub(crate) const DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL: &str = "https://api.oplist.org";
@@ -901,20 +902,22 @@ pub(crate) fn validate_notifications_config(
                     cfg.priority
                 ));
             }
-            let has_token = !cfg.token.trim().is_empty();
-            let has_username = !cfg.username.trim().is_empty();
-            let has_password = !cfg.password.is_empty();
-            if has_token && (has_username || has_password) {
-                return Err(format!(
-                    "notifications[{idx}] ('{}') has conflicting auth settings: token cannot be combined with username/password",
-                    channel.id
-                ));
-            }
-            if has_username != has_password {
-                return Err(format!(
-                    "notifications[{idx}] ('{}') has incomplete basic auth: both username and password must be set",
-                    channel.id
-                ));
+            match resolve_ntfy_auth(&cfg.token, &cfg.username, &cfg.password) {
+                Ok(_) => {}
+                Err(NtfyAuthConfigError::Conflict) => {
+                    return Err(format!(
+                        "notifications[{idx}] ('{}') has conflicting auth settings: token cannot be combined with username/password",
+                        channel.id
+                    ));
+                }
+                Err(
+                    NtfyAuthConfigError::MissingUsername | NtfyAuthConfigError::MissingPassword,
+                ) => {
+                    return Err(format!(
+                        "notifications[{idx}] ('{}') has incomplete basic auth: both username and password must be set",
+                        channel.id
+                    ));
+                }
             }
         }
     }

@@ -335,4 +335,10 @@ async fn publish_redacts_token_password_basic_base64_and_authorization_header() 
     assert!(!sanitized.contains("some-other-val"));
     assert!(sanitized.contains("authorization: [REDACTED]"));
     assert!(sanitized.contains("Basic auth failed"));
+
+    let json_auth_msg = r#"{"authorization":"Bearer json-secret-val","note":"Basic auth failed"}"#;
+    let json_sanitized = redact_ntfy_secrets(json_auth_msg, &NtfyAuth::None);
+    assert!(!json_sanitized.contains("json-secret-val"));
+    assert!(json_sanitized.contains(r#""authorization":"[REDACTED]""#));
+    assert!(json_sanitized.contains("Basic auth failed"));
 }

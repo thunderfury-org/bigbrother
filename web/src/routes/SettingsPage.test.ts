@@ -1786,6 +1786,15 @@ describe('SettingsPage refresh concurrency locking', () => {
     await fireEvent.click(within(createForm).getByRole('button', { name: '确认添加' }));
     expect(within(createForm).getAllByText('启用 ntfy 通知渠道时目标主题不能为空')).toHaveLength(2);
 
+    // Switching provider clears stale validation errors from the previous provider
+    await fireEvent.change(within(createForm).getByLabelText('通知类型'), {
+      target: { value: 'telegram' },
+    });
+    expect(within(createForm).queryByText('启用 ntfy 通知渠道时目标主题不能为空')).toBeNull();
+    await fireEvent.change(within(createForm).getByLabelText('通知类型'), {
+      target: { value: 'ntfy' },
+    });
+
     await fireEvent.input(within(createForm).getByLabelText('目标主题'), {
       target: { value: 'media-alerts' },
     });

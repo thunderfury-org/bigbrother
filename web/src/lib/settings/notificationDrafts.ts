@@ -282,7 +282,7 @@ export function validateNotificationDraftClient(
 export function buildNotificationPatchFromDraft(
   draft: NotificationDraft,
   includeId: boolean,
-  parsedValue?: number,
+  overrides?: { chatId?: number; priority?: number },
 ): NotificationChannelPatch {
   const base = {
     ...(includeId ? { id: draft.channel_id.trim() } : {}),
@@ -292,7 +292,7 @@ export function buildNotificationPatchFromDraft(
   };
   if (draft.provider === 'telegram') {
     const chatTrimmed = String(draft.chat_id).trim();
-    const chatId = parsedValue ?? (/^-?\d+$/.test(chatTrimmed) ? Number(chatTrimmed) : 0);
+    const chatId = overrides?.chatId ?? (/^-?\d+$/.test(chatTrimmed) ? Number(chatTrimmed) : 0);
     return {
       ...base,
       use_source_bot: draft.use_source_bot,
@@ -304,7 +304,8 @@ export function buildNotificationPatchFromDraft(
 
   const priorityTrimmed = String(draft.priority).trim();
   const priority =
-    parsedValue ?? (/^\d+$/.test(priorityTrimmed) ? Number(priorityTrimmed) : DEFAULT_NTFY_PRIORITY);
+    overrides?.priority ??
+    (/^\d+$/.test(priorityTrimmed) ? Number(priorityTrimmed) : DEFAULT_NTFY_PRIORITY);
   const authFields =
     draft.auth_mode === 'none'
       ? {

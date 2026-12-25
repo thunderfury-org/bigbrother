@@ -8,7 +8,10 @@ use crate::{
     infrastructure::{
         client::{
             self, RequestError,
-            ntfy::{NtfyAuth, NtfyPublishRequest, is_valid_ntfy_topic, validate_ntfy_server_url},
+            ntfy::{
+                NtfyAuthConfigError, NtfyPublishRequest, is_valid_ntfy_topic, resolve_ntfy_auth,
+                validate_ntfy_server_url,
+            },
         },
         community::parse,
     },
@@ -387,15 +390,20 @@ async fn probe_notification_telegram(
     Ok(result)
 }
 
+// ADR-0004 exception (#239): ntfy lacks a general read-only topic write-permission probe
+// endpoint, so connectivity testing sends one low-priority (priority=2) test notification.
 async fn probe_notification_ntfy(
     cfg: NotificationNtfyProbeConfig,
 ) -> AppResult<IntegrationProbeSuccess> {
-    let server_url = validate_ntfy_server_url(&cfg.server_url)
-        .map_err(|msg| AppError::InvalidParameter(format!("{msg}，请先修正并保存配置")))?;
+    let server_url = validate_ntfy_server_url(&cfg.server_url).map_err(|err| {
+        AppError::InvalidParameter(format!(
+            "ntfy 服务地址配置无效（{err}），请先修正并保存配置"
+        ))
+    })?;
     let topic = cfg.topic.trim();
     if topic.is_empty() {
         return Err(AppError::InvalidParameter(
-            "未完整配置 ntfy 通知渠道（缺少：目标主题 topic），请先配置并保存".to_owned(),
+            "未完整配置 ntfy 通知渠道（缺少：目标主题），请先配置并保存".to_owned(),
         ));
     }
     if !is_valid_ntfy_topic(topic) {
@@ -404,26 +412,18 @@ async fn probe_notification_ntfy(
         ));
     }
 
-    let has_token = !cfg.token.trim().is_empty();
-    let has_username = !cfg.username.trim().is_empty();
-    let has_password = !cfg.password.is_empty();
-    let auth = if has_token && (has_username || has_password) {
-        return Err(AppError::InvalidParameter(
-            "ntfy 鉴权配置冲突：Access Token 与用户名密码不能同时配置".to_owned(),
-        ));
-    } else if has_username != has_password {
-        return Err(AppError::InvalidParameter(
-            "ntfy Basic Auth 配置不完整：请同时填写用户名和密码".to_owned(),
-        ));
-    } else if has_token {
-        NtfyAuth::Bearer(cfg.token.trim().to_owned())
-    } else if has_username && has_password {
-        NtfyAuth::Basic {
-            username: cfg.username.trim().to_owned(),
-            password: cfg.password.clone(),
+    let auth = match resolve_ntfy_auth(&cfg.token, &cfg.username, &cfg.password) {
+        Ok(auth) => auth,
+        Err(NtfyAuthConfigError::Conflict) => {
+            return Err(AppError::InvalidParameter(
+                "ntfy 鉴权配置冲突：Access Token 与用户名密码不能同时配置".to_owned(),
+            ));
         }
-    } else {
-        NtfyAuth::None
+        Err(NtfyAuthConfigError::MissingUsername | NtfyAuthConfigError::MissingPassword) => {
+            return Err(AppError::InvalidParameter(
+                "ntfy 用户名密码鉴权配置不完整：请同时填写用户名和密码".to_owned(),
+            ));
+        }
     };
 
     let response = client::ntfy::probe_publish(
@@ -438,12 +438,15 @@ async fn probe_notification_ntfy(
         },
     )
     .await
-    .map_err(|err| {
-        map_probe_error(
+    .map_err(|err| match err {
+        RequestError::Unauthorized => {
+            AppError::Unauthorized("ntfy 鉴权失败或无权发布到目标主题 (401/403)".to_owned())
+        }
+        other => map_probe_error(
             "ntfy",
             |msg| client::ntfy::redact_ntfy_secrets(msg, &auth),
-            err,
-        )
+            other,
+        ),
     })?;
 
     let message_id = clean_opt(response.id);
