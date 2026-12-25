@@ -8,15 +8,15 @@ default = []
 test-support = []
 
 [dependencies]
-async-trait = "0.1"
-base64 = "0.23"
-bigbrother-application = { path = "../application" }
-bigbrother-clients = { path = "../clients" }
-bigbrother-domain = { path = "../domain" }
-chrono = { version = "0.4", features = ["serde"] }
-hex = "0.4"
-qrcode = { version = "0.15", default-features = false, features = ["svg"] }
-regex = "1"
+bigbrother-application.workspace = true
+bigbrother-clients.workspace = true
+bigbrother-domain.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono = { workspace = true, features = ["serde"] }
+hex.workspace = true
+qrcode.workspace = true
+regex.workspace = true
 sea-orm = { version = "2.0", features = [
   "sqlx-sqlite",
   "runtime-tokio-rustls",
@@ -26,19 +26,17 @@ sea-orm-migration = { version = "2.0", features = [
   "sqlx-sqlite",
   "runtime-tokio-rustls",
 ] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.11"
-teloxide = { version = "0.17", default-features = false, features = [
-  "rustls",
-] }
-time = { version = "0.3", features = ["serde"] }
-tokio = { version = "1", features = ["full"] }
-tracing = "0.1"
-url = "2"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+teloxide.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tracing.workspace = true
+url.workspace = true
 
 [dev-dependencies]
-bigbrother-application = { path = "../application", features = ["test-support"] }
-bigbrother-clients = { path = "../clients", features = ["test-support"] }
-bigbrother-domain = { path = "../domain", features = ["test-support"] }
-wiremock = "0.6"
+bigbrother-application = { workspace = true, features = ["test-support"] }
+bigbrother-clients = { workspace = true, features = ["test-support"] }
+bigbrother-domain = { workspace = true, features = ["test-support"] }
+wiremock.workspace = true
