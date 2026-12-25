@@ -14,10 +14,8 @@ use wiremock::{
 };
 
 use super::Pan115DriveAuthSession;
-use crate::{
-    application::ports::{DriveAuthSession, DriveQrAuthMode, DriveQrPollOutcome},
-    infrastructure::client::pan115_drive::{Pan115BaseUrls, Pan115DriveClient},
-};
+use crate::application::ports::{DriveAuthSession, DriveQrAuthMode, DriveQrPollOutcome};
+use bigbrother_clients::pan115_drive::{Pan115BaseUrls, Pan115DriveClient};
 
 struct TempDirGuard {
     path: String,
@@ -526,13 +524,11 @@ async fn pan115_reauthorize_refreshes_without_wiping_refresh_token_and_clear_rem
 #[tokio::test]
 async fn quark_auth_session_keeps_failing_when_configured_cookie_is_invalid_and_maps_app_errors() {
     use super::{QuarkDriveAuthSession, map_quark_request_error};
-    use crate::{
-        error::AppError,
-        infrastructure::client::{
-            RequestError,
-            quark::{QuarkBaseUrls, QuarkDriveClient},
-        },
+    use bigbrother_clients::{
+        RequestError,
+        quark::{QuarkBaseUrls, QuarkDriveClient},
     };
+    use bigbrother_domain::error::AppError;
 
     let server = MockServer::start().await;
     let dir = TempDirGuard::new("quark-auth");

@@ -169,9 +169,7 @@ mod tests {
                     RegisteredDrive,
                 },
             },
-            domain::drive::DriveProviderKind,
             infrastructure::{
-                client::{pan115, pan123, tmdb},
                 fs::tokio_file_store::TokioFileStore,
                 import::gateway::{PanLibraryGateway, TmdbMetadataGateway},
                 repo::media_library::SeaOrmMediaLibraryRepository,
@@ -183,6 +181,8 @@ mod tests {
             },
             interface::runtime::{IdentifyService, ImportService, ShareResolverRuntimeService},
         };
+        use bigbrother_clients::{pan115, pan123, tmdb};
+        use bigbrother_domain::drive::DriveProviderKind;
 
         struct SinglePan123DriveRegistry(RegisteredDrive);
         impl DriveRegistry for SinglePan123DriveRegistry {
@@ -231,7 +231,7 @@ mod tests {
             Pan123ShareService::new(pan123_client),
             Pan115ShareService::new(pan115_client),
             crate::infrastructure::share::quark::QuarkShareService::new(
-                crate::infrastructure::client::quark::QuarkShareClient::default(),
+                bigbrother_clients::quark::QuarkShareClient::default(),
             ),
         ));
 

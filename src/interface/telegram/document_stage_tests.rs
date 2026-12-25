@@ -17,7 +17,7 @@ use super::{
     MAX_TELEGRAM_DOCUMENT_BYTES, TelegramDocumentStage, download_tg_document_bytes,
     download_tg_document_bytes_with_retries, validate_stage_key,
 };
-use crate::error::AppError;
+use bigbrother_domain::error::AppError;
 
 static TEST_STAGE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 

@@ -5,11 +5,11 @@ use crate::application::ports::{
     CommitLibraryFileInput, CommitLibraryFileResult, DriveFileUpsert, LibraryFileMetadataInput,
     LibraryMediaUpdateKind, RegisteredDrive,
 };
-use crate::domain::import::inner::MediaFile;
-use crate::domain::library::LibraryFileRole;
-use crate::domain::media::Metadata;
-use crate::domain::share::RawFile;
-use crate::error::AppResult;
+use bigbrother_domain::error::AppResult;
+use bigbrother_domain::import::inner::MediaFile;
+use bigbrother_domain::library::LibraryFileRole;
+use bigbrother_domain::media::Metadata;
+use bigbrother_domain::share::RawFile;
 use tracing::info;
 
 impl TransferWorkflow {

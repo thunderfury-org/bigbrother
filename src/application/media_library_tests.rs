@@ -7,15 +7,13 @@ use std::{
 use async_trait::async_trait;
 
 use super::*;
-use crate::{
-    application::ports::{
-        CommitLibraryFileInput, DownloadUrlCache, DownloadUrlRequest, DownloadUrlSource,
-        DriveFileUpsert, DriveRegistry, EpisodeSlotInput, LibraryFileMetadataInput, LibraryGateway,
-        MediaItemUpsert, MediaLibraryRepository, RegisteredDrive, ShadowedDriveFileLink,
-        media_library::test_support::InMemoryMediaLibraryRepo,
-    },
-    domain::{drive::DriveProviderKind, import::LibraryFile, share::FileHash},
+use crate::application::ports::{
+    CommitLibraryFileInput, DownloadUrlCache, DownloadUrlRequest, DownloadUrlSource,
+    DriveFileUpsert, DriveRegistry, EpisodeSlotInput, LibraryFileMetadataInput, LibraryGateway,
+    MediaItemUpsert, MediaLibraryRepository, RegisteredDrive, ShadowedDriveFileLink,
+    media_library::test_support::InMemoryMediaLibraryRepo,
 };
+use bigbrother_domain::{drive::DriveProviderKind, import::LibraryFile, share::FileHash};
 
 #[derive(Clone, Default)]
 struct DummyGateway;

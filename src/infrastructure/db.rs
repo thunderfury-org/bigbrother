@@ -6,10 +6,8 @@ use sea_orm::{
     sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous},
 };
 
-use crate::{
-    error::{AppError, AppResult},
-    migration::{Migrator, MigratorTrait},
-};
+use crate::migration::{Migrator, MigratorTrait};
+use bigbrother_domain::error::{AppError, AppResult};
 
 pub const DEFAULT_SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(15_000);
 const SQLITE_FILE_MAX_CONNECTIONS: u32 = 8;

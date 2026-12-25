@@ -2,9 +2,9 @@ use sea_orm::DatabaseConnection;
 
 use crate::{
     application::ports::{FileIndexRecordInput, FileIndexRepository, FileSearchRecord},
-    error::AppResult,
     infrastructure::entity,
 };
+use bigbrother_domain::error::AppResult;
 
 #[derive(Clone)]
 pub struct SeaOrmFileIndexRepository {

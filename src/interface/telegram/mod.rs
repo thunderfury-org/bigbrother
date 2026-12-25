@@ -11,13 +11,13 @@ use crate::{
             publish_event,
         },
     },
-    error::{AppError, AppResult},
     interface::{
         cli::config::{AppConfig, TelegramSourceConfig},
         config_coordinator::{ConfigReloadHandler, EditableSection},
         runtime::NotifyService,
     },
 };
+use bigbrother_domain::error::{AppError, AppResult};
 pub(crate) mod delete;
 pub(crate) mod document_stage;
 pub mod export;

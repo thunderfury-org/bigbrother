@@ -1,11 +1,9 @@
 use crate::{
     application::ports::{LibraryMediaUpdate, LibraryMediaUpdateKind, LibraryUpdateNotifier},
-    error::AppResult,
-    infrastructure::{
-        client::emby::{self, Client},
-        error_conversions::map_client_request_err,
-    },
+    infrastructure::error_conversions::map_client_request_err,
 };
+use bigbrother_clients::emby::{self, Client};
+use bigbrother_domain::error::AppResult;
 
 #[derive(Clone)]
 pub struct EmbyLibraryUpdateNotifier {

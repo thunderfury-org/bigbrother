@@ -49,12 +49,10 @@ use std::{sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};
 
-use crate::{
-    domain::{
-        import_record::{ImportSourceKind, ImportStatus},
-        subscription::SubscriptionMediaType,
-    },
+use bigbrother_domain::{
     error::AppResult,
+    import_record::{ImportSourceKind, ImportStatus},
+    subscription::SubscriptionMediaType,
 };
 
 #[async_trait::async_trait]

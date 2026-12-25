@@ -4,13 +4,11 @@ use sea_orm::{
     QuerySelect,
 };
 
-use crate::{
-    application::ports::{
-        ImportRecordCreate, ImportRecordFilter, ImportRecordFinalize, ImportRecordPage,
-        ImportRecordPaging, ImportRecordView,
-    },
-    domain::import_record::{ImportSourceKind, ImportStatus},
+use crate::application::ports::{
+    ImportRecordCreate, ImportRecordFilter, ImportRecordFinalize, ImportRecordPage,
+    ImportRecordPaging, ImportRecordView,
 };
+use bigbrother_domain::import_record::{ImportSourceKind, ImportStatus};
 
 use super::model::import_record;
 

@@ -11,13 +11,13 @@ use crate::{
         file_index::{description_hash, location_hash},
         ports::{FileIndexRecordInput, FileLocationRecord, FileSearchRecord},
     },
-    error::{AppError, AppResult},
     infrastructure::{
         db::begin_write_transaction,
         entity::model::{file_description, file_index, file_location, file_location_description},
         error_conversions::map_db_err,
     },
 };
+use bigbrother_domain::error::{AppError, AppResult};
 
 pub async fn record_files<C>(db: &C, files: &[FileIndexRecordInput]) -> AppResult<()>
 where

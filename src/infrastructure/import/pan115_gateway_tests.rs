@@ -12,7 +12,7 @@ use wiremock::{
 };
 
 use super::*;
-use crate::infrastructure::client::pan115_drive::Pan115BaseUrls;
+use bigbrother_clients::pan115_drive::Pan115BaseUrls;
 
 static GATEWAY_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 

@@ -2,13 +2,15 @@ use sea_orm::{ActiveModelTrait, ActiveValue, ColumnTrait, EntityTrait, QueryFilt
 
 use crate::{
     application::{file_index::description_hash, ports::TitleExtractor},
-    domain::media::{LANGUAGE_CHINESE, LANGUAGE_ENGLISH, LANGUAGE_JAPANESE, Title},
-    error::AppResult,
     infrastructure::{
-        client::openai::{ChatMessage, Client as OpenaiClient},
         entity::model::file_description,
         error_conversions::{map_client_request_err, map_db_err},
     },
+};
+use bigbrother_clients::openai::{ChatMessage, Client as OpenaiClient};
+use bigbrother_domain::{
+    error::AppResult,
+    media::{LANGUAGE_CHINESE, LANGUAGE_ENGLISH, LANGUAGE_JAPANESE, Title},
 };
 
 const SYSTEM_PROMPT: &str = "你是一个媒体信息识别助手。根据以下文本，提取出媒体（电影或电视剧）的名称和年份。\n如果文本中没有可识别的媒体信息，返回空。\n\n返回 JSON 格式：\n{\"title\": \"媒体名称\", \"year\": \"年份\", \"language\": \"语言代码\"}\n语言代码: zh（中文）/ en（英文）/ jp（日文）\n\n只返回 JSON，不要其他内容。";

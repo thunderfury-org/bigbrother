@@ -9,9 +9,10 @@ use tokio::sync::Notify;
 use tracing::{debug, error, warn};
 use url::Url;
 
-use crate::{
-    domain::{drive::DriveProviderKind, library::StrmTarget},
+use bigbrother_domain::{
+    drive::DriveProviderKind,
     error::{AppError, AppResult},
+    library::StrmTarget,
 };
 
 use super::ports::{

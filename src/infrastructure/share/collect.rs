@@ -1,7 +1,5 @@
-use crate::{
-    domain::share::RawFile,
-    infrastructure::client::{pan115, pan123},
-};
+use bigbrother_clients::{pan115, pan123};
+use bigbrother_domain::share::RawFile;
 
 use super::traversal::{DirectoryEntries, child_share_path};
 

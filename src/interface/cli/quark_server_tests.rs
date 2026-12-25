@@ -14,7 +14,8 @@ use wiremock::{
 };
 
 use super::*;
-use crate::{application::ports::MediaLibraryRepository, domain::media::MediaType};
+use crate::application::ports::MediaLibraryRepository;
+use bigbrother_domain::media::MediaType;
 
 static QUARK_SERVER_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -580,7 +581,7 @@ drives:
         .unwrap();
     let video = library_files
         .iter()
-        .find(|f| f.library_file.file_role == crate::domain::library::LibraryFileRole::Video)
+        .find(|f| f.library_file.file_role == bigbrother_domain::library::LibraryFileRole::Video)
         .expect("video library file expected");
     assert_eq!(video.drive_file.drive_id, "quark-main");
     assert_eq!(video.drive_file.remote_file_id, "saved_vid_1");

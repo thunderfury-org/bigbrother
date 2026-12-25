@@ -5,9 +5,9 @@ use crate::{
         ImportRecordCreate, ImportRecordFilter, ImportRecordFinalize, ImportRecordPage,
         ImportRecordPaging, ImportRecordRepository, ImportRecordView,
     },
-    error::AppResult,
     infrastructure::{entity, error_conversions::map_db_err},
 };
+use bigbrother_domain::error::AppResult;
 
 #[derive(Clone)]
 pub struct SeaOrmImportRecordRepository {
@@ -59,7 +59,7 @@ mod tests {
     use chrono::{Duration, TimeZone, Utc};
     use sea_orm::{ActiveValue::Set, ConnectOptions, Database, EntityTrait};
 
-    use crate::domain::import_record::{ImportSourceKind, ImportStatus};
+    use bigbrother_domain::import_record::{ImportSourceKind, ImportStatus};
 
     use super::*;
 

@@ -1,9 +1,7 @@
 use std::path::Path;
 
-use crate::{
-    application::ports::{FileStore, LocalEntry},
-    error::AppResult,
-};
+use crate::application::ports::{FileStore, LocalEntry};
+use bigbrother_domain::error::AppResult;
 
 #[derive(Clone, Copy, Default)]
 pub struct TokioFileStore;

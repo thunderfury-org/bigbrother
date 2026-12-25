@@ -7,15 +7,13 @@ use tracing::info;
 
 use std::sync::{Arc, Mutex};
 
-use crate::{
-    application::ports::{
-        MetadataCatalog, MetadataCatalogHandle, TitleExtractor, TitleExtractorHandle,
-    },
-    domain::{
-        import::{MovieDetail, TvDetail},
-        media::Metadata,
-    },
+use crate::application::ports::{
+    MetadataCatalog, MetadataCatalogHandle, TitleExtractor, TitleExtractorHandle,
+};
+use bigbrother_domain::{
     error::AppResult,
+    import::{MovieDetail, TvDetail},
+    media::Metadata,
 };
 use id::parsed_tmdb_id;
 use resolve::{resolve_movie_candidate, resolve_tv_candidate};

@@ -4,14 +4,12 @@ use crate::{
     application::ports::{
         IntegrationProbe, IntegrationProbeDetails, IntegrationProbeSuccess, IntegrationTarget,
     },
-    domain::ntfy::{
-        NtfyAuthConfigError, is_valid_ntfy_topic, resolve_ntfy_auth, validate_ntfy_server_url,
-    },
+    infrastructure::community::parse,
+};
+use bigbrother_clients::{self as client, RequestError, ntfy::NtfyPublishRequest};
+use bigbrother_domain::{
     error::{AppError, AppResult},
-    infrastructure::{
-        client::{self, RequestError, ntfy::NtfyPublishRequest},
-        community::parse,
-    },
+    ntfy::{NtfyAuthConfigError, is_valid_ntfy_topic, resolve_ntfy_auth, validate_ntfy_server_url},
 };
 
 #[derive(Debug, Clone, Default)]
@@ -423,9 +421,10 @@ async fn probe_notification_ntfy(
         }
     };
 
+    let client_auth = crate::infrastructure::ntfy::sender::to_client_auth(&auth);
     let response = client::ntfy::probe_publish(
         &server_url,
-        &auth,
+        &client_auth,
         &NtfyPublishRequest {
             topic: topic.to_owned(),
             message: "BigBrother ntfy 通知渠道连通性测试成功".to_owned(),
@@ -441,7 +440,7 @@ async fn probe_notification_ntfy(
         }
         other => map_probe_error(
             "ntfy",
-            |msg| client::ntfy::redact_ntfy_secrets(msg, &auth),
+            |msg| client::ntfy::redact_ntfy_secrets(msg, &client_auth),
             other,
         ),
     })?;

@@ -3,21 +3,21 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::{
-    application::{
-        library_locks::LibraryLockCoordinator,
-        ports::{
-            DriveRegistry, DriveRegistryHandle, FileStore, LibraryGateway,
-            LibraryUpdateNotifierHandle, LocalEntry, MediaLibraryRepo, MediaLibraryRepository,
-            NoopLibraryUpdateNotifier, RegisteredDrive,
-            library_update::test_support::RecordingLibraryUpdateNotifier,
-            media_library::test_support::InMemoryMediaLibraryRepo,
-        },
+use crate::application::{
+    library_locks::LibraryLockCoordinator,
+    ports::{
+        DriveRegistry, DriveRegistryHandle, FileStore, LibraryGateway, LibraryUpdateNotifierHandle,
+        LocalEntry, MediaLibraryRepo, MediaLibraryRepository, NoopLibraryUpdateNotifier,
+        RegisteredDrive, library_update::test_support::RecordingLibraryUpdateNotifier,
+        media_library::test_support::InMemoryMediaLibraryRepo,
     },
-    domain::{
-        drive::DriveProviderKind, import::LibraryFile, library::parse_strm_target, share::FileHash,
-    },
+};
+use bigbrother_domain::{
+    drive::DriveProviderKind,
     error::{AppError, AppResult},
+    import::LibraryFile,
+    library::parse_strm_target,
+    share::FileHash,
 };
 
 use super::*;
@@ -659,7 +659,7 @@ fn build_media_file_strm_url_preserves_logical_path_suffix() {
     );
     assert_eq!(
         parse_strm_target(&url),
-        Some(crate::domain::library::StrmTarget::MediaFile {
+        Some(bigbrother_domain::library::StrmTarget::MediaFile {
             library_file_id: 88
         })
     );

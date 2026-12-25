@@ -13,14 +13,7 @@ use crate::{
         ports::{Message, MessageSender, ShareResolver},
         recorded_import::RecordedImportService,
     },
-    domain::{
-        import::inner::{Media, MediaFile},
-        import_record::ImportSourceKind,
-        share::RawFile,
-    },
-    error::{AppError, AppResult},
     infrastructure::{
-        client::{pan115, pan123},
         event::{publisher::EventBusPublisher, store::SeaOrmEventStore},
         event_bus::EventBus,
         repo::{
@@ -40,6 +33,13 @@ use crate::{
         },
     },
     migration::{Migrator, MigratorTrait},
+};
+use bigbrother_clients::{pan115, pan123};
+use bigbrother_domain::{
+    error::{AppError, AppResult},
+    import::inner::{Media, MediaFile},
+    import_record::ImportSourceKind,
+    share::RawFile,
 };
 use sea_orm::{ConnectOptions, Database};
 use std::path::{Path, PathBuf};
@@ -153,7 +153,7 @@ fn sample_raw_file() -> RawFile {
         id: None,
         source_file_token: None,
         name: "Inception.2010.1080p.mkv".into(),
-        hash: crate::domain::share::FileHash::Md5("a".repeat(32)),
+        hash: bigbrother_domain::share::FileHash::Md5("a".repeat(32)),
         size: 1000,
         path: "/share".into(),
     }
@@ -424,7 +424,7 @@ where
         Pan123ShareService::new(pan123::Client::default()),
         Pan115ShareService::new(pan115_client),
         crate::infrastructure::share::quark::QuarkShareService::new(
-            crate::infrastructure::client::quark::QuarkShareClient::default(),
+            bigbrother_clients::quark::QuarkShareClient::default(),
         ),
     );
     let handler = ProcessMediaSourcesHandler {

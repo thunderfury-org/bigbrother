@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
-use crate::{
-    domain::{
-        import::{LibraryFile, MovieDetail, SearchMovieResult, SearchTvResult, TvDetail},
-        media::Title,
-        share::FileHash,
-    },
+use bigbrother_domain::{
     error::AppResult,
+    import::{LibraryFile, MovieDetail, SearchMovieResult, SearchTvResult, TvDetail},
+    media::Title,
+    share::FileHash,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

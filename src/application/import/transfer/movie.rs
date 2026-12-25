@@ -1,8 +1,8 @@
 use crate::application::import::library::has_equal_or_larger_video;
 use crate::application::import::transfer_save::ImportTargetMedia;
 use crate::application::ports::MediaItemUpsert;
-use crate::domain::library::import_paths::{CATEGORY_MOVIE, get_subcategory};
-use crate::domain::{
+use bigbrother_domain::library::import_paths::{CATEGORY_MOVIE, get_subcategory};
+use bigbrother_domain::{
     import::{
         MovieDetail,
         inner::MediaFile,
@@ -14,7 +14,8 @@ use crate::domain::{
 use tracing::info;
 
 use super::{ImportRouteContext, ImportedMedia, TransferWorkflow};
-use crate::{error::AppResult, log_time};
+use crate::log_time;
+use bigbrother_domain::error::AppResult;
 
 impl TransferWorkflow {
     pub(super) async fn transfer_movie(

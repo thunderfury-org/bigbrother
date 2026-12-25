@@ -6,9 +6,9 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     application::ports::DownloadUrlCache,
-    error::AppResult,
     infrastructure::{entity::cache, error_conversions::map_db_err},
 };
+use bigbrother_domain::error::AppResult;
 
 /// JSON cache with optional TTL.
 #[derive(Clone)]

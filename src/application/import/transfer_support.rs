@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use tracing::info;
 
-use crate::domain::import::paths::get_year_from_date;
+use bigbrother_domain::import::paths::get_year_from_date;
 
 use super::ImportedMedia;
-use crate::domain::import::TvDetail;
+use bigbrother_domain::import::TvDetail;
 pub(super) use paths::{build_subtitle_transfer_plan, join_rel_path};
 
 #[derive(Debug, Default, PartialEq, Eq)]

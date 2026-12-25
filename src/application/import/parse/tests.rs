@@ -1,9 +1,9 @@
 use super::super::import_tests::FakeTitleExtractor;
 use super::*;
 use crate::application::ports::MetadataCatalog;
-use crate::domain::import::{MovieDetail, SearchMovieResult, SearchTvResult, TvDetail};
-use crate::domain::share::{FileHash, RawFile};
-use crate::error::AppResult;
+use bigbrother_domain::error::AppResult;
+use bigbrother_domain::import::{MovieDetail, SearchMovieResult, SearchTvResult, TvDetail};
+use bigbrother_domain::share::{FileHash, RawFile};
 
 #[derive(Clone, Default)]
 struct StubMetadataCatalog;

@@ -18,12 +18,12 @@ fmt:
 
 lint:
 	cargo fmt --all -- --check
-	cargo clippy --all-targets -- -D warnings -D clippy::await_holding_lock
+	cargo clippy --workspace --all-targets -- -D warnings -D clippy::await_holding_lock
 	tools/check_arch.sh
 	cd $(WEB_DIR) && pnpm check
 
 test:
-	cargo test
+	cargo test --workspace
 	cd $(WEB_DIR) && pnpm test
 
 setup-hooks:

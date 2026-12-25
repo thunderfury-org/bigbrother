@@ -6,12 +6,9 @@ use crate::{
         resolve_download_url::ResolveDownloadUrlService,
         subscription::manage::ManageSubscriptionsService,
     },
-    infrastructure::{
-        client::{pan115, pan123, quark},
-        event::publisher::EventBusPublisher,
-        share::resolver::ShareResolverService,
-    },
+    infrastructure::{event::publisher::EventBusPublisher, share::resolver::ShareResolverService},
 };
+use bigbrother_clients::{pan115, pan123, quark};
 
 pub type ShareResolverRuntimeService =
     ShareResolverService<pan123::Client, pan115::Client, quark::QuarkShareClient>;

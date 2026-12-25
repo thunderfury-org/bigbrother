@@ -8,12 +8,13 @@ use crate::application::import::transfer_support::{
     SeasonTransferState, accumulate_episode_transfer_result, build_imported_tv_result,
 };
 use crate::application::ports::LibraryFileWithDriveRecord;
-use crate::domain::import::{
+use crate::log_time;
+use bigbrother_domain::error::AppResult;
+use bigbrother_domain::import::{
     TvDetail, inner::MediaFile, paths::get_tv_base_name, policy::select_largest_media_file,
 };
-use crate::domain::library::LibraryFileRole;
-use crate::domain::media::MediaType;
-use crate::{error::AppResult, log_time};
+use bigbrother_domain::library::LibraryFileRole;
+use bigbrother_domain::media::MediaType;
 
 use super::episode::TransferEpisodePlan;
 use super::{ImportRouteContext, ImportedMedia, TransferWorkflow};

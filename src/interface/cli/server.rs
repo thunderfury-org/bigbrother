@@ -15,10 +15,8 @@ use crate::{
         },
         recorded_import::RecordedImportService,
     },
-    error::{AppError, AppResult},
     infrastructure::{
         cache::Cache,
-        client,
         event::publisher::EventBusPublisher,
         event_bus::EventBus,
         integration_check::{
@@ -42,6 +40,8 @@ use crate::{
     },
     util::signal::shutdown_signal,
 };
+use bigbrother_clients as client;
+use bigbrother_domain::error::{AppError, AppResult};
 
 use super::{
     config::{NotificationProviderSettings, SourceSiteSettings},

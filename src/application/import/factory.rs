@@ -1,17 +1,14 @@
 use std::sync::Arc;
 
-use crate::{
-    application::{
-        import_local_store::ImportLocalStore,
-        library_locks::LibraryLockCoordinator,
-        ports::{
-            DriveRegistryHandle, LibraryMediaUpdate, LibraryMediaUpdateKind,
-            LibraryUpdateNotifierHandle, MediaLibraryRepo, notify_library_updates,
-        },
+use crate::application::{
+    import_local_store::ImportLocalStore,
+    library_locks::LibraryLockCoordinator,
+    ports::{
+        DriveRegistryHandle, LibraryMediaUpdate, LibraryMediaUpdateKind,
+        LibraryUpdateNotifierHandle, MediaLibraryRepo, notify_library_updates,
     },
-    domain::import::inner::Media,
-    error::AppResult,
 };
+use bigbrother_domain::{error::AppResult, import::inner::Media};
 
 use super::identify::UnmatchedFile;
 use super::metadata::MetadataLookup;

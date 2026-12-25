@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
-use crate::{
-    application::ports::{
-        DriveRegistry, LibraryGateway, RegisteredDrive,
-        media_library::test_support::InMemoryMediaLibraryRepo,
-    },
-    domain::drive::DriveProviderKind,
+use crate::application::ports::{
+    DriveRegistry, LibraryGateway, RegisteredDrive,
+    media_library::test_support::InMemoryMediaLibraryRepo,
 };
+use bigbrother_domain::drive::DriveProviderKind;
 
 pub(super) type InMemoryMediaLibraryRepository = InMemoryMediaLibraryRepo;
 

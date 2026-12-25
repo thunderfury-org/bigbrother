@@ -1,7 +1,8 @@
-use crate::{
-    domain::share::RawFile,
+use crate::infrastructure::error_conversions::map_client_request_err;
+use bigbrother_clients::pan115;
+use bigbrother_domain::{
     error::{AppError, AppResult},
-    infrastructure::{client::pan115, error_conversions::map_client_request_err},
+    share::RawFile,
 };
 
 use super::{collect::collect_pan115_directory_entries, traversal::ShareTraversal};

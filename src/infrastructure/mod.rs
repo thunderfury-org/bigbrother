@@ -1,5 +1,4 @@
 pub mod cache;
-pub mod client;
 pub mod community;
 pub mod db;
 pub mod drive_auth;

@@ -14,13 +14,15 @@ use tracing::{error, info, warn};
 
 use crate::{
     application::emby_proxy::BigbrotherStrmMatcher,
-    domain::library::StrmTarget,
-    error::{AppError, AppResult},
     interface::{
         cli::config::AppConfig,
         config_coordinator::{ConfigReloadHandler, EditableSection},
         runtime::MediaDownloadUrlService,
     },
+};
+use bigbrother_domain::{
+    error::{AppError, AppResult},
+    library::StrmTarget,
 };
 
 pub(crate) trait DownloadUrlResolver: Send + Sync {

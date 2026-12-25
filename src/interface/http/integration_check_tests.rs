@@ -5,15 +5,13 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
-use crate::{
-    application::{
-        integration_check::IntegrationCheckService,
-        ports::{
-            IntegrationProbe, IntegrationProbeDetails, IntegrationProbeSuccess, IntegrationTarget,
-        },
+use crate::application::{
+    integration_check::IntegrationCheckService,
+    ports::{
+        IntegrationProbe, IntegrationProbeDetails, IntegrationProbeSuccess, IntegrationTarget,
     },
-    error::{AppError, AppResult},
 };
+use bigbrother_domain::error::{AppError, AppResult};
 
 use super::{IntegrationCheckState, router};
 

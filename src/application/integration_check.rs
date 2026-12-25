@@ -1,9 +1,9 @@
 use chrono::{DateTime, Utc};
 
-use crate::{
-    application::ports::{IntegrationProbeDetails, IntegrationProbeHandle, IntegrationTarget},
-    error::AppError,
+use crate::application::ports::{
+    IntegrationProbeDetails, IntegrationProbeHandle, IntegrationTarget,
 };
+use bigbrother_domain::error::AppError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntegrationCheckOutcome {
@@ -71,10 +71,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::{
-        application::ports::{IntegrationProbe, IntegrationProbeSuccess},
-        error::AppResult,
-    };
+    use crate::application::ports::{IntegrationProbe, IntegrationProbeSuccess};
+    use bigbrother_domain::error::AppResult;
 
     #[derive(Default)]
     struct StubProbe {

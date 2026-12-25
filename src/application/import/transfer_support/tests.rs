@@ -1,9 +1,9 @@
 use super::*;
-use crate::{
-    application::import::transfer_support::paths::renamed_subtitle_file_name,
-    domain::import::{Genre, Season, inner::MediaFile, policy::should_skip_existing_media},
-    domain::media::Metadata,
-    domain::share::{FileHash, RawFile},
+use crate::application::import::transfer_support::paths::renamed_subtitle_file_name;
+use bigbrother_domain::{
+    import::{Genre, Season, inner::MediaFile, policy::should_skip_existing_media},
+    media::Metadata,
+    share::{FileHash, RawFile},
 };
 
 fn create_media_file(name: &str, size: u64) -> MediaFile {

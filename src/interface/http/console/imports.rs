@@ -13,10 +13,10 @@ use crate::{
         ImportRecordFilter, ImportRecordPage, ImportRecordPaging, ImportRecordRepo,
         ImportRecordView,
     },
-    domain::import_record::{
-        EpisodeOutcome, ImportSourceKind, ImportStatus, RecordSummary, SummaryItem,
-    },
     interface::import::format_episodes,
+};
+use bigbrother_domain::import_record::{
+    EpisodeOutcome, ImportSourceKind, ImportStatus, RecordSummary, SummaryItem,
 };
 
 use super::response::{app_error_to_response, bad_request, json_response};

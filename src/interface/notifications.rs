@@ -5,16 +5,18 @@ use tracing::{debug, error, info, warn};
 
 use crate::{
     application::ports::{EventPublisherHandle, Message, MessageSender, publish_event},
-    domain::ntfy::{
-        MAX_NTFY_PRIORITY, MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic,
-        resolve_ntfy_auth, validate_ntfy_server_url,
-    },
-    error::{AppError, AppResult},
     infrastructure::{ntfy::sender::NtfySender, telegram::sender::TelegramBotSender},
     interface::{
         cli::config::{AppConfig, NotificationProviderSettings},
         config_coordinator::{ConfigReloadHandler, EditableSection},
         telegram::TelegramRuntimeHandle,
+    },
+};
+use bigbrother_domain::{
+    error::{AppError, AppResult},
+    ntfy::{
+        MAX_NTFY_PRIORITY, MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic,
+        resolve_ntfy_auth, validate_ntfy_server_url,
     },
 };
 

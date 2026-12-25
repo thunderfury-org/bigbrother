@@ -1,14 +1,12 @@
-use crate::{
-    application::{
-        file_index::FileIndexService,
-        import::{
-            ImportRouteContext, ImportedMedia, MediaIdentifier, MediaImporter, MetadataLookup,
-        },
-        ports::{CommunityCatalogHandle, CommunityThread, ShareResolver},
-        recorded_import::{RecordedImportService, import_outcome_from},
-    },
-    domain::import_record::{ImportSource, ImportSourceKind, RecordSummary, summarize},
+use crate::application::{
+    file_index::FileIndexService,
+    import::{ImportRouteContext, ImportedMedia, MediaIdentifier, MediaImporter, MetadataLookup},
+    ports::{CommunityCatalogHandle, CommunityThread, ShareResolver},
+    recorded_import::{RecordedImportService, import_outcome_from},
+};
+use bigbrother_domain::{
     error::AppResult,
+    import_record::{ImportSource, ImportSourceKind, RecordSummary, summarize},
 };
 
 #[cfg(test)]
@@ -257,17 +255,17 @@ fn source_for_url(raw_url: &str) -> ImportSource {
 mod tests {
     use super::*;
     use crate::application::ports::CommunityCatalog;
-    use crate::{
-        application::{
-            import::identify::IdentifyOutcome,
-            ports::{
-                CommunityThreadShares, FileIndexRecordInput, FileIndexRepository, FileSearchRecord,
-                ImportRecordCreate, ImportRecordFilter, ImportRecordFinalize, ImportRecordPage,
-                ImportRecordPaging, ImportRecordRepository, ImportRecordView,
-            },
+    use crate::application::{
+        import::identify::IdentifyOutcome,
+        ports::{
+            CommunityThreadShares, FileIndexRecordInput, FileIndexRepository, FileSearchRecord,
+            ImportRecordCreate, ImportRecordFilter, ImportRecordFinalize, ImportRecordPage,
+            ImportRecordPaging, ImportRecordRepository, ImportRecordView,
         },
-        domain::share::{FileHash, RawFile},
+    };
+    use bigbrother_domain::{
         error::AppError,
+        share::{FileHash, RawFile},
     };
     use std::sync::{Arc, Mutex};
 
@@ -355,7 +353,7 @@ mod tests {
     impl MediaIdentifier for FakeIdentifier {
         async fn identify(
             &self,
-            _files: Vec<crate::domain::import::inner::MediaFile>,
+            _files: Vec<bigbrother_domain::import::inner::MediaFile>,
         ) -> AppResult<IdentifyOutcome> {
             Ok(IdentifyOutcome {
                 groups: vec![],
@@ -370,7 +368,7 @@ mod tests {
     impl MediaImporter for FakeImporter {
         async fn import_groups(
             &self,
-            _groups: Vec<crate::domain::import::inner::Media>,
+            _groups: Vec<bigbrother_domain::import::inner::Media>,
             _unmatched: Vec<crate::application::import::identify::UnmatchedFile>,
         ) -> AppResult<Vec<ImportedMedia>> {
             Ok(vec![ImportedMedia::Movie {
@@ -435,7 +433,7 @@ mod tests {
     impl MediaImporter for FakeTvImporter {
         async fn import_groups(
             &self,
-            _groups: Vec<crate::domain::import::inner::Media>,
+            _groups: Vec<bigbrother_domain::import::inner::Media>,
             _unmatched: Vec<crate::application::import::identify::UnmatchedFile>,
         ) -> AppResult<Vec<ImportedMedia>> {
             Ok(vec![ImportedMedia::Tv {
@@ -479,7 +477,7 @@ mod tests {
             .unwrap();
         let summary = results[0].summary.as_ref().expect("import summary");
         match &summary.items[0] {
-            crate::domain::import_record::SummaryItem::Tv {
+            bigbrother_domain::import_record::SummaryItem::Tv {
                 name,
                 season,
                 episodes,

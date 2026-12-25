@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::error::AppResult;
+use bigbrother_domain::error::AppResult;
 
 pub trait Event: Serialize + DeserializeOwned + Send + 'static {
     const NAME: &'static str;

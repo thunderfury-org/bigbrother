@@ -1,14 +1,12 @@
-use crate::{
-    application::{
-        file_index::FileIndexService,
-        import::{
-            ImportRouteContext, ImportedMedia, MediaIdentifier, MediaImporter, MetadataLookup,
-        },
-        ports::ShareResolver,
-        recorded_import::{RecordedImportService, import_outcome_from},
-    },
-    domain::import_record::{ImportSource, RecordSummary, summarize},
+use crate::application::{
+    file_index::FileIndexService,
+    import::{ImportRouteContext, ImportedMedia, MediaIdentifier, MediaImporter, MetadataLookup},
+    ports::ShareResolver,
+    recorded_import::{RecordedImportService, import_outcome_from},
+};
+use bigbrother_domain::{
     error::{AppError, AppResult},
+    import_record::{ImportSource, RecordSummary, summarize},
 };
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -137,19 +135,17 @@ impl ShareImportService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        application::{
-            import::identify::IdentifyOutcome,
-            ports::{
-                FileIndexRecordInput, FileIndexRepository, FileSearchRecord, ImportRecordCreate,
-                ImportRecordFilter, ImportRecordFinalize, ImportRecordPage, ImportRecordPaging,
-                ImportRecordRepository, ImportRecordView,
-            },
+    use crate::application::{
+        import::identify::IdentifyOutcome,
+        ports::{
+            FileIndexRecordInput, FileIndexRepository, FileSearchRecord, ImportRecordCreate,
+            ImportRecordFilter, ImportRecordFinalize, ImportRecordPage, ImportRecordPaging,
+            ImportRecordRepository, ImportRecordView,
         },
-        domain::{
-            import_record::ImportSourceKind,
-            share::{FileHash, RawFile},
-        },
+    };
+    use bigbrother_domain::{
+        import_record::ImportSourceKind,
+        share::{FileHash, RawFile},
     };
     use std::sync::{Arc, Mutex};
 
@@ -224,7 +220,7 @@ mod tests {
     impl MediaIdentifier for FakeIdentifier {
         async fn identify(
             &self,
-            _files: Vec<crate::domain::import::inner::MediaFile>,
+            _files: Vec<bigbrother_domain::import::inner::MediaFile>,
         ) -> AppResult<IdentifyOutcome> {
             Ok(IdentifyOutcome {
                 groups: vec![],
@@ -239,7 +235,7 @@ mod tests {
     impl MediaImporter for FakeImporter {
         async fn import_groups(
             &self,
-            _groups: Vec<crate::domain::import::inner::Media>,
+            _groups: Vec<bigbrother_domain::import::inner::Media>,
             _unmatched: Vec<crate::application::import::identify::UnmatchedFile>,
         ) -> AppResult<Vec<ImportedMedia>> {
             Ok(vec![ImportedMedia::Movie {
@@ -258,7 +254,7 @@ mod tests {
     impl MediaImporter for EmptyImporter {
         async fn import_groups(
             &self,
-            _groups: Vec<crate::domain::import::inner::Media>,
+            _groups: Vec<bigbrother_domain::import::inner::Media>,
             _unmatched: Vec<crate::application::import::identify::UnmatchedFile>,
         ) -> AppResult<Vec<ImportedMedia>> {
             Ok(vec![])
@@ -271,7 +267,7 @@ mod tests {
     impl MediaImporter for FailingImporter {
         async fn import_groups(
             &self,
-            _groups: Vec<crate::domain::import::inner::Media>,
+            _groups: Vec<bigbrother_domain::import::inner::Media>,
             _unmatched: Vec<crate::application::import::identify::UnmatchedFile>,
         ) -> AppResult<Vec<ImportedMedia>> {
             Err(AppError::ExternalService("transfer failed".into(), false))

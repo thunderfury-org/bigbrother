@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::error::AppResult;
+use bigbrother_domain::error::AppResult;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
@@ -37,7 +37,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::error::AppError;
+    use bigbrother_domain::error::AppError;
 
     #[derive(Clone, Default)]
     struct FakeSender {

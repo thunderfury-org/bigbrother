@@ -1,6 +1,6 @@
 use tracing::warn;
 
-use crate::domain::media::Metadata;
+use bigbrother_domain::media::Metadata;
 
 pub(super) fn parsed_tmdb_id(meta: &Metadata, media_type: &str) -> Option<u32> {
     if meta.tmdb_id.is_empty() {

@@ -7,18 +7,18 @@ use crate::{
         DriveSyncStateUpsert, LibraryFileRecord, MediaEpisodeRecord, MediaItemRecord,
         MediaSeasonRecord, PersistedDriveSyncStatus,
     },
-    domain::{
-        library::{LibraryFileRole, path_mapping::normalize_remote_path},
-        media::MediaType,
-        share::FileHash,
-    },
-    error::{AppError, AppResult},
     infrastructure::{
         entity::model::{
             drive_file, drive_sync_state, library_file, media_episode, media_item, media_season,
         },
         error_conversions,
     },
+};
+use bigbrother_domain::{
+    error::{AppError, AppResult},
+    library::{LibraryFileRole, path_mapping::normalize_remote_path},
+    media::MediaType,
+    share::FileHash,
 };
 
 pub fn map_db_err(err: DbErr) -> AppError {

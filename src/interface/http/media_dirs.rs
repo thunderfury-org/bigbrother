@@ -7,12 +7,13 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    application::delete_media::{
-        DeleteMediaTarget, MediaDeleteCandidate, MediaDirEntry, MediaDriveBadge,
-    },
-    domain::{drive::DriveProviderKind, media::MediaType},
+use crate::application::delete_media::{
+    DeleteMediaTarget, MediaDeleteCandidate, MediaDirEntry, MediaDriveBadge,
+};
+use bigbrother_domain::{
+    drive::DriveProviderKind,
     error::{AppError, AppResult},
+    media::MediaType,
 };
 
 use super::console::{DeleteMediaServiceFactory, app_error_to_response, json_response};

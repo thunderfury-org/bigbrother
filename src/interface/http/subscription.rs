@@ -16,9 +16,9 @@ use crate::{
         recorded_import::RecordedImportService,
         subscription::manage::SubscriptionCandidate,
     },
-    domain::subscription::SubscriptionMediaType,
     interface::runtime::SubscriptionService,
 };
+use bigbrother_domain::subscription::SubscriptionMediaType;
 
 use super::console::{ImportPipelineFactory, app_error_to_response, json_response};
 

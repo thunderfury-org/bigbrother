@@ -2,8 +2,8 @@ use crate::application::ports::{
     MetadataCatalog, MetadataCatalogHandle, SubscriptionCreateInput, SubscriptionRecord,
     SubscriptionRepo, SubscriptionRepository,
 };
-use crate::domain::subscription::SubscriptionMediaType;
-use crate::error::{AppError, AppResult};
+use bigbrother_domain::error::{AppError, AppResult};
+use bigbrother_domain::subscription::SubscriptionMediaType;
 
 #[derive(Clone)]
 pub(crate) struct SubscriptionCandidate {
@@ -196,7 +196,7 @@ fn nonempty_text(value: String) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::import::{SearchMovieResult, SearchTvResult};
+    use bigbrother_domain::import::{SearchMovieResult, SearchTvResult};
     use chrono::Utc;
     use std::sync::{Arc, Mutex};
 
@@ -300,7 +300,7 @@ mod tests {
         async fn get_movie_detail(
             &self,
             _id: u32,
-        ) -> AppResult<Option<crate::domain::import::MovieDetail>> {
+        ) -> AppResult<Option<bigbrother_domain::import::MovieDetail>> {
             Ok(None)
         }
         async fn search_tv(&self, title: &str, _year: &str) -> AppResult<Vec<SearchTvResult>> {
@@ -320,7 +320,7 @@ mod tests {
         async fn get_tv_detail(
             &self,
             _id: u32,
-        ) -> AppResult<Option<crate::domain::import::TvDetail>> {
+        ) -> AppResult<Option<bigbrother_domain::import::TvDetail>> {
             Ok(None)
         }
     }

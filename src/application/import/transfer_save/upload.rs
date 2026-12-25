@@ -3,8 +3,8 @@ use tracing::error;
 use crate::application::import::ImportRouteContext;
 use crate::application::import::library::TransferMethod;
 use crate::application::ports::{RegisteredDrive, ShareSaveFileRequest, TransferSavedFile};
-use crate::domain::share::RawFile;
-use crate::error::{AppError, AppResult};
+use bigbrother_domain::error::{AppError, AppResult};
+use bigbrother_domain::share::RawFile;
 
 use super::TransferWorkflow;
 

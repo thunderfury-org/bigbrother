@@ -12,9 +12,9 @@ use crate::application::library_locks::{DriveSharedGuard, MediaLockGuard};
 use crate::application::ports::{
     LibraryMediaUpdate, LibraryUpdateNotifier, notify_library_updates,
 };
-use crate::domain::import::inner::{Media, MediaFile};
-use crate::domain::media::MediaType;
-use crate::error::AppResult;
+use bigbrother_domain::error::AppResult;
+use bigbrother_domain::import::inner::{Media, MediaFile};
+use bigbrother_domain::media::MediaType;
 
 use super::identify::UnmatchedFile;
 use super::{ImportRouteContext, ImportedMedia, TransferWorkflow};

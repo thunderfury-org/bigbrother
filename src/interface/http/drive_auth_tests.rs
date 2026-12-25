@@ -12,17 +12,15 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
-use crate::{
-    application::{
-        drive_auth::DriveAuthorizationService,
-        ports::{
-            DriveAuthGateway, DriveAuthInspection, DriveAuthSession, DriveAuthSessionHandle,
-            DriveAuthTokenSnapshot, DriveAuthVerifyOutput, DriveQrAuthMode, DriveQrPollOutcome,
-            DriveQrSessionStart,
-        },
+use crate::application::{
+    drive_auth::DriveAuthorizationService,
+    ports::{
+        DriveAuthGateway, DriveAuthInspection, DriveAuthSession, DriveAuthSessionHandle,
+        DriveAuthTokenSnapshot, DriveAuthVerifyOutput, DriveQrAuthMode, DriveQrPollOutcome,
+        DriveQrSessionStart,
     },
-    error::{AppError, AppResult},
 };
+use bigbrother_domain::error::{AppError, AppResult};
 
 use super::{DriveAuthState, router};
 

@@ -4948,9 +4948,9 @@ async fn full_server_http_delete_uses_media_db_trashes_multi_drive_and_notifies_
             CommitLibraryFileInput, DriveDirInput, DriveFileUpsert, LibraryFileMetadataInput,
             MediaItemUpsert, MediaLibraryRepository,
         },
-        domain::{library::LibraryFileRole, media::MediaType, share::FileHash},
         infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     };
+    use bigbrother_domain::{library::LibraryFileRole, media::MediaType, share::FileHash};
 
     let data_dir = TempServerDataDir::new();
     let local_dir = data_dir.path().join("local");
@@ -5329,9 +5329,9 @@ async fn full_server_telegram_delete_command_and_callback_flow() {
             CommitLibraryFileInput, DriveFileUpsert, EpisodeSlotInput, LibraryFileMetadataInput,
             MediaItemUpsert, MediaLibraryRepository,
         },
-        domain::{library::LibraryFileRole, media::MediaType, share::FileHash},
         infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     };
+    use bigbrother_domain::{library::LibraryFileRole, media::MediaType, share::FileHash};
 
     let data_dir = TempServerDataDir::new();
     let local_dir = data_dir.path().join("local");
@@ -5658,9 +5658,9 @@ async fn seed_pan123_library_file(
             CommitLibraryFileInput, DriveFileUpsert, LibraryFileMetadataInput, MediaItemUpsert,
             MediaLibraryRepo,
         },
-        domain::{library::LibraryFileRole, media::MediaType},
         infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     };
+    use bigbrother_domain::{library::LibraryFileRole, media::MediaType};
 
     let db_dir_str = db_dir.to_str().unwrap().to_owned();
     let db = super::super::connect_db(&db_dir_str).await.unwrap();
@@ -6703,11 +6703,11 @@ async fn e2e_multi_drive_import_routing_priority_db_dedup_and_local_id_playback(
 
     use crate::{
         application::ports::{FileIndexRecordInput, FileIndexRepository, MediaLibraryRepository},
-        domain::media::MediaType,
         infrastructure::repo::{
             file_index::SeaOrmFileIndexRepository, media_library::SeaOrmMediaLibraryRepository,
         },
     };
+    use bigbrother_domain::media::MediaType;
 
     let data_dir = TempServerDataDir::new();
     seed_valid_pan123_token(&data_dir, "pan123-high", "token-high");
@@ -7150,9 +7150,9 @@ async fn e2e_import_stale_parent_dir_heals_cache_and_retries_once() {
 
     use crate::{
         application::ports::{DriveDirInput, MediaLibraryRepository},
-        domain::media::MediaType,
         infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     };
+    use bigbrother_domain::media::MediaType;
 
     let data_dir = TempServerDataDir::new();
     seed_valid_pan123_token(&data_dir, "pan123-a", "token-a");
@@ -7436,9 +7436,9 @@ async fn e2e_cross_drive_upgrade_trashes_old_marks_orphaned_on_failure_and_seria
 
     use crate::{
         application::ports::MediaLibraryRepository,
-        domain::{library::LibraryFileRole, media::MediaType},
         infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     };
+    use bigbrother_domain::{library::LibraryFileRole, media::MediaType};
 
     let data_dir = TempServerDataDir::new();
     seed_valid_pan123_token(&data_dir, "pan123-a", "token-a");

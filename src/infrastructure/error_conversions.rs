@@ -1,6 +1,7 @@
 use sea_orm::error::DbErr;
 
-use crate::{error::AppError, infrastructure::client::RequestError};
+use bigbrother_clients::RequestError;
+use bigbrother_domain::error::AppError;
 
 pub(crate) fn map_teloxide_request_err(e: teloxide::RequestError) -> AppError {
     match e {

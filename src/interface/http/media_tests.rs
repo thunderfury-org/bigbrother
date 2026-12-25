@@ -13,14 +13,13 @@ use crate::{
         DriveFileUpsert, DriveRegistry, DriveRegistryHandle, LibraryFileMetadataInput,
         LibraryGateway, MediaItemUpsert, MediaLibraryRepo, RegisteredDrive,
     },
-    domain::{
-        drive::DriveProviderKind, import::LibraryFile, library::LibraryFileRole, media::MediaType,
-        share::FileHash,
-    },
-    error::AppResult,
     infrastructure::{
         db::connect_in_memory_test_db, repo::media_library::SeaOrmMediaLibraryRepository,
     },
+};
+use bigbrother_domain::{
+    drive::DriveProviderKind, error::AppResult, import::LibraryFile, library::LibraryFileRole,
+    media::MediaType, share::FileHash,
 };
 
 #[derive(Clone, Default)]

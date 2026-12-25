@@ -1,6 +1,7 @@
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
-use crate::{error::AppResult, infrastructure::error_conversions::map_db_err};
+use crate::infrastructure::error_conversions::map_db_err;
+use bigbrother_domain::error::AppResult;
 
 pub async fn search_location_ids<C>(db: &C, keyword: &str, limit: u64) -> AppResult<Vec<(i64, i64)>>
 where

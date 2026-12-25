@@ -2,9 +2,9 @@ use sea_orm::DatabaseConnection;
 
 use crate::{
     application::ports::{TelegramExportStateRecord, TelegramExportStateRepository},
-    error::AppResult,
     infrastructure::{entity, error_conversions::map_db_err},
 };
+use bigbrother_domain::error::AppResult;
 
 #[derive(Clone)]
 pub struct SeaOrmTelegramExportStateRepository {

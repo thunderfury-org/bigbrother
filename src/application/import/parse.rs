@@ -1,8 +1,5 @@
-use crate::{
-    application::ports::{MetadataCatalog, TitleExtractor},
-    domain::share::RawFile,
-    error::AppResult,
-};
+use crate::application::ports::{MetadataCatalog, TitleExtractor};
+use bigbrother_domain::{error::AppResult, share::RawFile};
 
 use super::{MetadataLookup, tmdb_info::TmdbLookup};
 

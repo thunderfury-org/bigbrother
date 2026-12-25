@@ -10,9 +10,9 @@ use crate::application::import::{
 use crate::application::ports::{SubscriptionRecord, SubscriptionRepository};
 use crate::application::recorded_import::{RecordedImportService, import_outcome_from};
 use crate::application::subscription::import_filter::media_matches_subscription;
-use crate::domain::import::inner::Media;
-use crate::domain::import_record::{ImportSource, ImportSourceKind, RecordSummary, summarize};
-use crate::error::{AppError, AppResult};
+use bigbrother_domain::error::{AppError, AppResult};
+use bigbrother_domain::import::inner::Media;
+use bigbrother_domain::import_record::{ImportSource, ImportSourceKind, RecordSummary, summarize};
 
 const RESCAN_FILE_SEARCH_LIMIT: u64 = 100;
 const HIGH_RELEVANCE_MAX_RANK: i64 = 1;
@@ -217,13 +217,13 @@ mod tests {
             SubscriptionRecord, SubscriptionRepository,
         },
     };
-    use crate::domain::{
+    use bigbrother_domain::error::AppError;
+    use bigbrother_domain::{
         import::inner::{Media, MediaFile},
         import::{MovieDetail, TvDetail},
         import_record::{ImportSourceKind, ImportStatus, RecordSummary, SummaryItem},
         subscription::SubscriptionMediaType,
     };
-    use crate::error::AppError;
     use chrono::Utc;
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
@@ -437,7 +437,7 @@ mod tests {
     impl MediaImporter for FakeImporter {
         async fn import_groups(
             &self,
-            _groups: Vec<crate::domain::import::inner::Media>,
+            _groups: Vec<bigbrother_domain::import::inner::Media>,
             _unmatched: Vec<crate::application::import::identify::UnmatchedFile>,
         ) -> AppResult<Vec<ImportedMedia>> {
             (self.make_result)()

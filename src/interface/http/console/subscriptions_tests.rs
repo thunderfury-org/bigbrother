@@ -10,14 +10,14 @@ use crate::{
         ports::{SubscriptionCreateInput, SubscriptionRepo, SubscriptionRepository},
         subscription::manage::ManageSubscriptionsService,
     },
-    domain::subscription::SubscriptionMediaType,
     infrastructure::{
-        client::tmdb,
         import::gateway::TmdbMetadataGateway,
         repo::{file_index::SeaOrmFileIndexRepository, subscription::SeaOrmSubscriptionRepository},
     },
     migration::{Migrator, MigratorTrait},
 };
+use bigbrother_clients::tmdb;
+use bigbrother_domain::subscription::SubscriptionMediaType;
 
 use super::*;
 

@@ -11,9 +11,10 @@ use wiremock::{
 use super::*;
 use crate::{
     application::ports::MetadataCatalog,
-    infrastructure::{cache::Cache, client::tmdb, entity::cache as cache_entity},
+    infrastructure::{cache::Cache, entity::cache as cache_entity},
     migration::{Migrator, MigratorTrait},
 };
+use bigbrother_clients::tmdb;
 
 async fn setup_db() -> sea_orm::DatabaseConnection {
     let db = Database::connect("sqlite::memory:").await.unwrap();

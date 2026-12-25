@@ -17,11 +17,12 @@ use crate::{
         },
         sync_strm::{SyncStrmConfig, SyncStrmService},
     },
-    domain::{drive::DriveProviderKind, import::LibraryFile, share::FileHash},
-    error::AppResult,
     infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
     interface::http::console::LibraryWorkbenchDeps,
     migration::{Migrator, MigratorTrait},
+};
+use bigbrother_domain::{
+    drive::DriveProviderKind, error::AppResult, import::LibraryFile, share::FileHash,
 };
 
 use super::{LibrarySyncState, router};

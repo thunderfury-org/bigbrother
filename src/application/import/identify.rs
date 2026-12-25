@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 
 use crate::application::ports::{MetadataCatalog, TitleExtractor};
-use crate::domain::import::inner::{Media, MediaFile};
-use crate::domain::import::policy::{insert_movie_media, insert_tv_media, resolve_tv_episode_slot};
-use crate::error::AppResult;
+use bigbrother_domain::error::AppResult;
+use bigbrother_domain::import::inner::{Media, MediaFile};
+use bigbrother_domain::import::policy::{
+    insert_movie_media, insert_tv_media, resolve_tv_episode_slot,
+};
 use std::sync::Arc;
 
 use super::tmdb_info::TmdbLookup;

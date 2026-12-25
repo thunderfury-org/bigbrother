@@ -1,4 +1,4 @@
-use crate::domain::media::Metadata;
+use bigbrother_domain::media::Metadata;
 
 use super::MetadataLookup;
 

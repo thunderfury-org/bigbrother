@@ -1,8 +1,8 @@
-use crate::{
-    application::ports::{Message, MessageSender},
-    domain::ntfy::{DEFAULT_NTFY_TITLE, NtfyAuth},
+use crate::application::ports::{Message, MessageSender};
+use bigbrother_clients::{RequestError, ntfy};
+use bigbrother_domain::{
     error::{AppError, AppResult},
-    infrastructure::client::{RequestError, ntfy},
+    ntfy::{DEFAULT_NTFY_TITLE, NtfyAuth},
 };
 
 #[derive(Clone)]
@@ -39,8 +39,20 @@ impl NtfySender {
         priority: u8,
         tags: Vec<String>,
     ) -> AppResult<Self> {
-        let client = ntfy::Client::new(server_url, auth).map_err(map_ntfy_request_error)?;
+        let client =
+            ntfy::Client::new(server_url, to_client_auth(&auth)).map_err(map_ntfy_request_error)?;
         Ok(Self::new(client, topic, title, priority, tags))
+    }
+}
+
+pub(crate) fn to_client_auth(auth: &NtfyAuth) -> ntfy::NtfyAuth {
+    match auth {
+        NtfyAuth::None => ntfy::NtfyAuth::None,
+        NtfyAuth::Bearer(token) => ntfy::NtfyAuth::Bearer(token.clone()),
+        NtfyAuth::Basic { username, password } => ntfy::NtfyAuth::Basic {
+            username: username.clone(),
+            password: password.clone(),
+        },
     }
 }
 

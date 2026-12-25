@@ -3,13 +3,13 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::domain::drive::DriveProviderKind;
-use crate::domain::ntfy::{
+use bigbrother_domain::drive::DriveProviderKind;
+use bigbrother_domain::error::{AppError, AppResult};
+use bigbrother_domain::ntfy::{
     DEFAULT_NTFY_PRIORITY, DEFAULT_NTFY_SERVER_URL, DEFAULT_NTFY_TITLE, MAX_NTFY_PRIORITY,
     MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic, normalize_ntfy_tags,
     resolve_ntfy_auth, validate_ntfy_server_url,
 };
-use crate::error::{AppError, AppResult};
 
 pub(crate) const DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL: &str = "https://api.oplist.org";
 pub(crate) const DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL: &str =

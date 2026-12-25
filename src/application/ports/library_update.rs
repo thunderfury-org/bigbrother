@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::error::AppResult;
+use bigbrother_domain::error::AppResult;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryMediaUpdateKind {
@@ -53,7 +53,7 @@ pub(crate) mod test_support {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::error::AppError;
+    use bigbrother_domain::error::AppError;
 
     #[derive(Clone, Default)]
     pub struct RecordingLibraryUpdateNotifier {
@@ -93,7 +93,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::AppError;
+    use bigbrother_domain::error::AppError;
     use test_support::RecordingLibraryUpdateNotifier;
 
     #[tokio::test]

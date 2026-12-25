@@ -1,5 +1,5 @@
 use crate::application::import::metadata::MetadataLookup;
-use crate::domain::share::{FileHash, RawFile};
+use bigbrother_domain::share::{FileHash, RawFile};
 
 fn raw_file(name: &str, path: &str) -> RawFile {
     RawFile {

@@ -1,9 +1,9 @@
 use crate::application::import::transfer_save::ImportTargetMedia;
 use crate::application::ports::{EpisodeSlotInput, LibraryFileWithDriveRecord, MediaItemUpsert};
-use crate::domain::import::{TvDetail, inner::MediaFile, paths::get_year_from_date};
-use crate::domain::library::import_paths::{get_subcategory, get_tv_category};
-use crate::domain::media::MediaType;
-use crate::error::AppResult;
+use bigbrother_domain::error::AppResult;
+use bigbrother_domain::import::{TvDetail, inner::MediaFile, paths::get_year_from_date};
+use bigbrother_domain::library::import_paths::{get_subcategory, get_tv_category};
+use bigbrother_domain::media::MediaType;
 
 use super::{ImportRouteContext, TransferWorkflow};
 

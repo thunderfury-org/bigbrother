@@ -1,11 +1,9 @@
-use crate::{
-    application::{
-        import::{ImportRouteContext, MetadataLookup, ParsedMediaInfo},
-        recorded_import::RecordedImportService,
-        sync_strm::SyncTarget,
-    },
-    error::{self, AppResult},
+use crate::application::{
+    import::{ImportRouteContext, MetadataLookup, ParsedMediaInfo},
+    recorded_import::RecordedImportService,
+    sync_strm::SyncTarget,
 };
+use bigbrother_domain::error::{self, AppResult};
 
 use crate::interface::import::{
     NO_NEW_MEDIA_MESSAGE, format_import_summaries, format_verbose_import_notes,
@@ -189,7 +187,7 @@ fn format_file_size(size: u64) -> String {
     }
 }
 
-fn format_share_list_output(raw_files: &[crate::domain::share::RawFile]) -> Vec<String> {
+fn format_share_list_output(raw_files: &[bigbrother_domain::share::RawFile]) -> Vec<String> {
     if raw_files.is_empty() {
         return vec!["未找到任何文件".to_owned()];
     }
@@ -203,8 +201,12 @@ fn format_share_list_output(raw_files: &[crate::domain::share::RawFile]) -> Vec<
         lines.push(format!("   path: {}", display_share_path(&file.path)));
         lines.push(format!("   size: {}", format_file_size(file.size)));
         match &file.hash {
-            crate::domain::share::FileHash::Md5(value) => lines.push(format!("   md5: {value}")),
-            crate::domain::share::FileHash::Sha1(value) => lines.push(format!("   sha1: {value}")),
+            bigbrother_domain::share::FileHash::Md5(value) => {
+                lines.push(format!("   md5: {value}"))
+            }
+            bigbrother_domain::share::FileHash::Sha1(value) => {
+                lines.push(format!("   sha1: {value}"))
+            }
         }
         if index + 1 < raw_files.len() {
             lines.push(String::new());
@@ -388,7 +390,7 @@ fn display_share_path(path: &str) -> &str {
 async fn resolve_share_url_raw_files(
     resolver: &dyn crate::application::ports::ShareResolver,
     url: &str,
-) -> AppResult<Vec<crate::domain::share::RawFile>> {
+) -> AppResult<Vec<bigbrother_domain::share::RawFile>> {
     resolver.raw_files_from_url(url).await?.ok_or_else(|| {
         error::AppError::InvalidParameter(format!(
             "unsupported share url '{url}', expected pan123, pan115, or quark share link"
@@ -575,7 +577,7 @@ pub(crate) async fn run_auth_pan115_with_ctx(
     let effective_client_id = {
         let trimmed = pan115_config.client_id.trim();
         if trimmed.is_empty() {
-            crate::infrastructure::client::pan115_drive::DEFAULT_PAN115_CLIENT_ID
+            bigbrother_clients::pan115_drive::DEFAULT_PAN115_CLIENT_ID
         } else {
             trimmed
         }
@@ -885,10 +887,10 @@ pub(crate) async fn run_sync(data_dir: &str, drive_id: Option<&str>) -> AppResul
 #[cfg(test)]
 mod tests {
     use super::{format_file_size, format_share_list_output, resolve_share_url_raw_files};
-    use crate::{
-        application::ports::ShareResolver,
-        domain::share::{FileHash, RawFile},
+    use crate::application::ports::ShareResolver;
+    use bigbrother_domain::{
         error::AppResult,
+        share::{FileHash, RawFile},
     };
 
     #[derive(Clone)]
@@ -912,19 +914,20 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert!(matches!(err, crate::error::AppError::InvalidParameter(_)));
+        assert!(matches!(
+            err,
+            bigbrother_domain::error::AppError::InvalidParameter(_)
+        ));
         assert!(err.to_string().contains("unsupported share url"));
     }
 
     #[tokio::test]
     async fn resolve_share_url_raw_files_rejects_pan189_url() {
-        use crate::infrastructure::{
-            client::{pan115, pan123, quark},
-            share::{
-                pan115::Pan115ShareService, pan123::Pan123ShareService, quark::QuarkShareService,
-                resolver::ShareResolverService,
-            },
+        use crate::infrastructure::share::{
+            pan115::Pan115ShareService, pan123::Pan123ShareService, quark::QuarkShareService,
+            resolver::ShareResolverService,
         };
+        use bigbrother_clients::{pan115, pan123, quark};
 
         let resolver = ShareResolverService::new(
             Pan123ShareService::new(pan123::Client::new(
@@ -944,7 +947,10 @@ mod tests {
             let err = resolve_share_url_raw_files(&resolver, url)
                 .await
                 .unwrap_err();
-            assert!(matches!(err, crate::error::AppError::InvalidParameter(_)));
+            assert!(matches!(
+                err,
+                bigbrother_domain::error::AppError::InvalidParameter(_)
+            ));
             let message = err.to_string();
             assert!(message.contains("pan123, pan115, or quark"), "{message}");
             assert!(!message.contains("pan189"), "{message}");

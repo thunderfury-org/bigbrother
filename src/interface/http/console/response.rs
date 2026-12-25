@@ -4,7 +4,7 @@ use axum::{
 };
 use serde::Serialize;
 
-use crate::error::AppError;
+use bigbrother_domain::error::AppError;
 
 pub(in crate::interface::http) fn json_response<T: Serialize>(
     status: StatusCode,

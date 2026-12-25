@@ -1,5 +1,5 @@
 use crate::application::ports::SubscriptionRepository;
-use crate::domain::{import::inner::Media, subscription::SubscriptionMediaType};
+use bigbrother_domain::{import::inner::Media, subscription::SubscriptionMediaType};
 
 pub(crate) async fn description_matches_subscription(
     repo: &dyn SubscriptionRepository,
@@ -64,7 +64,7 @@ mod tests {
     use crate::application::ports::{
         SubscriptionCreateInput, SubscriptionRecord, SubscriptionRepository,
     };
-    use crate::domain::share::RawFile;
+    use bigbrother_domain::{error::AppResult, share::RawFile};
     use chrono::Utc;
     use std::sync::{Arc, Mutex};
 
@@ -75,10 +75,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl SubscriptionRepository for FakeSubscriptionRepo {
-        async fn list_all(&self) -> crate::error::AppResult<Vec<SubscriptionRecord>> {
+        async fn list_all(&self) -> AppResult<Vec<SubscriptionRecord>> {
             Ok(self.records.lock().unwrap().clone())
         }
-        async fn get_by_id(&self, id: i64) -> crate::error::AppResult<Option<SubscriptionRecord>> {
+        async fn get_by_id(&self, id: i64) -> AppResult<Option<SubscriptionRecord>> {
             Ok(self
                 .records
                 .lock()
@@ -91,7 +91,7 @@ mod tests {
             &self,
             tmdb_id: u32,
             media_type: &SubscriptionMediaType,
-        ) -> crate::error::AppResult<Option<SubscriptionRecord>> {
+        ) -> AppResult<Option<SubscriptionRecord>> {
             Ok(self
                 .records
                 .lock()
@@ -100,7 +100,7 @@ mod tests {
                 .find(|r| r.tmdb_id == tmdb_id && r.media_type == *media_type)
                 .cloned())
         }
-        async fn create(&self, input: &SubscriptionCreateInput) -> crate::error::AppResult<i64> {
+        async fn create(&self, input: &SubscriptionCreateInput) -> AppResult<i64> {
             let mut records = self.records.lock().unwrap();
             let id = records.len() as i64 + 1;
             records.push(SubscriptionRecord {
@@ -124,7 +124,7 @@ mod tests {
             year: Option<String>,
             poster_path: Option<String>,
             overview: Option<String>,
-        ) -> crate::error::AppResult<()> {
+        ) -> AppResult<()> {
             let mut records = self.records.lock().unwrap();
             if let Some(record) = records.iter_mut().find(|r| r.id == id) {
                 record.year = year;
@@ -135,7 +135,7 @@ mod tests {
             Ok(())
         }
 
-        async fn delete(&self, id: i64) -> crate::error::AppResult<()> {
+        async fn delete(&self, id: i64) -> AppResult<()> {
             self.records.lock().unwrap().retain(|r| r.id != id);
             Ok(())
         }
@@ -143,7 +143,7 @@ mod tests {
 
     fn make_movie(tmdb_id: u32) -> Media {
         Media::Movie {
-            detail: crate::domain::import::MovieDetail {
+            detail: bigbrother_domain::import::MovieDetail {
                 id: tmdb_id,
                 title: "Test".into(),
                 adult: false,
@@ -153,13 +153,13 @@ mod tests {
                 origin_country: vec![],
                 release_date: "2024-01-01".into(),
             },
-            files: vec![crate::domain::import::inner::MediaFile {
-                metadata: Box::new(crate::domain::media::Metadata::default()),
+            files: vec![bigbrother_domain::import::inner::MediaFile {
+                metadata: Box::new(bigbrother_domain::media::Metadata::default()),
                 video: RawFile {
                     id: None,
                     source_file_token: None,
                     name: "test.mkv".into(),
-                    hash: crate::domain::share::FileHash::Md5("hash".into()),
+                    hash: bigbrother_domain::share::FileHash::Md5("hash".into()),
                     size: 100,
                     path: "/test".into(),
                 },
@@ -172,7 +172,7 @@ mod tests {
     fn make_tv(tmdb_id: u32) -> Media {
         use std::collections::BTreeMap;
         Media::Tv {
-            detail: crate::domain::import::TvDetail {
+            detail: bigbrother_domain::import::TvDetail {
                 id: tmdb_id,
                 name: "Test Show".into(),
                 first_air_date: "2024-01-01".into(),

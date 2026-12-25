@@ -9,19 +9,16 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    application::{
-        delete_media::{DeleteMediaTarget, MediaDriveBadge},
-        media_library::{
-            CatalogAnomalyFilter, CatalogItemSummary, CatalogPage, CatalogQuery, CatalogSort,
-            CatalogSummaryCounts, LibraryAnomaliesView, LibraryFileDetailView,
-            MediaEpisodeDetailView, MediaItemDetailView, MediaSeasonDetailView,
-            OrphanedDriveFileView, PlaybackProbeResult, ShadowedDriveFileView,
-        },
+use crate::application::{
+    delete_media::{DeleteMediaTarget, MediaDriveBadge},
+    media_library::{
+        CatalogAnomalyFilter, CatalogItemSummary, CatalogPage, CatalogQuery, CatalogSort,
+        CatalogSummaryCounts, LibraryAnomaliesView, LibraryFileDetailView, MediaEpisodeDetailView,
+        MediaItemDetailView, MediaSeasonDetailView, OrphanedDriveFileView, PlaybackProbeResult,
+        ShadowedDriveFileView,
     },
-    domain::{drive::DriveProviderKind, media::MediaType},
-    error::AppError,
 };
+use bigbrother_domain::{drive::DriveProviderKind, error::AppError, media::MediaType};
 
 use super::console::{
     DeleteMediaServiceFactory, LibraryWorkbenchDeps, app_error_to_response, json_response,

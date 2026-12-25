@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::domain::{
+use bigbrother_domain::{
     import::{
         TvDetail,
         inner::MediaFile,
@@ -10,7 +10,8 @@ use crate::domain::{
 };
 
 use super::{ImportRouteContext, ImportedMedia, TransferWorkflow};
-use crate::{error::AppResult, log_time};
+use crate::log_time;
+use bigbrother_domain::error::AppResult;
 
 impl TransferWorkflow {
     pub(super) async fn transfer_tv(

@@ -19,18 +19,18 @@ use crate::{
         },
         resolve_download_url::ResolveDownloadUrlService,
     },
-    domain::{
-        drive::DriveProviderKind,
-        import::LibraryFile,
-        library::{LibraryFileRole, StrmTarget},
-        media::MediaType,
-        share::FileHash,
-    },
-    error::{AppError, AppResult},
     infrastructure::{
         cache::Cache, db::connect_in_memory_test_db,
         repo::media_library::SeaOrmMediaLibraryRepository,
     },
+};
+use bigbrother_domain::{
+    drive::DriveProviderKind,
+    error::{AppError, AppResult},
+    import::LibraryFile,
+    library::{LibraryFileRole, StrmTarget},
+    media::MediaType,
+    share::FileHash,
 };
 
 #[derive(Clone)]

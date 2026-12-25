@@ -3,14 +3,13 @@ use std::collections::HashSet;
 use sha2::{Digest, Sha256};
 use tracing::info;
 
-use crate::{
-    application::ports::{
-        FileIndexRecordInput, FileIndexRepo, FileIndexRepository, FileLocationRecord,
-        FileSearchRecord,
-    },
-    domain::media::{FileType, Metadata},
-    domain::share::{FileHash, RawFile},
+use crate::application::ports::{
+    FileIndexRecordInput, FileIndexRepo, FileIndexRepository, FileLocationRecord, FileSearchRecord,
+};
+use bigbrother_domain::{
     error::AppResult,
+    media::{FileType, Metadata},
+    share::{FileHash, RawFile},
 };
 
 #[derive(Clone)]
@@ -195,7 +194,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::{application::ports::FileLocationRecord, domain::share::FileHash};
+    use crate::application::ports::FileLocationRecord;
+    use bigbrother_domain::share::FileHash;
 
     #[derive(Clone, Default)]
     struct FakeRepo {
