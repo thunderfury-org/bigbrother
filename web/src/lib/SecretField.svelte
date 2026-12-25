@@ -56,11 +56,7 @@
   <div class="secret-head">
     <label class="s-label" for={id}>{label}</label>
     <span
-      class="secret-badge"
-      class:is-configured={badge.tone === 'configured'}
-      class:is-pending={badge.tone === 'pending'}
-      class:is-clear={badge.tone === 'clear'}
-      class:is-empty={badge.tone === 'empty'}
+      class={['secret-badge', { "is-configured": badge.tone === 'configured', "is-pending": badge.tone === 'pending', "is-clear": badge.tone === 'clear', "is-empty": badge.tone === 'empty' }]}
     >
       <span>{badge.label}</span>
       {#if badge.preview}
@@ -75,9 +71,7 @@
         {id}
         type={canRevealDraft && showDraft ? 'text' : 'password'}
         autocomplete="new-password"
-        class="s-input secret-input"
-        class:has-eye={canRevealDraft}
-        class:is-invalid={Boolean(error)}
+        class={['s-input secret-input', { "has-eye": canRevealDraft, "is-invalid": Boolean(error) }]}
         value={field.input}
         {placeholder}
         {disabled}

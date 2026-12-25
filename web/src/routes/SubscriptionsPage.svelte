@@ -285,8 +285,8 @@
   {:else}
     <div class="poster-grid">
       {#each items as item (item.id)}
-        {@const fullTitle = titleWithYear(displayTitle(item), item.year)}
-        {@const origTitle = originalTitle(item)}
+        {const fullTitle = $derived(titleWithYear(displayTitle(item), item.year))}
+        {const origTitle = $derived(originalTitle(item))}
         <article class="poster-card">
           <div class="poster-wrap">
             {#if posterUrl(item.poster_path, 'w300')}
@@ -306,9 +306,7 @@
           <div class="poster-meta">
             <div class="poster-kicker">
               <span
-                class="poster-badge is-static"
-                class:badge-tv={item.media_type === 'tv'}
-                class:badge-movie={item.media_type === 'movie'}
+                class={['poster-badge is-static', { "badge-tv": item.media_type === 'tv', "badge-movie": item.media_type === 'movie' }]}
               >
                 {mediaTypeLabel(item.media_type)}
               </span>
@@ -433,8 +431,7 @@
         <div class="seg" role="group" aria-label="类型筛选">
           <button
             type="button"
-            class="seg-btn"
-            class:is-active={mediaFilter === 'all'}
+            class={['seg-btn', { "is-active": mediaFilter === 'all' }]}
             onclick={() => {
               mediaFilter = 'all';
             }}
@@ -443,8 +440,7 @@
           </button>
           <button
             type="button"
-            class="seg-btn"
-            class:is-active={mediaFilter === 'movie'}
+            class={['seg-btn', { "is-active": mediaFilter === 'movie' }]}
             onclick={() => {
               mediaFilter = 'movie';
             }}
@@ -453,8 +449,7 @@
           </button>
           <button
             type="button"
-            class="seg-btn"
-            class:is-active={mediaFilter === 'tv'}
+            class={['seg-btn', { "is-active": mediaFilter === 'tv' }]}
             onclick={() => {
               mediaFilter = 'tv';
             }}
@@ -492,7 +487,7 @@
         {:else if visibleCandidates.length > 0}
           <div class="media-list media-list-plain">
             {#each visibleCandidates as c (candidateKey(c))}
-              {@const subscribed = isAlreadySubscribed(c)}
+              {const subscribed = $derived(isAlreadySubscribed(c))}
               <article class="media-row">
                 {#if posterUrl(c.poster_path, 'w185')}
                   <img
@@ -510,9 +505,7 @@
                 <div class="media-body">
                   <div class="media-kicker">
                     <span
-                      class="poster-badge is-static"
-                      class:badge-tv={c.media_type === 'tv'}
-                      class:badge-movie={c.media_type === 'movie'}
+                      class={['poster-badge is-static', { "badge-tv": c.media_type === 'tv', "badge-movie": c.media_type === 'movie' }]}
                     >
                       {mediaTypeLabel(c.media_type)}
                     </span>
@@ -536,9 +529,7 @@
                 <div class="row-actions">
                   <button
                     type="button"
-                    class="btn btn-sm"
-                    class:btn-primary={!subscribed && addingKey !== candidateKey(c)}
-                    class:btn-ghost={subscribed || addingKey === candidateKey(c)}
+                    class={['btn btn-sm', { "btn-primary": !subscribed && addingKey !== candidateKey(c), "btn-ghost": subscribed || addingKey === candidateKey(c) }]}
                     disabled={addingKey === candidateKey(c) || subscribed}
                     onclick={() => addCandidate(c)}
                   >

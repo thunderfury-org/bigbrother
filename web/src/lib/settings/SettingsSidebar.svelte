@@ -55,15 +55,14 @@
 <aside class="sidebar" aria-label="设置分组导航">
   <div bind:this={navEl} class="nav-rail" role="tablist" aria-label="系统设置分组">
     {#each SETTINGS_GROUPS as group (group.id)}
-      {@const active = activeGroup === group.id}
-      {@const indicator = indicators[group.id]}
+      {const active = $derived(activeGroup === group.id)}
+      {const indicator = $derived(indicators[group.id])}
       <button
         type="button"
         role="tab"
         data-group={group.id}
         aria-selected={active}
-        class="rail-item"
-        class:is-active={active}
+        class={['rail-item', { "is-active": active }]}
         onclick={() => onSelect(group.id)}
       >
         <span class="rail-icon" aria-hidden="true">
@@ -99,7 +98,7 @@
       <div class="footer-head">
         <span class="footer-caption">Web 控制台</span>
         <div class="console-pills">
-          <span class="console-state-pill" class:is-enabled={consoleConfig.enable}>
+          <span class={['console-state-pill', { "is-enabled": consoleConfig.enable }]}>
             {consoleConfig.enable ? '已启用' : '未启用'}
           </span>
           <span class="console-ro-pill">只读</span>

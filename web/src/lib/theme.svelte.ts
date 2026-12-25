@@ -22,9 +22,10 @@ function applyThemeToDocument(mode: ThemeMode) {
 }
 
 function createThemeStore() {
-  let mode = $state<ThemeMode>(readInitialTheme());
+  const initial = readInitialTheme();
+  let mode = $state<ThemeMode>(initial);
 
-  applyThemeToDocument(mode);
+  applyThemeToDocument(initial);
 
   return {
     get mode(): ThemeMode {

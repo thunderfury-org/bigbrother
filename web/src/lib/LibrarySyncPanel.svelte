@@ -174,11 +174,7 @@
       <div class="sync-strip-title">
         <span class="panel-title">多盘同步态势</span>
         <span
-          class="status"
-          class:status-running={overallStatus === 'running'}
-          class:status-succeeded={overallStatus === 'succeeded'}
-          class:status-failed={overallStatus === 'failed'}
-          class:status-skipped={overallStatus === 'idle'}
+          class={['status', { "status-running": overallStatus === 'running', "status-succeeded": overallStatus === 'succeeded', "status-failed": overallStatus === 'failed', "status-skipped": overallStatus === 'idle' }]}
         >
           <span class="pulse-dot"></span>
           {formatSyncStatusLabel(overallStatus)}
@@ -225,8 +221,8 @@
     {#if mergedDrives.length > 0}
       <div class="drive-strip-grid">
         {#each mergedDrives as outcome (outcome.drive_id)}
-          {@const providerLabel = providerOf(outcome)}
-          {@const driveTime = formatSyncTime(outcome.finished_at ?? outcome.started_at)}
+          {const providerLabel = $derived(providerOf(outcome))}
+          {const driveTime = $derived(formatSyncTime(outcome.finished_at ?? outcome.started_at))}
           <div class="drive-outcome-card" data-testid={`sync-drive-${outcome.drive_id}`}>
             <div class="drive-outcome-top">
               <div class="drive-outcome-title">
@@ -236,11 +232,7 @@
                 {/if}
                 <span class="tag mono">优先级 {outcome.priority}</span>
                 <span
-                  class="status"
-                  class:status-running={outcome.status === 'running'}
-                  class:status-succeeded={outcome.status === 'succeeded'}
-                  class:status-failed={outcome.status === 'failed'}
-                  class:status-skipped={outcome.status === 'idle'}
+                  class={['status', { "status-running": outcome.status === 'running', "status-succeeded": outcome.status === 'succeeded', "status-failed": outcome.status === 'failed', "status-skipped": outcome.status === 'idle' }]}
                 >
                   <span class="pulse-dot"></span>
                   {outcome.status === 'succeeded'

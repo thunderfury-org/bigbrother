@@ -26,15 +26,13 @@
   </div>
 {:else if result}
   <div
-    class="check-strip"
-    class:is-ok={result.ok}
-    class:is-fail={!result.ok}
+    class={['check-strip', { "is-ok": result.ok, "is-fail": !result.ok }]}
     role="status"
     aria-live="polite"
   >
     <div class="check-header">
       <span class="check-title">
-        <span class="check-dot" class:is-ok={result.ok} class:is-fail={!result.ok}></span>
+        <span class={['check-dot', { "is-ok": result.ok, "is-fail": !result.ok }]}></span>
         <strong>{result.ok ? '连接测试通过' : '连接测试失败'}</strong>
       </span>
       <span class="check-time mono tabular-nums">{formatDriveTimestamp(result.checked_at)}</span>

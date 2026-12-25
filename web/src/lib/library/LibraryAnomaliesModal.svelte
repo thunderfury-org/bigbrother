@@ -51,10 +51,8 @@
 
   function portal(node: HTMLElement) {
     document.body.appendChild(node);
-    return {
-      destroy() {
-        node.remove();
-      },
+    return () => {
+      node.remove();
     };
   }
 
@@ -131,7 +129,7 @@
   <div
     class="modal-backdrop"
     role="presentation"
-    use:portal
+    {@attach portal}
     onclick={(event) => {
       if (event.target === event.currentTarget) onClose();
     }}
@@ -158,8 +156,7 @@
           <button
             type="button"
             role="tab"
-            class="tab"
-            class:is-active={activeTab === 'shadowed'}
+            class={['tab', { "is-active": activeTab === 'shadowed' }]}
             aria-selected={activeTab === 'shadowed'}
             onclick={() => {
               activeTab = 'shadowed';
@@ -171,8 +168,7 @@
           <button
             type="button"
             role="tab"
-            class="tab"
-            class:is-active={activeTab === 'orphans'}
+            class={['tab', { "is-active": activeTab === 'orphans' }]}
             aria-selected={activeTab === 'orphans'}
             onclick={() => {
               activeTab = 'orphans';

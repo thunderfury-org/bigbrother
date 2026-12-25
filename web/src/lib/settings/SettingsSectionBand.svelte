@@ -63,8 +63,7 @@
 <section {id} class="s-band-wrap">
   {#if formLabel}
     <form
-      class="s-surface"
-      class:is-highlighted={restartPending || dirty}
+      class={['s-surface', { "is-highlighted": restartPending || dirty }]}
       aria-label={formLabel}
       aria-busy={disabled || undefined}
       novalidate
@@ -76,10 +75,7 @@
             <div class="s-card-title-row">
               <h3 class="s-card-title">{title}</h3>
               <span
-                class="s-pill"
-                class:is-live={badge.kind === 'live'}
-                class:is-warn={badge.kind === 'restart'}
-                class:is-readonly={badge.kind === 'readonly'}
+                class={['s-pill', { "is-live": badge.kind === 'live', "is-warn": badge.kind === 'restart', "is-readonly": badge.kind === 'readonly' }]}
               >
                 {badge.label}
               </span>
@@ -92,7 +88,7 @@
 
           {#if toggle}
             <div class="s-card-head-right toggle-inline">
-              <span class="toggle-state" class:is-on={toggle.checked}>
+              <span class={['toggle-state', { "is-on": toggle.checked }]}>
                 {toggle.checked ? '已启用' : '未启用'}
               </span>
               <label class="bb-switch" for={toggle.id} title={toggle.label}>
@@ -113,7 +109,7 @@
           {/if}
         </header>
 
-        <div class="s-surface-body" class:is-muted={bodyMuted}>
+        <div class={['s-surface-body', { "is-muted": bodyMuted }]}>
           {#if sectionError}
             <div class="banner banner-error surface-error">{sectionError}</div>
           {/if}

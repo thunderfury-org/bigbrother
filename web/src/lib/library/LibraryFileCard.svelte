@@ -77,7 +77,7 @@
 <article class="file-card" data-testid={`library-file-${file.library_file_id}`}>
   <div class="file-card-head">
     <div class="file-title-wrap">
-      <span class="file-role-badge" class:is-subtitle={file.file_role === 'subtitle'}>
+      <span class={['file-role-badge', { "is-subtitle": file.file_role === 'subtitle' }]}>
         {file.file_role === 'video' ? '主视频' : '字幕'}
       </span>
       <strong class="file-name mono">{file.file_name}</strong>
@@ -103,9 +103,7 @@
             {file.drive_name}{file.provider ? ` · ${driveProviderLabel(file.provider)}` : ''}
           </span>
           <span
-            class="status"
-            class:status-succeeded={file.sync_state === 'active'}
-            class:status-failed={file.sync_state === 'missing'}
+            class={['status', { "status-succeeded": file.sync_state === 'active', "status-failed": file.sync_state === 'missing' }]}
           >
             <span class="pulse-dot"></span>
             {file.sync_state === 'active' ? '有效绑定' : '网盘文件缺失'}
@@ -181,7 +179,7 @@
       <span>{probeError}</span>
     </div>
   {:else if probeResult}
-    <div class="probe-result" class:is-ok={probeResult.ok} class:is-error={!probeResult.ok}>
+    <div class={['probe-result', { "is-ok": probeResult.ok, "is-error": !probeResult.ok }]}>
       <div class="probe-result-head">
         {#if probeResult.ok}
           <CheckCircle2 size={14} />

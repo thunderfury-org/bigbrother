@@ -53,10 +53,8 @@
 
   function portal(node: HTMLElement) {
     document.body.appendChild(node);
-    return {
-      destroy() {
-        node.remove();
-      },
+    return () => {
+      node.remove();
     };
   }
 
@@ -224,7 +222,7 @@
   <div
     class="drawer-backdrop"
     role="presentation"
-    use:portal
+    {@attach portal}
     onclick={(event) => {
       if (event.target === event.currentTarget) onClose();
     }}
@@ -241,9 +239,7 @@
           {#if detail}
             <div class="inspector-kicker">
               <span
-                class="poster-badge is-static"
-                class:badge-movie={detail.media_type === 'movie'}
-                class:badge-tv={detail.media_type === 'tv'}
+                class={['poster-badge is-static', { "badge-movie": detail.media_type === 'movie', "badge-tv": detail.media_type === 'tv' }]}
               >
                 {formatMediaTypeLabel(detail.media_type)}
               </span>
@@ -375,7 +371,7 @@
                 {:else}
                   <div class="seasons-stack">
                     {#each detail.seasons as season (season.id)}
-                      {@const isExpanded = expandedSeasons.has(season.season_number)}
+                      {const isExpanded = $derived(expandedSeasons.has(season.season_number))}
                       <div class="season-card" data-testid={`inspector-season-${season.season_number}`}>
                         <div class="season-head">
                           <button
@@ -433,12 +429,12 @@
                         {#if isExpanded}
                           <div class="episodes-stack">
                             {#each season.episodes as episode (episode.id)}
-                              {@const epCode = formatEpisodeCode(
+                              {const epCode = $derived(formatEpisodeCode(
                                 episode.season_number,
                                 episode.episode_number,
                                 episode.second_episode_number,
-                              )}
-                              {@const epKey = `${episode.season_number}-${episode.episode_number}`}
+                              ))}
+                              {const epKey = $derived(`${episode.season_number}-${episode.episode_number}`)}
                               <div
                                 class="episode-block"
                                 data-testid={`inspector-episode-${epKey}`}

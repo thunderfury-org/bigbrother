@@ -76,8 +76,7 @@
         <input
           id="media-local-path"
           type="text"
-          class="s-input mono"
-          class:is-invalid={Boolean(fieldErrors['media.local']?.local_path)}
+          class={['s-input mono', { "is-invalid": Boolean(fieldErrors['media.local']?.local_path) }]}
           bind:value={drafts.media_local.local_path}
           disabled={refreshing}
           placeholder="/data/strm"
@@ -108,8 +107,7 @@
           <input
             id="ms-host"
             type="text"
-            class="s-input mono"
-            class:is-invalid={Boolean(fieldErrors['media.server']?.host)}
+            class={['s-input mono', { "is-invalid": Boolean(fieldErrors['media.server']?.host) }]}
             bind:value={drafts.media_server.host}
             disabled={refreshing}
           />
@@ -125,8 +123,7 @@
             type="number"
             min="1"
             max="65535"
-            class="s-input mono tabular-nums"
-            class:is-invalid={Boolean(fieldErrors['media.server']?.port)}
+            class={['s-input mono tabular-nums', { "is-invalid": Boolean(fieldErrors['media.server']?.port) }]}
             bind:value={drafts.media_server.port}
             disabled={refreshing}
           />
@@ -141,8 +138,7 @@
         <input
           id="ms-advertise"
           type="url"
-          class="s-input mono"
-          class:is-invalid={Boolean(fieldErrors['media.server']?.advertise_base_url)}
+          class={['s-input mono', { "is-invalid": Boolean(fieldErrors['media.server']?.advertise_base_url) }]}
           bind:value={drafts.media_server.advertise_base_url}
           disabled={refreshing}
           placeholder={`留空默认使用 http://${drafts.media_server.host || '0.0.0.0'}:${drafts.media_server.port || '3100'}`}
@@ -161,8 +157,7 @@
         <input
           id="ms-prefix"
           type="text"
-          class="s-input mono"
-          class:is-invalid={Boolean(fieldErrors['media.server']?.strm_path_prefix)}
+          class={['s-input mono', { "is-invalid": Boolean(fieldErrors['media.server']?.strm_path_prefix) }]}
           bind:value={drafts.media_server.strm_path_prefix}
           disabled={refreshing}
           placeholder="/d"
@@ -198,8 +193,7 @@
         <input
           id="emby-server-url"
           type="url"
-          class="s-input mono"
-          class:is-invalid={Boolean(fieldErrors['media.emby']?.server_url)}
+          class={['s-input mono', { "is-invalid": Boolean(fieldErrors['media.emby']?.server_url) }]}
           bind:value={drafts.media_emby.server_url}
           disabled={refreshing}
           placeholder="http://127.0.0.1:8096"
@@ -230,7 +224,7 @@
     </div>
 
     <div class="emby-subgrid">
-      <div class="emby-subcard" class:is-muted-sub={!drafts.media_emby.notify_enable}>
+      <div class={['emby-subcard', { "is-muted-sub": !drafts.media_emby.notify_enable }]}>
         <div class="emby-subhead">
           <div class="emby-subhead-copy">
             <div class="s-card-title-row">
@@ -281,7 +275,7 @@
         </div>
       </div>
 
-      <div class="emby-subcard" class:is-muted-sub={!drafts.media_emby.proxy_enable}>
+      <div class={['emby-subcard', { "is-muted-sub": !drafts.media_emby.proxy_enable }]}>
         <div class="emby-subhead">
           <div class="emby-subhead-copy">
             <div class="s-card-title-row">
@@ -311,8 +305,7 @@
             <input
               id="emby-proxy-host"
               type="text"
-              class="s-input mono"
-              class:is-invalid={Boolean(fieldErrors['media.emby']?.['proxy.host'])}
+              class={['s-input mono', { "is-invalid": Boolean(fieldErrors['media.emby']?.['proxy.host']) }]}
               bind:value={drafts.media_emby.proxy_host}
               disabled={refreshing}
             />
@@ -328,8 +321,7 @@
               type="number"
               min="1"
               max="65535"
-              class="s-input mono tabular-nums"
-              class:is-invalid={Boolean(fieldErrors['media.emby']?.['proxy.port'])}
+              class={['s-input mono tabular-nums', { "is-invalid": Boolean(fieldErrors['media.emby']?.['proxy.port']) }]}
               bind:value={drafts.media_emby.proxy_port}
               disabled={refreshing}
             />

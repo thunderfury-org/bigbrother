@@ -153,8 +153,7 @@
     </div>
     <button
       type="button"
-      class="kpi-pill kpi-button"
-      class:is-warn={summary.shadowed_file_count > 0}
+      class={['kpi-pill kpi-button', { "is-warn": summary.shadowed_file_count > 0 }]}
       onclick={() => onOpenAnomalies('shadowed')}
     >
       <span class="kpi-label">跨网盘重复</span>
@@ -163,8 +162,7 @@
     </button>
     <button
       type="button"
-      class="kpi-pill kpi-button"
-      class:is-danger={summary.orphaned_file_count > 0}
+      class={['kpi-pill kpi-button', { "is-danger": summary.orphaned_file_count > 0 }]}
       onclick={() => onOpenAnomalies('orphans')}
     >
       <span class="kpi-label">孤立异常文件</span>
@@ -381,9 +379,9 @@
       </thead>
       <tbody>
         {#each items as item (item.media_item_id)}
-          {@const fullTitle = `${item.title}${item.year ? ` (${item.year})` : ''}`}
+          {const fullTitle = $derived(`${item.title}${item.year ? ` (${item.year})` : ''}`)}
           <tr
-            class:is-selected={selected.has(item.media_item_id)}
+            class={{ "is-selected": selected.has(item.media_item_id) }}
             data-testid={`catalog-row-${item.media_item_id}`}
           >
             <td class="col-check">
@@ -419,9 +417,7 @@
             <td>
               <div class="badge-group">
                 <span
-                  class="poster-badge is-static"
-                  class:badge-movie={item.media_type === 'movie'}
-                  class:badge-tv={item.media_type === 'tv'}
+                  class={['poster-badge is-static', { "badge-movie": item.media_type === 'movie', "badge-tv": item.media_type === 'tv' }]}
                 >
                   {formatMediaTypeLabel(item.media_type)}
                 </span>

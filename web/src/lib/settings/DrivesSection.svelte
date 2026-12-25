@@ -83,9 +83,7 @@
         <div class="s-card-title-row">
           <h3 class="s-card-title">已配置网盘</h3>
           <span
-            class="s-pill"
-            class:is-live={badge.kind === 'live'}
-            class:is-warn={badge.kind === 'restart'}
+            class={['s-pill', { "is-live": badge.kind === 'live', "is-warn": badge.kind === 'restart' }]}
           >
             {badge.label}
           </span>
@@ -134,7 +132,7 @@
   {:else}
     <div class="drives-card-grid" data-testid="drives-card-grid">
       {#each driveDrafts as drive, idx (drive.drive_id)}
-        {@const driveId = drive.drive_id}
+        {const driveId = $derived(drive.drive_id)}
         <DriveCard
           draft={drive}
           index={idx}

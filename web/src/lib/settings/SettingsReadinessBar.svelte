@@ -88,9 +88,7 @@
     <div class="readiness-drawer">
       {#if authAlert}
         <div
-          class="readiness-alert"
-          class:is-danger={authAlert.tone === 'danger'}
-          class:is-warn={authAlert.tone === 'warn'}
+          class={['readiness-alert', { "is-danger": authAlert.tone === 'danger', "is-warn": authAlert.tone === 'warn' }]}
           role="status"
         >
           <div class="alert-main">

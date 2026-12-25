@@ -132,8 +132,7 @@
           <input
             id="llm-base-url"
             type="url"
-            class="s-input mono"
-            class:is-invalid={Boolean(fieldErrors.metadata?.['llm.base_url'])}
+            class={['s-input mono', { "is-invalid": Boolean(fieldErrors.metadata?.['llm.base_url']) }]}
             bind:value={drafts.metadata.llm_base_url}
             disabled={refreshing}
             placeholder="https://api.openai.com/v1"
@@ -150,8 +149,7 @@
           <input
             id="llm-model"
             type="text"
-            class="s-input mono"
-            class:is-invalid={Boolean(fieldErrors.metadata?.['llm.model'])}
+            class={['s-input mono', { "is-invalid": Boolean(fieldErrors.metadata?.['llm.model']) }]}
             bind:value={drafts.metadata.llm_model}
             disabled={refreshing}
             placeholder="gpt-4o-mini"
