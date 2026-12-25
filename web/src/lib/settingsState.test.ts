@@ -1,15 +1,22 @@
 import { describe, expect, test } from 'vitest';
-import { ApiError, type ConfigResponse, type DriveConfigView } from './api';
+import {
+  ApiError,
+  type ConfigResponse,
+  type DriveConfigView,
+  type NtfyNotificationChannelView,
+} from './api';
 import {
   SETTINGS_GROUPS,
   buildAllDrafts,
   buildDrivePatchFromDraft,
+  buildNotificationPatchFromDraft,
   cancelSecretClear,
   computeDirtyDrives,
   computeDirtySections,
   computeGroupIndicator,
   computeReadinessItems,
   createEmptyDriveDraft,
+  createEmptyNotificationDraft,
   createSecretFieldState,
   driveAuthActionLabel,
   driveAuthStatusMeta,
@@ -20,14 +27,19 @@ import {
   hasAnyDirtySection,
   integrationDisplayName,
   isCreateDriveDraftDirty,
+  isCreateNotificationDraftDirty,
   isHotReloadSection,
   isIntegrationTestableSection,
+  isNotificationDraftDirty,
   isSecretFieldDirty,
   markSecretClear,
   moveDriveOrder,
+  notificationDraftFromView,
+  notificationProviderLabel,
   parseConfigApiError,
   parseDriveAuthApiError,
   parseIntegrationCheckError,
+  parseNtfyTagsInput,
   parseSettingsGroupParam,
   pendingRestartLabel,
   saveSectionToast,
@@ -40,8 +52,11 @@ import {
   suggestDriveId,
   suggestDriveName,
   suggestNextDrivePriority,
+  suggestNotificationId,
+  suggestNotificationName,
   toSecretUpdate,
   validateNewDriveId,
+  validateNotificationDraftClient,
   type ConfigSectionName,
   type DriveAuthMap,
 } from './settingsState';
@@ -830,5 +845,131 @@ describe('integration connectivity state helpers', () => {
         first_name: 'Demo Bot',
       }),
     ).toEqual(['@demo_bot', 'Demo Bot', 'Bot ID: 42']);
+    expect(
+      formatIntegrationCheckDetails({
+        kind: 'ntfy',
+        server_url: 'https://ntfy.example.com/app',
+        topic: 'media-alerts',
+        message_id: 'msg-99',
+      }),
+    ).toEqual(['主题: media-alerts', '服务: https://ntfy.example.com/app', '消息 ID: msg-99']);
+  });
+});
+
+describe('ntfy notification draft helpers', () => {
+  const tokenView: NtfyNotificationChannelView = {
+    id: 'ntfy-main',
+    name: 'ntfy 通知',
+    enabled: true,
+    provider: 'ntfy',
+    server_url: 'https://ntfy.example.com/ntfy',
+    topic: 'media-alerts',
+    token: { configured: true, preview: 'tk_1...7890' },
+    username: '',
+    password: { configured: false, preview: null },
+    title: 'BigBrother',
+    priority: 4,
+    tags: ['movie', 'done'],
+  };
+
+  test('suggests ids and names for ntfy channels', () => {
+    expect(notificationProviderLabel('ntfy')).toBe('ntfy 通知');
+    expect(suggestNotificationId('ntfy', ['tg-main'])).toBe('ntfy-main');
+    expect(suggestNotificationId('ntfy', ['tg-main', 'ntfy-main'])).toBe('ntfy-2');
+    expect(suggestNotificationName('ntfy', [])).toBe('ntfy 通知');
+    expect(suggestNotificationName('ntfy', [{ provider: 'ntfy' }])).toBe('ntfy 通知 2');
+  });
+
+  test('handles draft dirtiness, tag parsing, and auth mode switching credential cleanup', () => {
+    const empty = createEmptyNotificationDraft('ntfy', []);
+    expect(empty.channel_id).toBe('ntfy-main');
+    expect(empty.name).toBe('ntfy 通知');
+    expect(empty.server_url).toBe('https://ntfy.sh');
+    expect(empty.title).toBe('BigBrother');
+    expect(empty.priority).toBe('3');
+    expect(empty.auth_mode).toBe('none');
+    expect(isCreateNotificationDraftDirty(empty)).toBe(false);
+
+    empty.topic = 'ops';
+    expect(isCreateNotificationDraftDirty(empty)).toBe(true);
+
+    expect(parseNtfyTagsInput(' movie， done , , bell ')).toEqual(['movie', 'done', 'bell']);
+
+    const draft = notificationDraftFromView(tokenView);
+    expect(draft.auth_mode).toBe('token');
+    expect(draft.tags_input).toBe('movie, done');
+    expect(isNotificationDraftDirty(tokenView, draft)).toBe(false);
+
+    // Switch token -> basic Auth clears token and preserves password whitespace
+    draft.auth_mode = 'basic';
+    draft.username = ' alice ';
+    draft.password = setSecretInput(draft.password, ' pw with space ');
+    draft.tags_input = 'film，alert';
+    expect(isNotificationDraftDirty(tokenView, draft)).toBe(true);
+    expect(validateNotificationDraftClient(draft).fieldErrors).toEqual({});
+    expect(buildNotificationPatchFromDraft(draft, false)).toEqual({
+      name: 'ntfy 通知',
+      provider: 'ntfy',
+      enabled: true,
+      server_url: 'https://ntfy.example.com/ntfy',
+      topic: 'media-alerts',
+      token: { action: 'clear' },
+      username: 'alice',
+      password: { action: 'set', value: ' pw with space ' },
+      title: 'BigBrother',
+      priority: 4,
+      tags: ['film', 'alert'],
+    });
+
+    // Switch basic -> none clears both token and password
+    draft.auth_mode = 'none';
+    expect(buildNotificationPatchFromDraft(draft, false)).toMatchObject({
+      token: { action: 'clear' },
+      username: '',
+      password: { action: 'clear' },
+    });
+
+    // Switching back to original auth mode ignores hidden draft values from inactive modes
+    const reverted = notificationDraftFromView(tokenView);
+    reverted.auth_mode = 'basic';
+    reverted.username = 'bob';
+    reverted.password = setSecretInput(reverted.password, 'temp-pw');
+    expect(isNotificationDraftDirty(tokenView, reverted)).toBe(true);
+    reverted.auth_mode = 'token';
+    expect(isNotificationDraftDirty(tokenView, reverted)).toBe(false);
+
+    const createToggle = createEmptyNotificationDraft('ntfy', []);
+    createToggle.auth_mode = 'token';
+    createToggle.token = setSecretInput(createToggle.token, 'temp-token');
+    expect(isCreateNotificationDraftDirty(createToggle)).toBe(true);
+    createToggle.auth_mode = 'none';
+    expect(isCreateNotificationDraftDirty(createToggle)).toBe(false);
+
+    const providerSwitch = createEmptyNotificationDraft('telegram', []);
+    expect(isCreateNotificationDraftDirty(providerSwitch)).toBe(false);
+    providerSwitch.provider = 'ntfy';
+    expect(isCreateNotificationDraftDirty(providerSwitch)).toBe(true);
+    providerSwitch.provider = 'telegram';
+    expect(isCreateNotificationDraftDirty(providerSwitch)).toBe(false);
+  });
+
+  test('validates topic, priority, and active auth mode credentials on client', () => {
+    const draft = createEmptyNotificationDraft('ntfy', []);
+    expect(validateNotificationDraftClient(draft).fieldErrors.topic).toBeTruthy();
+
+    draft.topic = 'bad/topic';
+    draft.priority = '6';
+    draft.auth_mode = 'token';
+    const errs = validateNotificationDraftClient(draft).fieldErrors;
+    expect(errs.topic).toBeTruthy();
+    expect(errs.priority).toBeTruthy();
+    expect(errs.token).toBeTruthy();
+
+    draft.topic = 'ok-topic';
+    draft.priority = '2';
+    draft.auth_mode = 'basic';
+    const basicErrs = validateNotificationDraftClient(draft).fieldErrors;
+    expect(basicErrs.username).toBeTruthy();
+    expect(basicErrs.password).toBeTruthy();
   });
 });

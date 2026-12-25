@@ -127,6 +127,16 @@ pub(crate) enum NotificationProviderView {
         chat_id: i64,
         api_url: Option<String>,
     },
+    Ntfy {
+        server_url: String,
+        topic: String,
+        token: SecretStatus,
+        username: String,
+        password: SecretStatus,
+        title: String,
+        priority: u8,
+        tags: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -324,6 +334,16 @@ pub(super) fn notification_channel_view(
             bot_token: mask_secret(&cfg.bot_token),
             chat_id: cfg.chat_id,
             api_url: cfg.get_api_url().map(str::to_owned),
+        },
+        NotificationProviderSettings::Ntfy(cfg) => NotificationProviderView::Ntfy {
+            server_url: cfg.server_url.clone(),
+            topic: cfg.topic.clone(),
+            token: mask_secret(&cfg.token),
+            username: cfg.username.clone(),
+            password: mask_password(&cfg.password),
+            title: cfg.effective_title().to_owned(),
+            priority: cfg.priority,
+            tags: cfg.tags.clone(),
         },
     };
     NotificationChannelView {

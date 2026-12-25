@@ -18,9 +18,9 @@ use crate::{
         event::publisher::EventBusPublisher,
         event_bus::EventBus,
         integration_check::{
-            EmbyProbeConfig, IntegrationProbeSnapshot, LlmProbeConfig, NotificationProbeConfig,
-            NotificationTelegramProbeConfig, RuntimeIntegrationProbe, SourceSiteProbeConfig,
-            TelegramProbeConfig,
+            EmbyProbeConfig, IntegrationProbeSnapshot, LlmProbeConfig, NotificationNtfyProbeConfig,
+            NotificationProbeConfig, NotificationTelegramProbeConfig, RuntimeIntegrationProbe,
+            SourceSiteProbeConfig, TelegramProbeConfig,
         },
         repo::media_library::SeaOrmMediaLibraryRepository,
     },
@@ -327,6 +327,16 @@ async fn run_with_shutdown_ctx(
                                 ),
                             )
                         }
+                        NotificationProviderSettings::Ntfy(ntfy) => (
+                            channel.id.clone(),
+                            NotificationProbeConfig::Ntfy(NotificationNtfyProbeConfig {
+                                server_url: ntfy.server_url.clone(),
+                                topic: ntfy.topic.clone(),
+                                token: ntfy.token.clone(),
+                                username: ntfy.username.clone(),
+                                password: ntfy.password.clone(),
+                            }),
+                        ),
                     })
                     .collect();
                 let emby_server_url = cfg.media.emby.get_server_url();

@@ -73,6 +73,12 @@ pub enum IntegrationProbeDetails {
         username: Option<String>,
         first_name: String,
     },
+    Ntfy {
+        server_url: String,
+        topic: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

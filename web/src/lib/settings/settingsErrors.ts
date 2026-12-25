@@ -150,5 +150,10 @@ export function formatIntegrationCheckDetails(
       chips.push(`Bot ID: ${details.bot_id}`);
       return chips;
     }
+    case 'ntfy': {
+      const chips = [`主题: ${details.topic}`, `服务: ${details.server_url}`];
+      if (details.message_id) chips.push(`消息 ID: ${details.message_id}`);
+      return chips;
+    }
   }
 }

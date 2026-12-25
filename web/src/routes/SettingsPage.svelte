@@ -245,6 +245,7 @@
               integrationResults={ctrl.integrationResults}
               onRunNotificationTest={(channelId) => void ctrl.runNotificationTest(channelId)}
               onOpenCreateNotification={ctrl.openCreateNotification}
+              onClearCreateNotificationErrors={ctrl.clearCreateNotificationErrors}
               onCancelCreateNotification={ctrl.cancelCreateNotification}
               onSubmitCreateNotification={ctrl.submitCreateNotification}
               onSubmitNotification={(channelId, e) => void ctrl.submitNotification(channelId, e)}

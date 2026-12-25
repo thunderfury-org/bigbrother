@@ -2,13 +2,19 @@ use serde::Deserialize;
 
 use crate::{
     domain::drive::DriveProviderKind,
+    infrastructure::client::ntfy::{
+        DEFAULT_NTFY_PRIORITY, DEFAULT_NTFY_SERVER_URL, DEFAULT_NTFY_TITLE, MAX_NTFY_PRIORITY,
+        MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic, normalize_ntfy_tags,
+        resolve_ntfy_auth,
+    },
     interface::cli::config::{
         AppConfig, DEFAULT_DRIVE_PRIORITY, DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL,
         DEFAULT_PAN1_BASE_URL, DEFAULT_PAN1_REPLY_MESSAGE, DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL,
         DriveConfig, DriveProviderSettings, EmbyPathMappingConfig, NotificationChannelConfig,
-        NotificationProviderKind, NotificationProviderSettings, Pan1SiteConfig, Pan115DriveConfig,
-        Pan123DriveConfig, QuarkDriveConfig, SourceSiteConfig, SourceSiteProviderKind,
-        SourceSiteSettings, TelegramNotificationConfig, is_valid_instance_id,
+        NotificationProviderKind, NotificationProviderSettings, NtfyNotificationConfig,
+        Pan1SiteConfig, Pan115DriveConfig, Pan123DriveConfig, QuarkDriveConfig, SourceSiteConfig,
+        SourceSiteProviderKind, SourceSiteSettings, TelegramNotificationConfig,
+        is_valid_instance_id,
     },
 };
 
@@ -138,6 +144,22 @@ pub(super) struct NotificationChannelPatch {
     chat_id: Option<i64>,
     #[serde(default)]
     api_url: Option<String>,
+    #[serde(default)]
+    server_url: Option<String>,
+    #[serde(default)]
+    topic: Option<String>,
+    #[serde(default)]
+    token: SecretUpdate,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    password: SecretUpdate,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    priority: Option<i64>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -751,6 +773,131 @@ pub(super) fn build_notification_from_patch(
                 bot_token,
                 chat_id,
                 api_url,
+            })
+        }
+        NotificationProviderKind::Ntfy => {
+            let prev = existing.and_then(|c| c.ntfy());
+            let server_url_field = format!("{field_prefix}server_url");
+            let server_url = match patch.server_url {
+                Some(raw) => match validate_http_url(&raw, &server_url_field, true, true) {
+                    Ok(Some(url)) => url,
+                    Ok(None) => DEFAULT_NTFY_SERVER_URL.to_owned(),
+                    Err(err) => {
+                        errors.push(err);
+                        String::new()
+                    }
+                },
+                None => prev
+                    .map(|p| p.server_url.clone())
+                    .unwrap_or_else(|| DEFAULT_NTFY_SERVER_URL.to_owned()),
+            };
+            let topic_field = format!("{field_prefix}topic");
+            let topic = patch
+                .topic
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_owned)
+                .unwrap_or_else(|| prev.map(|p| p.topic.clone()).unwrap_or_default());
+            if enabled && topic.is_empty() {
+                errors.push(FieldValidationError {
+                    field: topic_field,
+                    message: "启用 ntfy 通知渠道时目标主题不能为空".to_owned(),
+                });
+            } else if !topic.is_empty() && !is_valid_ntfy_topic(&topic) {
+                errors.push(FieldValidationError {
+                    field: topic_field,
+                    message: "目标主题不能包含空白字符或 /、?、# 分隔符".to_owned(),
+                });
+            }
+            let mut token = prev.map(|p| p.token.clone()).unwrap_or_default();
+            let token_ok = apply_secret_update(
+                &mut token,
+                patch.token,
+                &format!("{field_prefix}token"),
+                true,
+                errors,
+            );
+            let username = match patch.username {
+                Some(raw) => raw.trim().to_owned(),
+                None => prev.map(|p| p.username.clone()).unwrap_or_default(),
+            };
+            let mut password = prev.map(|p| p.password.clone()).unwrap_or_default();
+            let password_ok = apply_secret_update(
+                &mut password,
+                patch.password,
+                &format!("{field_prefix}password"),
+                false,
+                errors,
+            );
+            if token_ok && password_ok {
+                match resolve_ntfy_auth(&token, &username, &password) {
+                    Ok(_) => {}
+                    Err(NtfyAuthConfigError::Conflict) => {
+                        errors.push(FieldValidationError {
+                            field: format!("{field_prefix}token"),
+                            message:
+                                "Access Token 与用户名密码不能同时配置，请先清除另一种鉴权凭据"
+                                    .to_owned(),
+                        });
+                    }
+                    Err(NtfyAuthConfigError::MissingPassword) => {
+                        errors.push(FieldValidationError {
+                            field: format!("{field_prefix}password"),
+                            message: "使用用户名密码鉴权时密码不能为空".to_owned(),
+                        });
+                    }
+                    Err(NtfyAuthConfigError::MissingUsername) => {
+                        errors.push(FieldValidationError {
+                            field: format!("{field_prefix}username"),
+                            message: "使用用户名密码鉴权时用户名不能为空".to_owned(),
+                        });
+                    }
+                }
+            }
+            let title = match patch.title {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        DEFAULT_NTFY_TITLE.to_owned()
+                    } else {
+                        trimmed.to_owned()
+                    }
+                }
+                None => prev
+                    .map(|p| p.effective_title().to_owned())
+                    .unwrap_or_else(|| DEFAULT_NTFY_TITLE.to_owned()),
+            };
+            let priority = match patch.priority {
+                Some(val)
+                    if (i64::from(MIN_NTFY_PRIORITY)..=i64::from(MAX_NTFY_PRIORITY))
+                        .contains(&val) =>
+                {
+                    val as u8
+                }
+                Some(_) => {
+                    errors.push(FieldValidationError {
+                        field: format!("{field_prefix}priority"),
+                        message: format!(
+                            "推送优先级必须在 {MIN_NTFY_PRIORITY} 到 {MAX_NTFY_PRIORITY} 之间"
+                        ),
+                    });
+                    DEFAULT_NTFY_PRIORITY
+                }
+                None => prev.map(|p| p.priority).unwrap_or(DEFAULT_NTFY_PRIORITY),
+            };
+            let tags = match patch.tags {
+                Some(raw) => normalize_ntfy_tags(raw),
+                None => prev.map(|p| p.tags.clone()).unwrap_or_default(),
+            };
+            NotificationProviderSettings::Ntfy(NtfyNotificationConfig {
+                server_url,
+                topic,
+                token,
+                username,
+                password,
+                title,
+                priority,
+                tags,
             })
         }
     };

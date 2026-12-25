@@ -1,4 +1,5 @@
 pub mod emby;
+pub mod ntfy;
 pub mod openai;
 pub mod pan1;
 pub mod pan115;
@@ -39,8 +40,71 @@ pub(crate) fn sanitize_error_message(message: &str, secrets: &[&str]) -> String 
     redact_query_param_value(&mut sanitized, "refresh_ui");
     redact_query_param_value(&mut sanitized, "accesstoken");
     redact_query_param_value(&mut sanitized, "password");
+    redact_authorization_header(&mut sanitized);
     redact_telegram_bot_token(&mut sanitized);
     sanitized
+}
+
+pub(crate) fn redact_authorization_header(text: &mut String) {
+    let needle = b"authorization";
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0usize;
+
+    while pos < bytes.len() {
+        let Some(rel_idx) = bytes[pos..]
+            .windows(needle.len())
+            .position(|w| w.eq_ignore_ascii_case(needle))
+        else {
+            out.push_str(&text[pos..]);
+            break;
+        };
+        let key_start = pos + rel_idx;
+        let key_end = key_start + needle.len();
+        let after_key = &bytes[key_end..];
+
+        // Match optional closing quote (`"authorization":`), optional horizontal whitespace, then `:`.
+        let mut sep = 0usize;
+        if matches!(after_key.first(), Some(b'"' | b'\'')) {
+            sep += 1;
+        }
+        while matches!(after_key.get(sep), Some(b' ' | b'\t')) {
+            sep += 1;
+        }
+        if after_key.get(sep) != Some(&b':') {
+            out.push_str(&text[pos..key_end]);
+            pos = key_end;
+            continue;
+        }
+        sep += 1;
+        while matches!(after_key.get(sep), Some(b' ' | b'\t')) {
+            sep += 1;
+        }
+
+        let header_end = key_end + sep;
+        out.push_str(&text[pos..header_end]);
+
+        let after_ws = &text[header_end..];
+        let (quote, content) = match after_ws.as_bytes().first().copied() {
+            Some(q @ (b'"' | b'\'')) => {
+                out.push(q as char);
+                (Some(q as char), &after_ws[1..])
+            }
+            _ => (None, after_ws),
+        };
+        let val_end = match quote {
+            Some(q) => content.find([q, '\r', '\n']).unwrap_or(content.len()),
+            None => content
+                .find(['\r', '\n', ';', '"', '\'', '}', ']', ','])
+                .unwrap_or(content.len()),
+        };
+        if val_end > 0 {
+            out.push_str("[REDACTED]");
+        }
+        pos = header_end + usize::from(quote.is_some()) + val_end;
+    }
+
+    *text = out;
 }
 
 pub(crate) fn redact_telegram_bot_token(text: &mut String) {

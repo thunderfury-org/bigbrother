@@ -1,11 +1,20 @@
 use std::sync::{Arc, RwLock as StdRwLock};
 
+use futures::future::join_all;
 use tracing::{debug, error, info, warn};
 
 use crate::{
     application::ports::{Message, MessageSender},
     error::{AppError, AppResult},
-    infrastructure::{event_bus::EventBus, telegram::sender::TelegramBotSender},
+    infrastructure::{
+        client::ntfy::{
+            MAX_NTFY_PRIORITY, MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic,
+            resolve_ntfy_auth, validate_ntfy_server_url,
+        },
+        event_bus::EventBus,
+        ntfy::sender::NtfySender,
+        telegram::sender::TelegramBotSender,
+    },
     interface::{
         cli::config::{AppConfig, NotificationProviderSettings},
         config_coordinator::{ConfigReloadHandler, EditableSection},
@@ -14,16 +23,32 @@ use crate::{
 };
 
 #[derive(Clone)]
-struct PreparedTelegramChannel {
+enum PreparedNotificationTarget {
+    Telegram(TelegramBotSender),
+    Ntfy(NtfySender),
+}
+
+impl PreparedNotificationTarget {
+    async fn send(&self, payload: &Message) -> AppResult<()> {
+        match self {
+            Self::Telegram(sender) => sender.send(payload).await,
+            Self::Ntfy(sender) => sender.send(payload).await,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct PreparedNotificationChannel {
     id: String,
-    target: Option<(teloxide::Bot, i64)>,
+    target: Option<PreparedNotificationTarget>,
+    skip_reason: &'static str,
 }
 
 #[derive(Clone)]
 pub(crate) struct NotificationDeliveryContext {
     telegram: TelegramRuntimeHandle,
     event_bus: EventBus,
-    channels: Arc<StdRwLock<Vec<PreparedTelegramChannel>>>,
+    channels: Arc<StdRwLock<Vec<PreparedNotificationChannel>>>,
 }
 
 impl NotificationDeliveryContext {
@@ -49,7 +74,7 @@ impl NotificationDeliveryContext {
         *guard = prepared;
     }
 
-    fn snapshot_channels(&self) -> Vec<PreparedTelegramChannel> {
+    fn snapshot_channels(&self) -> Vec<PreparedNotificationChannel> {
         self.channels
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -75,13 +100,13 @@ impl ConfigReloadHandler for NotificationDeliveryContext {
     }
 }
 
-fn build_prepared_channels(config: &AppConfig) -> Vec<PreparedTelegramChannel> {
+fn build_prepared_channels(config: &AppConfig) -> Vec<PreparedNotificationChannel> {
     let mut prepared = Vec::new();
     for channel in &config.notifications {
         if !channel.enabled {
             continue;
         }
-        let target = match &channel.settings {
+        let (target, skip_reason) = match &channel.settings {
             NotificationProviderSettings::Telegram(tg) => {
                 let (token, api_url, chat_id) = if tg.use_source_bot {
                     let chat_id = if tg.chat_id != 0 {
@@ -98,16 +123,116 @@ fn build_prepared_channels(config: &AppConfig) -> Vec<PreparedTelegramChannel> {
                     (tg.bot_token.trim(), tg.get_api_url(), tg.chat_id)
                 };
 
-                if token.is_empty() || chat_id == 0 {
+                let target = if token.is_empty() || chat_id == 0 {
                     None
                 } else {
-                    build_bot(token, api_url).map(|bot| (bot, chat_id))
+                    build_bot(token, api_url).map(|bot| {
+                        PreparedNotificationTarget::Telegram(TelegramBotSender::new(bot, chat_id))
+                    })
+                };
+                (target, "bot_token or chat_id is unconfigured")
+            }
+            NotificationProviderSettings::Ntfy(ntfy_cfg) => {
+                let server_url = match validate_ntfy_server_url(&ntfy_cfg.server_url) {
+                    Ok(url) => url,
+                    Err(err) => {
+                        warn!(
+                            channel_id = %channel.id,
+                            error = %err,
+                            "Ignoring invalid ntfy server_url in notification channel"
+                        );
+                        prepared.push(PreparedNotificationChannel {
+                            id: channel.id.clone(),
+                            target: None,
+                            skip_reason: "ntfy server_url is invalid",
+                        });
+                        continue;
+                    }
+                };
+                let topic = ntfy_cfg.topic.trim();
+                if !is_valid_ntfy_topic(topic) {
+                    warn!(
+                        channel_id = %channel.id,
+                        "Ignoring ntfy notification channel with empty or invalid topic"
+                    );
+                    prepared.push(PreparedNotificationChannel {
+                        id: channel.id.clone(),
+                        target: None,
+                        skip_reason: "ntfy topic is empty or invalid",
+                    });
+                    continue;
+                }
+                if !(MIN_NTFY_PRIORITY..=MAX_NTFY_PRIORITY).contains(&ntfy_cfg.priority) {
+                    warn!(
+                        channel_id = %channel.id,
+                        priority = ntfy_cfg.priority,
+                        "Ignoring ntfy notification channel with out-of-range priority"
+                    );
+                    prepared.push(PreparedNotificationChannel {
+                        id: channel.id.clone(),
+                        target: None,
+                        skip_reason: "ntfy priority is out of range",
+                    });
+                    continue;
+                }
+                let auth = match resolve_ntfy_auth(
+                    &ntfy_cfg.token,
+                    &ntfy_cfg.username,
+                    &ntfy_cfg.password,
+                ) {
+                    Ok(auth) => auth,
+                    Err(NtfyAuthConfigError::Conflict) => {
+                        warn!(
+                            channel_id = %channel.id,
+                            "Ignoring ntfy notification channel with conflicting auth settings"
+                        );
+                        prepared.push(PreparedNotificationChannel {
+                            id: channel.id.clone(),
+                            target: None,
+                            skip_reason: "ntfy auth settings are conflicting",
+                        });
+                        continue;
+                    }
+                    Err(
+                        NtfyAuthConfigError::MissingUsername | NtfyAuthConfigError::MissingPassword,
+                    ) => {
+                        warn!(
+                            channel_id = %channel.id,
+                            "Ignoring ntfy notification channel with incomplete basic auth settings"
+                        );
+                        prepared.push(PreparedNotificationChannel {
+                            id: channel.id.clone(),
+                            target: None,
+                            skip_reason: "ntfy basic auth settings are incomplete",
+                        });
+                        continue;
+                    }
+                };
+
+                match NtfySender::try_new(
+                    &server_url,
+                    auth,
+                    topic,
+                    ntfy_cfg.effective_title(),
+                    ntfy_cfg.priority,
+                    ntfy_cfg.tags.clone(),
+                ) {
+                    Ok(sender) => (Some(PreparedNotificationTarget::Ntfy(sender)), ""),
+                    Err(err) => {
+                        warn!(
+                            channel_id = %channel.id,
+                            error = %err,
+                            "Failed to initialize ntfy notification channel"
+                        );
+                        (None, "ntfy client initialization failed")
+                    }
                 }
             }
         };
-        prepared.push(PreparedTelegramChannel {
+        prepared.push(PreparedNotificationChannel {
             id: channel.id.clone(),
             target,
+            skip_reason,
         });
     }
     prepared
@@ -163,14 +288,15 @@ pub(crate) async fn on_send_telegram_message(
             );
             return Ok(());
         };
-        let Some((bot, chat_id)) = channel.target else {
+        let Some(target) = channel.target else {
             warn!(
                 channel_id = %channel.id,
-                "Targeted notification channel is enabled but bot_token or chat_id is unconfigured; skipping"
+                reason = channel.skip_reason,
+                "Targeted notification channel is enabled but unavailable; skipping"
             );
             return Ok(());
         };
-        return TelegramBotSender::new(bot, chat_id).send(&payload).await;
+        return target.send(&payload).await;
     }
 
     if channels.is_empty() {
@@ -181,11 +307,12 @@ pub(crate) async fn on_send_telegram_message(
     let mut deliverable = Vec::with_capacity(channels.len());
     for channel in channels {
         match channel.target {
-            Some((bot, chat_id)) => deliverable.push((channel.id, bot, chat_id)),
+            Some(target) => deliverable.push((channel.id, target)),
             None => {
                 warn!(
                     channel_id = %channel.id,
-                    "Notification channel is enabled but bot_token or chat_id is unconfigured; skipping"
+                    reason = channel.skip_reason,
+                    "Notification channel is enabled but unavailable; skipping"
                 );
             }
         }
@@ -194,10 +321,19 @@ pub(crate) async fn on_send_telegram_message(
         return Ok(());
     }
 
+    let results = join_all(deliverable.into_iter().map(|(channel_id, target)| {
+        let payload = &payload;
+        async move {
+            let outcome = target.send(payload).await;
+            (channel_id, outcome)
+        }
+    }))
+    .await;
+
     let mut succeeded = 0usize;
     let mut failures: Vec<(String, AppError)> = Vec::new();
-    for (channel_id, bot, chat_id) in deliverable {
-        match TelegramBotSender::new(bot, chat_id).send(&payload).await {
+    for (channel_id, outcome) in results {
+        match outcome {
             Ok(()) => {
                 succeeded += 1;
             }

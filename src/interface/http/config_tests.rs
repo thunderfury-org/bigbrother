@@ -803,3 +803,186 @@ async fn concurrent_section_updates_create_config_dir_and_preserve_all_writes() 
     assert!(manager.get_telegram_source_config().enabled);
     assert_eq!(manager.get_telegram_source_config().user_id, 42);
 }
+
+#[tokio::test]
+async fn ntfy_notifications_crud_redacts_secrets_and_validates_fields() {
+    let dir = TempDataDir::new(true);
+    let initial_yaml = "notifications: []\n";
+    dir.write_config(initial_yaml);
+    let router = router_for_dir(&dir).await;
+
+    // POST valid ntfy channel with Bearer token
+    let create_resp = router
+        .clone()
+        .oneshot(json_req(
+            "POST",
+            "/api/notifications",
+            json!({
+                "id": "ntfy-main",
+                "name": "主 ntfy",
+                "provider": "ntfy",
+                "enabled": true,
+                "server_url": "",
+                "topic": "media-alerts",
+                "token": { "action": "set", "value": "tk_http_secret_1234" },
+                "title": "",
+                "priority": 4,
+                "tags": [" movie ", "", "alert"]
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let create_text = body_text(create_resp).await;
+    assert!(!create_text.contains("tk_http_secret_1234"));
+    let create_json: Value = serde_json::from_str(&create_text).unwrap();
+    assert_eq!(create_json["pending_restart_sections"], json!([]));
+    let ch = &create_json["sections"]["notifications"][0];
+    assert_eq!(ch["provider"], "ntfy");
+    assert_eq!(ch["server_url"], "https://ntfy.sh");
+    assert_eq!(ch["title"], "BigBrother");
+    assert_eq!(ch["priority"], 4);
+    assert_eq!(ch["tags"], json!(["movie", "alert"]));
+    assert_eq!(ch["token"]["configured"], true);
+    assert!(ch["token"]["preview"].is_string());
+    assert_eq!(ch["password"]["configured"], false);
+    assert!(ch["password"]["preview"].is_null());
+
+    // GET /api/notifications & /api/config redact token and password
+    let list_resp = router
+        .clone()
+        .oneshot(req("GET", "/api/notifications"))
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_text = body_text(list_resp).await;
+    assert!(!list_text.contains("tk_http_secret_1234"));
+
+    // Validation failures return 400 with field names and do not mutate disk
+    let saved_yaml = fs::read_to_string(dir.config_file()).unwrap();
+    let invalid_cases = vec![
+        (
+            "POST",
+            "/api/notifications",
+            json!({ "id": "bad-url", "provider": "ntfy", "topic": "ok", "server_url": "ftp://x" }),
+            "server_url",
+        ),
+        (
+            "POST",
+            "/api/notifications",
+            json!({ "id": "no-topic", "provider": "ntfy", "enabled": true, "topic": "   " }),
+            "topic",
+        ),
+        (
+            "POST",
+            "/api/notifications",
+            json!({ "id": "bad-topic", "provider": "ntfy", "enabled": false, "topic": "a/b" }),
+            "topic",
+        ),
+        (
+            "POST",
+            "/api/notifications",
+            json!({ "id": "bad-prio", "provider": "ntfy", "topic": "ok", "priority": 6 }),
+            "priority",
+        ),
+        (
+            "POST",
+            "/api/notifications",
+            json!({
+                "id": "conflict-auth",
+                "provider": "ntfy",
+                "topic": "ok",
+                "token": { "action": "set", "value": "tk_1" },
+                "username": "alice",
+                "password": { "action": "set", "value": "pw" }
+            }),
+            "token",
+        ),
+        (
+            "POST",
+            "/api/notifications",
+            json!({
+                "id": "basic-only-user",
+                "provider": "ntfy",
+                "topic": "ok",
+                "username": "alice"
+            }),
+            "password",
+        ),
+        (
+            "POST",
+            "/api/notifications",
+            json!({
+                "id": "basic-only-pw",
+                "provider": "ntfy",
+                "topic": "ok",
+                "password": { "action": "set", "value": "pw" }
+            }),
+            "username",
+        ),
+    ];
+
+    for (method, uri, payload, expected_field) in invalid_cases {
+        let resp = router
+            .clone()
+            .oneshot(json_req(method, uri, payload))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+        let body: Value = serde_json::from_str(&body_text(resp).await).unwrap();
+        assert!(
+            body["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["field"] == expected_field),
+            "expected field `{expected_field}` in {body}"
+        );
+        assert_eq!(fs::read_to_string(dir.config_file()).unwrap(), saved_yaml);
+    }
+
+    // PUT switches auth to Basic Auth and keeps password preview null
+    let upd_resp = router
+        .clone()
+        .oneshot(json_req(
+            "PUT",
+            "/api/notifications/ntfy-main",
+            json!({
+                "name": "主 ntfy Basic",
+                "provider": "ntfy",
+                "enabled": true,
+                "server_url": "https://ntfy.example.com/app/",
+                "topic": "media-ops",
+                "token": { "action": "clear" },
+                "username": "ops",
+                "password": { "action": "set", "value": "pw-super-secret" },
+                "priority": 2
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(upd_resp.status(), StatusCode::OK);
+    let upd_text = body_text(upd_resp).await;
+    assert!(!upd_text.contains("pw-super-secret"));
+    let upd_json: Value = serde_json::from_str(&upd_text).unwrap();
+    let ch = &upd_json["sections"]["notifications"][0];
+    assert_eq!(ch["token"]["configured"], false);
+    assert_eq!(ch["password"]["configured"], true);
+    assert!(ch["password"]["preview"].is_null());
+    assert_eq!(ch["server_url"], "https://ntfy.example.com/app");
+
+    // DELETE removes the channel
+    let del_resp = router
+        .clone()
+        .oneshot(req("DELETE", "/api/notifications/ntfy-main"))
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+    let del_json: Value = serde_json::from_str(&body_text(del_resp).await).unwrap();
+    assert!(
+        del_json["sections"]["notifications"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}

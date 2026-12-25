@@ -7900,3 +7900,151 @@ media:
     open_api.verify().await;
     shutdown_test_server(trigger_tx, server_task).await;
 }
+
+#[tokio::test]
+async fn ntfy_channel_create_test_and_hot_reload_work_without_restart() {
+    use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_json, header, method, path},
+    };
+
+    let data_dir = TempServerDataDir::new();
+    let media_port = free_port();
+    let console_port = free_port();
+    let ntfy_mock = MockServer::start().await;
+
+    data_dir.write_config(&format!(
+        r#"
+console:
+  enable: true
+  host: "127.0.0.1"
+  port: {console_port}
+media:
+  server:
+    host: "127.0.0.1"
+    port: {media_port}
+"#
+    ));
+
+    let (client, console_base, trigger_tx, server_task) = start_server_and_wait_ready(
+        &data_dir,
+        super::super::context::TestEndpointOverrides::default(),
+        console_port,
+    )
+    .await;
+
+    let token = "tk_e2e_secret_123456";
+    Mock::given(method("POST"))
+        .and(path("/ntfy"))
+        .and(header("authorization", format!("Bearer {token}").as_str()))
+        .and(body_json(serde_json::json!({
+            "topic": "topic-v1",
+            "title": "BigBrother 测试通知",
+            "message": "BigBrother ntfy 通知渠道连通性测试成功",
+            "priority": 2
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "e2e-msg-1",
+            "topic": "topic-v1"
+        })))
+        .expect(1)
+        .mount(&ntfy_mock)
+        .await;
+
+    let create_resp = client
+        .post(format!("{console_base}/api/notifications"))
+        .json(&serde_json::json!({
+            "id": "ntfy-main",
+            "name": "主 ntfy",
+            "provider": "ntfy",
+            "enabled": true,
+            "server_url": format!("{}/ntfy/", ntfy_mock.uri()),
+            "topic": "topic-v1",
+            "token": { "action": "set", "value": token },
+            "priority": 4,
+            "tags": ["bell"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), reqwest::StatusCode::CREATED);
+    let create_text = create_resp.text().await.unwrap();
+    assert!(!create_text.contains(token));
+    let create_json: serde_json::Value = serde_json::from_str(&create_text).unwrap();
+    assert_eq!(
+        create_json["pending_restart_sections"],
+        serde_json::json!([])
+    );
+
+    let test_v1 = client
+        .post(format!("{console_base}/api/notifications/ntfy-main/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(test_v1.status(), reqwest::StatusCode::OK);
+    let test_v1_json: serde_json::Value = test_v1.json().await.unwrap();
+    assert_eq!(test_v1_json["ok"], true);
+    assert_eq!(test_v1_json["target"], "notification:ntfy-main");
+    assert_eq!(test_v1_json["details"]["kind"], "ntfy");
+    assert_eq!(test_v1_json["details"]["topic"], "topic-v1");
+    assert_eq!(test_v1_json["details"]["message_id"], "e2e-msg-1");
+
+    // Hot-reload update: switch topic and auth to Basic Auth without restarting server
+    let password = "pw-e2e-secret";
+    let expected_basic = BASE64_STANDARD.encode(format!("ops:{password}"));
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(header(
+            "authorization",
+            format!("Basic {expected_basic}").as_str(),
+        ))
+        .and(body_json(serde_json::json!({
+            "topic": "topic-v2",
+            "title": "BigBrother 测试通知",
+            "message": "BigBrother ntfy 通知渠道连通性测试成功",
+            "priority": 2
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "e2e-msg-2",
+            "topic": "topic-v2"
+        })))
+        .expect(1)
+        .mount(&ntfy_mock)
+        .await;
+
+    let upd_resp = client
+        .put(format!("{console_base}/api/notifications/ntfy-main"))
+        .json(&serde_json::json!({
+            "name": "主 ntfy Basic",
+            "provider": "ntfy",
+            "enabled": true,
+            "server_url": ntfy_mock.uri(),
+            "topic": "topic-v2",
+            "token": { "action": "clear" },
+            "username": "ops",
+            "password": { "action": "set", "value": password },
+            "priority": 3
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upd_resp.status(), reqwest::StatusCode::OK);
+    let upd_text = upd_resp.text().await.unwrap();
+    assert!(!upd_text.contains(password));
+    let upd_json: serde_json::Value = serde_json::from_str(&upd_text).unwrap();
+    assert_eq!(upd_json["pending_restart_sections"], serde_json::json!([]));
+
+    let test_v2 = client
+        .post(format!("{console_base}/api/notifications/ntfy-main/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(test_v2.status(), reqwest::StatusCode::OK);
+    let test_v2_json: serde_json::Value = test_v2.json().await.unwrap();
+    assert_eq!(test_v2_json["details"]["topic"], "topic-v2");
+    assert_eq!(test_v2_json["details"]["message_id"], "e2e-msg-2");
+
+    ntfy_mock.verify().await;
+    shutdown_test_server(trigger_tx, server_task).await;
+}

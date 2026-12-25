@@ -1,11 +1,12 @@
 use std::time::Duration;
 
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use sea_orm::{ConnectOptions, Database};
 use serde_json::json;
 use tokio::time::sleep;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
-    matchers::{body_partial_json, method, path},
+    matchers::{body_json, body_partial_json, header, method, path},
 };
 
 use super::{NotificationDeliveryContext, on_send_telegram_message};
@@ -18,7 +19,8 @@ use crate::{
     interface::{
         cli::config::{
             AppConfig, NotificationChannelConfig, NotificationProviderKind,
-            NotificationProviderSettings, TelegramNotificationConfig, TelegramSourceConfig,
+            NotificationProviderSettings, NtfyNotificationConfig, TelegramNotificationConfig,
+            TelegramSourceConfig,
         },
         config_coordinator::{ConfigReloadHandler, EditableSection},
         telegram::TelegramRuntimeHandle,
@@ -379,4 +381,298 @@ async fn non_retryable_partial_failure_does_not_re_enqueue_targeted_event() {
     );
     mock_ok.verify().await;
     mock_bad.verify().await;
+}
+
+fn ntfy_channel(id: &str, cfg: NtfyNotificationConfig) -> NotificationChannelConfig {
+    NotificationChannelConfig {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        provider: NotificationProviderKind::Ntfy,
+        enabled: true,
+        settings: NotificationProviderSettings::Ntfy(cfg),
+    }
+}
+
+#[tokio::test]
+async fn mixed_telegram_and_ntfy_broadcast_excludes_reply_to_and_supports_hot_reload() {
+    let mock_source = MockServer::start().await;
+    let mock_ntfy_bearer = MockServer::start().await;
+    let mock_ntfy_basic = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/bot111:source_tok/SendMessage"))
+        .and(body_partial_json(json!({
+            "chat_id": 1001,
+            "text": "interactive reply"
+        })))
+        .respond_with(ok_message_response(1001, "interactive reply"))
+        .expect(1)
+        .mount(&mock_source)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/bot111:source_tok/SendMessage"))
+        .and(body_partial_json(json!({
+            "chat_id": 1001,
+            "text": "第一行\n导入完成"
+        })))
+        .respond_with(ok_message_response(1001, "第一行\n导入完成"))
+        .expect(1)
+        .mount(&mock_source)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/ntfy"))
+        .and(header("authorization", "Bearer tk_bearer_1"))
+        .and(body_json(json!({
+            "topic": "alerts-zh",
+            "title": "媒体提醒",
+            "message": "第一行\n导入完成",
+            "priority": 4,
+            "tags": ["movie", "done"]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "m1" })))
+        .expect(1)
+        .mount(&mock_ntfy_bearer)
+        .await;
+
+    let expected_basic = BASE64_STANDARD.encode("ops:pw123");
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(header(
+            "authorization",
+            format!("Basic {expected_basic}").as_str(),
+        ))
+        .and(body_json(json!({
+            "topic": "alerts-basic",
+            "title": "BigBrother",
+            "message": "第一行\n导入完成",
+            "priority": 3
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "m2" })))
+        .expect(1)
+        .mount(&mock_ntfy_basic)
+        .await;
+
+    let mut app_cfg = AppConfig::default();
+    app_cfg.sources.telegram = TelegramSourceConfig {
+        enabled: true,
+        bot_token: "111:source_tok".to_owned(),
+        user_id: 1001,
+        api_url: Some(mock_source.uri()),
+    };
+    app_cfg.notifications = vec![
+        NotificationChannelConfig {
+            id: "tg-main".to_owned(),
+            name: "TG".to_owned(),
+            provider: NotificationProviderKind::Telegram,
+            enabled: true,
+            settings: NotificationProviderSettings::Telegram(TelegramNotificationConfig {
+                use_source_bot: true,
+                bot_token: String::new(),
+                chat_id: 0,
+                api_url: None,
+            }),
+        },
+        ntfy_channel(
+            "ntfy-bearer",
+            NtfyNotificationConfig {
+                server_url: format!("{}/ntfy", mock_ntfy_bearer.uri()),
+                topic: "alerts-zh".to_owned(),
+                token: "tk_bearer_1".to_owned(),
+                title: "媒体提醒".to_owned(),
+                priority: 4,
+                tags: vec!["movie".to_owned(), "done".to_owned()],
+                ..Default::default()
+            },
+        ),
+        ntfy_channel(
+            "ntfy-basic",
+            NtfyNotificationConfig {
+                server_url: mock_ntfy_basic.uri(),
+                topic: "alerts-basic".to_owned(),
+                username: "ops".to_owned(),
+                password: "pw123".to_owned(),
+                ..Default::default()
+            },
+        ),
+    ];
+
+    let (bus, _store) = test_bus().await;
+    let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
+    let ctx = NotificationDeliveryContext::new(handle, bus, &app_cfg);
+
+    // Interactive reply must NEVER hit ntfy mocks (verified by expect(1) on broadcast message only)
+    on_send_telegram_message(ctx.clone(), Message::new("interactive reply", Some(7)))
+        .await
+        .unwrap();
+    on_send_telegram_message(ctx.clone(), Message::new("第一行\n导入完成", None))
+        .await
+        .unwrap();
+
+    // Hot-reload removing ntfy channels prevents further pushes to them
+    let prev = app_cfg.clone();
+    app_cfg
+        .notifications
+        .retain(|c| c.provider == NotificationProviderKind::Telegram);
+    ctx.on_section_updated(EditableSection::Notifications, &prev, &app_cfg)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/bot111:source_tok/SendMessage"))
+        .and(body_partial_json(json!({
+            "chat_id": 1001,
+            "text": "after reload"
+        })))
+        .respond_with(ok_message_response(1001, "after reload"))
+        .expect(1)
+        .mount(&mock_source)
+        .await;
+    on_send_telegram_message(ctx, Message::new("after reload", None))
+        .await
+        .unwrap();
+
+    mock_source.verify().await;
+    mock_ntfy_bearer.verify().await;
+    mock_ntfy_basic.verify().await;
+}
+
+#[tokio::test]
+async fn ntfy_transient_failure_retries_only_ntfy_while_permanent_error_is_dropped() {
+    let mock_tg = MockServer::start().await;
+    let mock_ntfy_flaky = MockServer::start().await;
+    let mock_ntfy_perm = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/bot111:ok_tok/SendMessage"))
+        .respond_with(ok_message_response(1001, "mixed alert"))
+        .expect(1)
+        .mount(&mock_tg)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("unavailable"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&mock_ntfy_flaky)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "ok-retry" })))
+        .expect(1)
+        .mount(&mock_ntfy_flaky)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("unauthorized"))
+        .expect(1)
+        .mount(&mock_ntfy_perm)
+        .await;
+
+    let app_cfg = AppConfig {
+        notifications: vec![
+            NotificationChannelConfig {
+                id: "tg-ok".to_owned(),
+                name: "TG".to_owned(),
+                provider: NotificationProviderKind::Telegram,
+                enabled: true,
+                settings: NotificationProviderSettings::Telegram(TelegramNotificationConfig {
+                    use_source_bot: false,
+                    bot_token: "111:ok_tok".to_owned(),
+                    chat_id: 1001,
+                    api_url: Some(mock_tg.uri()),
+                }),
+            },
+            ntfy_channel(
+                "ntfy-flaky",
+                NtfyNotificationConfig {
+                    server_url: mock_ntfy_flaky.uri(),
+                    topic: "alerts".to_owned(),
+                    token: "tk_flaky".to_owned(),
+                    ..Default::default()
+                },
+            ),
+            ntfy_channel(
+                "ntfy-perm",
+                NtfyNotificationConfig {
+                    server_url: mock_ntfy_perm.uri(),
+                    topic: "alerts".to_owned(),
+                    token: "tk_bad".to_owned(),
+                    ..Default::default()
+                },
+            ),
+        ],
+        ..Default::default()
+    };
+
+    let (bus, store) = test_bus().await;
+    let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
+    let ctx = NotificationDeliveryContext::new(handle, bus.clone(), &app_cfg);
+
+    bus.subscribe(ctx, on_send_telegram_message).await.unwrap();
+    bus.publish(&Message::new("mixed alert", None))
+        .await
+        .unwrap();
+
+    for _ in 0..40 {
+        let pending = store.list_pending(Message::NAME, 10).await.unwrap();
+        let tg_count = mock_tg.received_requests().await.unwrap_or_default().len();
+        let flaky_count = mock_ntfy_flaky
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .len();
+        if pending.is_empty() && tg_count >= 1 && flaky_count >= 2 {
+            break;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+
+    bus.shutdown().await;
+    assert!(
+        store
+            .list_pending(Message::NAME, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    mock_tg.verify().await;
+    mock_ntfy_flaky.verify().await;
+    mock_ntfy_perm.verify().await;
+}
+
+#[tokio::test]
+async fn single_ntfy_channel_permanent_error_is_non_retryable_and_redacted() {
+    let mock_ntfy = MockServer::start().await;
+    let secret = "tk_single_secret_abc";
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(403).set_body_string(format!("forbidden {secret}")))
+        .expect(1)
+        .mount(&mock_ntfy)
+        .await;
+
+    let app_cfg = AppConfig {
+        notifications: vec![ntfy_channel(
+            "ntfy-only",
+            NtfyNotificationConfig {
+                server_url: mock_ntfy.uri(),
+                topic: "alerts".to_owned(),
+                token: secret.to_owned(),
+                ..Default::default()
+            },
+        )],
+        ..Default::default()
+    };
+
+    let (bus, _store) = test_bus().await;
+    let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
+    let ctx = NotificationDeliveryContext::new(handle, bus, &app_cfg);
+
+    let err = on_send_telegram_message(ctx, Message::new("alert", None))
+        .await
+        .unwrap_err();
+    assert!(!err.is_retryable(), "expected non-retryable: {err}");
+    assert!(!err.to_string().contains(secret), "secret leaked: {err}");
+    mock_ntfy.verify().await;
 }
