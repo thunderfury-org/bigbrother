@@ -25,7 +25,7 @@ Root-package Cargo workspace (`bigbrother` root crate + 8 internal library crate
 - `bigbrother-telegram` (`crates/telegram`): Inbound Message Source polling, document staging, and commands (zero `infra`/`sea-orm`/`axum`).
 - `bigbrother` (`src/main.rs`, `src/lib.rs`, `src/cli/`, `src/runtime/`, `tests/e2e/`): thin CLI, explicit composition root, public runtime options (`EndpointOverrides`, `ServerRuntimeOptions`), and the single full-stack E2E integration test binary (`tests/e2e/main.rs`).
 
-`web/` is the Svelte console; `make build` compiles it. `tools/check_arch.sh` enforces hygiene rules the compiler cannot (300-line inline `#[cfg(test)] mod tests` cap across `crates/`, `src/`, and `tests/`, empty `LEGACY_INLINE_TEST_ALLOWLIST`).
+`web/` is the Svelte console (split into `web/src/lib/api/`, `web/src/styles/`, and `web/src/lib/settings/`); `make build` compiles it. `tools/check_arch.sh` enforces hygiene rules the compiler cannot (300-line inline `#[cfg(test)] mod tests` cap across `crates/`, `src/`, and `tests/`, empty `LEGACY_INLINE_TEST_ALLOWLIST`). Crate `test-support` features are enabled only in `[dev-dependencies]`.
 
 ## Errors
 
@@ -37,7 +37,7 @@ If the current branch is `main` or `master`, create a working branch before edit
 
 Default run: `cargo run -- server --data-dir ./data`.
 
-Before commit or PR: targeted tests first (`cargo test --workspace --lib`, `cargo test --test e2e`, or `cargo test -p <crate> <filter>`); `make lint` for any code change; `make test` unless the change is a small isolated fix. State skipped checks and why.
+Before commit or PR: targeted tests first (`cargo test --workspace --lib`, `cargo test --test e2e`, or `cargo test -p <crate> <filter>`); `cargo check --bin bigbrother` when changing crate boundaries or `test-support` gates; `make lint` for any code change; `make test` unless the change is a small isolated fix. State skipped checks and why.
 
 Commits use `feat:`, `fix:`, `refactor:`, `support:` with an imperative subject. See `docs/agents/pr-workflow.md` for PR evidence and merge gates.
 

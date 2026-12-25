@@ -15,7 +15,7 @@ Review-time judgement calls for changes in this repository. Deterministic rules 
 ## Boundaries and Module Consistency
 
 - Keep third-party API field names, endpoints, and protocol quirks inside `crates/clients`; translate them into domain/application concepts in adapters under `crates/infra`.
-- Map adapter errors into existing `AppError` variants at the boundary via explicit mapping helpers in `crates/infra/src/error_conversions.rs` (no cross-crate `impl From<...> for AppError`); keep HTTP and Telegram transport rendering in `crates/http` and `crates/telegram`, delegating shared HTTP status mapping to `crates/http/src/console/response.rs::app_error_status` (extending only for upstream `502` where the route calls an external drive/media service directly).
+- Map adapter errors into existing `AppError` variants at the boundary via explicit mapping helpers in `crates/infra/src/error_conversions.rs` (no cross-crate `impl From<...> for AppError`); keep HTTP and Telegram transport rendering in `crates/http` and `crates/telegram`, delegating shared HTTP status mapping to `crates/http/src/console/response.rs::app_error_status` (or `upstream_app_error_status` where a route calls an external drive/media service directly and maps upstream failures to `502`).
 - Match adjacent modules rather than introducing speculative cross-cutting abstractions or extra shared layers.
 
 ## Test Hygiene
