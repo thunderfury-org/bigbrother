@@ -1,6 +1,7 @@
 use sea_orm::DatabaseConnection;
 use std::{
     collections::HashMap,
+    str::FromStr,
     sync::{Arc, RwLock as StdRwLock},
     time::Duration,
 };
@@ -746,7 +747,7 @@ pub(super) struct CliContext {
 
 impl CliContext {
     pub(super) fn new(data_dir: &str) -> AppResult<Self> {
-        let config = config::Manager::try_from(data_dir.trim())?;
+        let config = config::Manager::from_str(data_dir.trim())?;
         let interval =
             Duration::from_millis(config.get_pan115_parser_config().get_request_interval_ms());
         let pan115 = client::pan115::Client::with_request_interval(interval);
@@ -787,7 +788,7 @@ impl CliContext {
         data_dir: &str,
         overrides: TestEndpointOverrides,
     ) -> AppResult<Self> {
-        let config = config::Manager::try_from(data_dir.trim())?;
+        let config = config::Manager::from_str(data_dir.trim())?;
         let interval =
             Duration::from_millis(config.get_pan115_parser_config().get_request_interval_ms());
         let pan115 = match overrides.pan115_api_url.as_deref() {

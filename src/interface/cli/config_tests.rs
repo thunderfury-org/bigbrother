@@ -2,6 +2,7 @@ use super::*;
 use std::{
     fs,
     path::{Path, PathBuf},
+    str::FromStr,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -42,7 +43,7 @@ fn emby_defaults_to_disabled() {
     let data_dir = TempConfigDir::new();
     data_dir.write_config("");
 
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    let config = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
     let emby = config.get_emby_config();
 
     assert!(!emby.is_notify_enabled());
@@ -81,7 +82,7 @@ media:
 "#,
     );
 
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    let config = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
     assert_eq!(config.get_media_config().local_path, "/data/strm");
 
     let ms = config.get_media_server_config();
@@ -106,7 +107,7 @@ media:
 fn console_defaults_to_enabled_on_port_3200() {
     let data_dir = TempConfigDir::new();
     data_dir.write_config("");
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    let config = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
     let console = config.get_console_config();
     assert!(console.is_enabled());
     assert_eq!(console.get_addr(), "0.0.0.0:3200");
@@ -121,7 +122,7 @@ fn missing_config_file_defaults_to_console_enabled() {
     ));
     fs::create_dir_all(&root).unwrap();
 
-    let config = Manager::try_from(root.to_str().unwrap()).unwrap();
+    let config = Manager::from_str(root.to_str().unwrap()).unwrap();
     assert!(config.get_console_config().is_enabled());
     assert_eq!(config.get_console_config().get_addr(), "0.0.0.0:3200");
     assert_eq!(config.config_file_path(), root.join("config/config.yaml"));
@@ -138,7 +139,7 @@ console:
   enable: false
 "#,
     );
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    let config = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
     assert!(!config.get_console_config().is_enabled());
     assert_eq!(config.get_console_config().get_addr(), "0.0.0.0:3200");
 }
@@ -152,7 +153,7 @@ console:
   port: 3300
 "#,
     );
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    let config = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
     let console = config.get_console_config();
     assert!(console.is_enabled());
     assert_eq!(console.get_addr(), "0.0.0.0:3300");
@@ -169,7 +170,7 @@ console:
   port: 18200
 "#,
     );
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    let config = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
     let console = config.get_console_config();
     assert!(console.is_enabled());
     assert_eq!(console.get_addr(), "127.0.0.1:18200");
@@ -180,7 +181,7 @@ fn sources_parsers_and_sites_parse_with_defaults_and_validation() {
     let data_dir = TempConfigDir::new();
     data_dir.write_config("");
 
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    let config = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
     assert_eq!(
         config.get_pan115_parser_config().get_request_interval_ms(),
         1500
@@ -211,7 +212,7 @@ sources:
 "#,
     );
 
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    let config = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
     assert_eq!(
         config.get_pan115_parser_config().get_request_interval_ms(),
         900
@@ -240,7 +241,7 @@ sources:
       provider: pan1
 "#,
     );
-    let err = Manager::try_from(data_dir.path().to_str().unwrap())
+    let err = Manager::from_str(data_dir.path().to_str().unwrap())
         .err()
         .unwrap();
     assert!(err.to_string().contains("duplicate site id"));
@@ -255,7 +256,7 @@ notifications:
     chat_id: -1001234567890
 "#,
     );
-    let parsed = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    let parsed = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
     assert_eq!(
         parsed.get_notifications()[0].telegram().unwrap().chat_id,
         -1001234567890
@@ -270,7 +271,7 @@ notifications:
     provider: telegram
 "#,
     );
-    let err = Manager::try_from(data_dir.path().to_str().unwrap())
+    let err = Manager::from_str(data_dir.path().to_str().unwrap())
         .err()
         .unwrap();
     assert!(err.to_string().contains("duplicate channel id"));
@@ -281,7 +282,7 @@ fn drives_default_to_empty_list() {
     let data_dir = TempConfigDir::new();
     data_dir.write_config("");
 
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    let config = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
     assert!(config.get_drives().is_empty());
 }
 
@@ -327,7 +328,7 @@ media:
 "#,
     );
 
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    let config = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
     assert_eq!(config.get_drives().len(), 4);
     assert_eq!(config.get_media_config().local_path, "/data/strm");
 
@@ -393,7 +394,7 @@ drives:
     remote_path: "/b"
 "#,
     );
-    let err = Manager::try_from(data_dir.path().to_str().unwrap())
+    let err = Manager::from_str(data_dir.path().to_str().unwrap())
         .err()
         .unwrap();
     assert!(err.to_string().contains("duplicate drive id"));
@@ -406,7 +407,7 @@ drives:
     remote_path: "/a"
 "#,
     );
-    assert!(Manager::try_from(data_dir.path().to_str().unwrap()).is_err());
+    assert!(Manager::from_str(data_dir.path().to_str().unwrap()).is_err());
 
     data_dir.write_config(
         r#"
@@ -417,7 +418,7 @@ drives:
     remote_path: ""
 "#,
     );
-    let err = Manager::try_from(data_dir.path().to_str().unwrap())
+    let err = Manager::from_str(data_dir.path().to_str().unwrap())
         .err()
         .unwrap();
     assert!(err.to_string().contains("remote_path is empty"));
@@ -430,7 +431,7 @@ drives:
     remote_path: "/a"
 "#,
     );
-    assert!(Manager::try_from(data_dir.path().to_str().unwrap()).is_err());
+    assert!(Manager::from_str(data_dir.path().to_str().unwrap()).is_err());
 }
 
 #[test]
@@ -456,7 +457,7 @@ library:
 "#,
     );
 
-    let err = Manager::try_from(data_dir.path().to_str().unwrap())
+    let err = Manager::from_str(data_dir.path().to_str().unwrap())
         .err()
         .unwrap()
         .to_string();
@@ -484,7 +485,7 @@ pan189:
 "#,
     );
 
-    let config = Manager::try_from(data_dir.path().to_str().unwrap()).unwrap();
+    let config = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
     assert_eq!(
         config.get_pan115_parser_config().get_request_interval_ms(),
         900

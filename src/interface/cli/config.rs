@@ -944,10 +944,10 @@ impl Manager {
     }
 }
 
-impl TryFrom<&str> for Manager {
-    type Error = AppError;
+impl std::str::FromStr for Manager {
+    type Err = AppError;
 
-    fn try_from(data_dir: &str) -> Result<Self, Self::Error> {
+    fn from_str(data_dir: &str) -> Result<Self, Self::Err> {
         if data_dir.is_empty() {
             return Err(AppError::InvalidParameter(
                 "config dir is empty".to_string(),
