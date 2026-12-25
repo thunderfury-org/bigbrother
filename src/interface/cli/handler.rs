@@ -923,11 +923,11 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_share_url_raw_files_rejects_pan189_url() {
-        use crate::infrastructure::share::{
+        use bigbrother_clients::{pan115, pan123, quark};
+        use bigbrother_infra::share::{
             pan115::Pan115ShareService, pan123::Pan123ShareService, quark::QuarkShareService,
             resolver::ShareResolverService,
         };
-        use bigbrother_clients::{pan115, pan123, quark};
 
         let resolver = ShareResolverService::new(
             Pan123ShareService::new(pan123::Client::new(

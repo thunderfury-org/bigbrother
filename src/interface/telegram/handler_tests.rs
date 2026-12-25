@@ -2,27 +2,13 @@ use super::{
     ProcessMediaSourcesHandler, deliver_observation_notice, error_prefix, observation_from_payload,
     on_process_media_sources, resolve_share_url_raw_files,
 };
-use crate::{
-    infrastructure::{
-        event::{publisher::EventBusPublisher, store::SeaOrmEventStore},
-        event_bus::EventBus,
-        repo::{
-            file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
-            subscription::SeaOrmSubscriptionRepository,
-        },
-        share::{
-            pan115::Pan115ShareService, pan123::Pan123ShareService, resolver::ShareResolverService,
-        },
+use crate::interface::{
+    cli::config::TelegramSourceConfig,
+    telegram::{
+        TelegramDocumentStage, TelegramRuntimeHandle,
+        file_index::{MediaSource, ProcessMediaSources, SourceContext, TelegramSourceContext},
+        telegram_bot_key,
     },
-    interface::{
-        cli::config::TelegramSourceConfig,
-        telegram::{
-            TelegramDocumentStage, TelegramRuntimeHandle,
-            file_index::{MediaSource, ProcessMediaSources, SourceContext, TelegramSourceContext},
-            telegram_bot_key,
-        },
-    },
-    migration::{Migrator, MigratorTrait},
 };
 use bigbrother_application::{
     file_index::index::FileIndexService,
@@ -41,7 +27,19 @@ use bigbrother_domain::{
     import_record::ImportSourceKind,
     share::RawFile,
 };
-use sea_orm::{ConnectOptions, Database};
+use bigbrother_infra::{
+    DatabaseConnection,
+    event::{publisher::EventBusPublisher, store::SeaOrmEventStore},
+    event_bus::EventBus,
+    repo::{
+        file_index::SeaOrmFileIndexRepository, import_record::SeaOrmImportRecordRepository,
+        subscription::SeaOrmSubscriptionRepository,
+    },
+    share::{
+        pan115::Pan115ShareService, pan123::Pan123ShareService, resolver::ShareResolverService,
+    },
+    test_support::fresh_db,
+};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
@@ -333,7 +331,7 @@ async fn build_test_handler(
     active_version: Arc<AtomicUsize>,
     recorded_versions: Arc<Mutex<Vec<usize>>>,
 ) -> (
-    sea_orm::DatabaseConnection,
+    DatabaseConnection,
     ProcessMediaSourcesHandler,
     TempStageRoot,
 ) {
@@ -368,7 +366,7 @@ async fn build_test_handler_with_importer(
     pan115_api_url: Option<String>,
     importer_factory: VersionedImporterFactory,
 ) -> (
-    sea_orm::DatabaseConnection,
+    DatabaseConnection,
     ProcessMediaSourcesHandler,
     TempStageRoot,
 ) {
@@ -389,15 +387,12 @@ async fn build_test_handler_with_custom_importer<I, F>(
     pan115_api_url: Option<String>,
     document_stage: TelegramDocumentStage,
     make_importer: F,
-) -> (sea_orm::DatabaseConnection, ProcessMediaSourcesHandler)
+) -> (DatabaseConnection, ProcessMediaSourcesHandler)
 where
     I: MediaImporter + 'static,
     F: Fn() -> I + Send + Sync + 'static,
 {
-    let mut options = ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
+    let db = fresh_db().await;
 
     let event_bus = EventBus::new(db.clone());
     let file_index = FileIndexService::new(SeaOrmFileIndexRepository::new(db.clone()));
@@ -423,7 +418,7 @@ where
     let share_resolver = ShareResolverService::new(
         Pan123ShareService::new(pan123::Client::default()),
         Pan115ShareService::new(pan115_client),
-        crate::infrastructure::share::quark::QuarkShareService::new(
+        bigbrother_infra::share::quark::QuarkShareService::new(
             bigbrother_clients::quark::QuarkShareClient::default(),
         ),
     );

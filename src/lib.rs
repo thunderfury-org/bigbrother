@@ -1,8 +1,6 @@
 use clap::Parser;
 
-mod infrastructure;
 mod interface;
-mod migration;
 mod util;
 
 pub async fn run() -> bigbrother_domain::error::AppResult<()> {

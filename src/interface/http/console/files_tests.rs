@@ -1,27 +1,15 @@
 use std::sync::Arc;
 
 use axum::{Router, body::to_bytes, http::StatusCode, response::Response};
-use sea_orm::{ConnectOptions, Database};
 use tower::ServiceExt;
 
-use crate::{
-    infrastructure::repo::file_index::SeaOrmFileIndexRepository,
-    migration::{Migrator, MigratorTrait},
-};
 use bigbrother_application::{
     file_index::index::FileIndexService,
     ports::{FileIndexRecordInput, FileIndexRepository},
 };
+use bigbrother_infra::{repo::file_index::SeaOrmFileIndexRepository, test_support::fresh_db};
 
 use super::*;
-
-async fn fresh_db() -> sea_orm::DatabaseConnection {
-    let mut options = ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
-    db
-}
 
 async fn fresh_file_repo() -> SeaOrmFileIndexRepository {
     SeaOrmFileIndexRepository::new(fresh_db().await)

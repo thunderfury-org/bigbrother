@@ -5,7 +5,7 @@ mod logger;
 pub(crate) mod server;
 mod telegram_export;
 
-use sea_orm::DatabaseConnection;
+use bigbrother_infra::DatabaseConnection;
 
 use bigbrother_domain::error::AppResult;
 use clap::{Args, Parser, Subcommand};
@@ -246,7 +246,7 @@ async fn connect_db(db_dir: &str) -> AppResult<DatabaseConnection> {
         std::fs::create_dir_all(db_dir)?;
     }
     let db_path = std::path::Path::new(db_dir).join("data.db");
-    crate::infrastructure::db::connect_sqlite_file(&db_path).await
+    bigbrother_infra::db::connect_sqlite_file(&db_path).await
 }
 
 #[cfg(test)]

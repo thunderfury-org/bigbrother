@@ -1,6 +1,3 @@
-use crate::infrastructure::{
-    event::publisher::EventBusPublisher, share::resolver::ShareResolverService,
-};
 use bigbrother_application::{
     file_index::index::FileIndexService,
     import::media_source_observation::ProcessObservationService,
@@ -9,6 +6,9 @@ use bigbrother_application::{
     subscription::manage::ManageSubscriptionsService,
 };
 use bigbrother_clients::{pan115, pan123, quark};
+use bigbrother_infra::{
+    event::publisher::EventBusPublisher, share::resolver::ShareResolverService,
+};
 
 pub type ShareResolverRuntimeService =
     ShareResolverService<pan123::Client, pan115::Client, quark::QuarkShareClient>;

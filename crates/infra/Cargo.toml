@@ -1,0 +1,44 @@
+[package]
+name = "bigbrother-infra"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = []
+test-support = []
+
+[dependencies]
+async-trait = "0.1"
+base64 = "0.23"
+bigbrother-application = { path = "../application" }
+bigbrother-clients = { path = "../clients" }
+bigbrother-domain = { path = "../domain" }
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+regex = "1"
+sea-orm = { version = "2.0", features = [
+  "sqlx-sqlite",
+  "runtime-tokio-rustls",
+  "macros",
+] }
+sea-orm-migration = { version = "2.0", features = [
+  "sqlx-sqlite",
+  "runtime-tokio-rustls",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+teloxide = { version = "0.17", default-features = false, features = [
+  "rustls",
+] }
+time = { version = "0.3", features = ["serde"] }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+url = "2"
+
+[dev-dependencies]
+bigbrother-application = { path = "../application", features = ["test-support"] }
+bigbrother-clients = { path = "../clients", features = ["test-support"] }
+bigbrother-domain = { path = "../domain", features = ["test-support"] }
+wiremock = "0.6"

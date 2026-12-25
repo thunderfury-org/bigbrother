@@ -20,6 +20,7 @@ strip = true
 bigbrother-domain = { path = "crates/domain" }
 bigbrother-application = { path = "crates/application" }
 bigbrother-clients = { path = "crates/clients" }
+bigbrother-infra = { path = "crates/infra" }
 bigbrother-web-assets = { path = "crates/web-assets" }
 axum = "0.8"
 tower = "0"
@@ -53,15 +54,6 @@ teloxide = { version = "0.17", default-features = false, features = [
 ] }
 futures = "0.3"
 async-trait = "0.1"
-sea-orm = { version = "2.0", features = [
-  "sqlx-sqlite",
-  "runtime-tokio-rustls",
-  "macros",
-] }
-sea-orm-migration = { version = "2.0", features = [
-  "sqlx-sqlite",
-  "runtime-tokio-rustls",
-] }
 chrono = { version = "0.4", features = ["serde"] }
 base64 = "0.23"
 hex = "0.4"
@@ -72,4 +64,5 @@ qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 bigbrother-domain = { path = "crates/domain", features = ["test-support"] }
 bigbrother-application = { path = "crates/application", features = ["test-support"] }
 bigbrother-clients = { path = "crates/clients", features = ["test-support"] }
+bigbrother-infra = { path = "crates/infra", features = ["test-support"] }
 wiremock = "0.6"

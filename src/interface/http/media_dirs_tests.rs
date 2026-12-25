@@ -2,13 +2,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::{Router, body::to_bytes, http::StatusCode, response::Response};
-use sea_orm::DatabaseConnection;
 use tower::ServiceExt;
 
-use crate::{
-    infrastructure::repo::media_library::SeaOrmMediaLibraryRepository,
-    migration::{Migrator, MigratorTrait},
-};
 use bigbrother_application::{
     library::delete_media::DeleteMediaService,
     library::library_locks::LibraryLockCoordinator,
@@ -22,6 +17,9 @@ use bigbrother_application::{
 use bigbrother_domain::{
     drive::DriveProviderKind, error::AppResult, import::LibraryFile, library::LibraryFileRole,
     media::MediaType, share::FileHash,
+};
+use bigbrother_infra::{
+    DatabaseConnection, repo::media_library::SeaOrmMediaLibraryRepository, test_support::fresh_db,
 };
 
 use super::{MediaDirsState, router};
@@ -119,14 +117,6 @@ impl FileStore for RecordingFileStore {
         self.removed_dirs.lock().unwrap().push(path.to_owned());
         Ok(())
     }
-}
-
-async fn fresh_db() -> DatabaseConnection {
-    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = sea_orm::Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
-    db
 }
 
 fn registered_drive(

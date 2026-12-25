@@ -3,17 +3,6 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tracing::{error, info};
 
 use crate::{
-    infrastructure::{
-        cache::Cache,
-        event::publisher::EventBusPublisher,
-        event_bus::EventBus,
-        integration_check::{
-            EmbyProbeConfig, IntegrationProbeSnapshot, LlmProbeConfig, NotificationNtfyProbeConfig,
-            NotificationProbeConfig, NotificationTelegramProbeConfig, RuntimeIntegrationProbe,
-            SourceSiteProbeConfig, TelegramProbeConfig,
-        },
-        repo::media_library::SeaOrmMediaLibraryRepository,
-    },
     interface::{
         config_coordinator::{ConfigCoordinator, ConfigReloadHandler, EditableSection},
         http,
@@ -42,6 +31,17 @@ use bigbrother_application::{
 };
 use bigbrother_clients as client;
 use bigbrother_domain::error::{AppError, AppResult};
+use bigbrother_infra::{
+    cache::Cache,
+    event::publisher::EventBusPublisher,
+    event_bus::EventBus,
+    integration_check::{
+        EmbyProbeConfig, IntegrationProbeSnapshot, LlmProbeConfig, NotificationNtfyProbeConfig,
+        NotificationProbeConfig, NotificationTelegramProbeConfig, RuntimeIntegrationProbe,
+        SourceSiteProbeConfig, TelegramProbeConfig,
+    },
+    repo::media_library::SeaOrmMediaLibraryRepository,
+};
 
 use super::{
     config::{NotificationProviderSettings, SourceSiteSettings},

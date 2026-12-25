@@ -2,29 +2,20 @@ use std::sync::Arc;
 
 use axum::{Router, body::to_bytes, http::StatusCode, response::Response};
 use chrono::{TimeZone, Utc};
-use sea_orm::{ConnectOptions, Database};
 use tower::ServiceExt;
 
-use crate::{
-    infrastructure::repo::import_record::SeaOrmImportRecordRepository,
-    migration::{Migrator, MigratorTrait},
-};
 use bigbrother_application::ports::{
     ImportRecordCreate, ImportRecordFinalize, ImportRecordRepo, ImportRecordRepository,
 };
 use bigbrother_domain::import_record::{
     EpisodeOutcome, ImportSourceKind, ImportStatus, RecordSummary, SummaryItem,
 };
+use bigbrother_infra::{
+    repo::import_record::SeaOrmImportRecordRepository,
+    test_support::{RawImportRecordInsert, fresh_db, insert_raw_import_record},
+};
 
 use super::*;
-
-async fn fresh_db() -> sea_orm::DatabaseConnection {
-    let mut options = ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = Database::connect(options).await.unwrap();
-    Migrator::up(&db, None).await.unwrap();
-    db
-}
 
 async fn fresh_repo() -> SeaOrmImportRecordRepository {
     SeaOrmImportRecordRepository::new(fresh_db().await)
@@ -406,9 +397,6 @@ fn tv_episode_summary_formats_mixed_outcomes() {
 
 #[tokio::test]
 async fn legacy_pan189_import_record_remains_readable_via_list_and_detail_apis() {
-    use crate::infrastructure::entity::model::import_record as import_record_model;
-    use sea_orm::{ActiveValue::Set, EntityTrait};
-
     let db = fresh_db().await;
     let created_at = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
     let finished_at = Utc.timestamp_opt(1_700_000_050, 0).unwrap();
@@ -425,22 +413,21 @@ async fn legacy_pan189_import_record_remains_readable_via_list_and_detail_apis()
         skipped_files: vec![],
     };
 
-    let inserted = import_record_model::Entity::insert(import_record_model::ActiveModel {
-        source_kind: Set("pan189".to_owned()),
-        source: Set("https://cloud.189.cn/t/legacy189".to_owned()),
-        status: Set(ImportStatus::Succeeded.as_str().to_owned()),
-        summary_json: Set(Some(serde_json::to_string(&summary).unwrap())),
-        error_kind: Set(None),
-        error_message: Set(None),
-        created_at: Set(created_at),
-        updated_at: Set(finished_at),
-        finished_at: Set(Some(finished_at)),
-        ..Default::default()
-    })
-    .exec(&db)
-    .await
-    .unwrap();
-    let id = inserted.last_insert_id;
+    let id = insert_raw_import_record(
+        &db,
+        RawImportRecordInsert {
+            source_kind: "pan189".to_owned(),
+            source: "https://cloud.189.cn/t/legacy189".to_owned(),
+            status: ImportStatus::Succeeded.as_str().to_owned(),
+            summary_json: Some(serde_json::to_string(&summary).unwrap()),
+            error_kind: None,
+            error_message: None,
+            created_at,
+            updated_at: finished_at,
+            finished_at: Some(finished_at),
+        },
+    )
+    .await;
 
     let repo = SeaOrmImportRecordRepository::new(db);
     repo.create(&ImportRecordCreate {

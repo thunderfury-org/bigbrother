@@ -173,17 +173,13 @@ fn threads_to_json(threads: Vec<CommunityThread>) -> CommunityThreadPageJson {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        infrastructure::repo::file_index::SeaOrmFileIndexRepository,
-        migration::{Migrator, MigratorTrait},
-    };
     use axum::body::to_bytes;
     use bigbrother_application::{
         file_index::index::FileIndexService,
         ports::{CommunityCatalog, CommunityCatalogHandle, CommunityThreadShares},
     };
     use bigbrother_domain::error::AppResult;
-    use sea_orm::{ConnectOptions, Database};
+    use bigbrother_infra::{repo::file_index::SeaOrmFileIndexRepository, test_support::fresh_db};
     use tower::ServiceExt;
 
     #[derive(Clone)]
@@ -211,14 +207,6 @@ mod tests {
         async fn share_urls_for_thread(&self, _tid: i64) -> AppResult<CommunityThreadShares> {
             unimplemented!()
         }
-    }
-
-    async fn fresh_db() -> sea_orm::DatabaseConnection {
-        let mut options = ConnectOptions::new("sqlite::memory:");
-        options.sqlx_logging(false);
-        let db = Database::connect(options).await.unwrap();
-        Migrator::up(&db, None).await.unwrap();
-        db
     }
 
     fn sample_thread() -> CommunityThread {

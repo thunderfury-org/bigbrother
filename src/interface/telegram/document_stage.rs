@@ -11,10 +11,8 @@ use teloxide::{net::Download, prelude::Requester};
 use tokio::io::AsyncWrite;
 use tracing::warn;
 
-use crate::infrastructure::error_conversions::{
-    map_teloxide_download_err, map_teloxide_request_err,
-};
 use bigbrother_domain::error::{AppError, AppResult};
+use bigbrother_infra::error_conversions::{map_teloxide_download_err, map_teloxide_request_err};
 
 pub(crate) const MAX_TELEGRAM_DOCUMENT_BYTES: u64 = 10 * 1024 * 1024;
 pub(crate) const DEFAULT_INGRESS_RETRY_DELAYS: &[Duration] =
