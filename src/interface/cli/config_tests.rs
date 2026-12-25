@@ -492,3 +492,206 @@ pan189:
     );
     assert!(config.get_drives().is_empty());
 }
+
+#[test]
+fn ntfy_notifications_parse_defaults_roundtrip_and_validate() {
+    let data_dir = TempConfigDir::new();
+    data_dir.write_config(
+        r#"
+notifications:
+  - id: ntfy-default
+    provider: ntfy
+    enabled: true
+    topic: bigbrother-alerts
+  - id: ntfy-custom
+    name: "自建 ntfy"
+    provider: ntfy
+    enabled: true
+    server_url: "https://example.com/ntfy/"
+    topic: media_ops
+    username: " ops "
+    password: " pw with space "
+    title: " 媒体通知 "
+    priority: 5
+    tags:
+      - " film "
+      - ""
+      - "   "
+      - "bell"
+  - id: ntfy-disabled
+    provider: ntfy
+    enabled: false
+    topic: ""
+"#,
+    );
+
+    let parsed = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
+    let notifications = parsed.get_notifications();
+    assert_eq!(notifications.len(), 3);
+
+    let default_cfg = notifications[0].ntfy().unwrap();
+    assert_eq!(default_cfg.server_url, "https://ntfy.sh");
+    assert_eq!(default_cfg.topic, "bigbrother-alerts");
+    assert_eq!(default_cfg.title, "BigBrother");
+    assert_eq!(default_cfg.priority, 3);
+    assert!(default_cfg.tags.is_empty());
+
+    let custom_cfg = notifications[1].ntfy().unwrap();
+    assert_eq!(custom_cfg.server_url, "https://example.com/ntfy");
+    assert_eq!(custom_cfg.username, "ops");
+    assert_eq!(custom_cfg.password, " pw with space ");
+    assert_eq!(custom_cfg.title, "媒体通知");
+    assert_eq!(custom_cfg.priority, 5);
+    assert_eq!(custom_cfg.tags, vec!["film".to_owned(), "bell".to_owned()]);
+
+    // Roundtrip serialization preserves ntfy settings cleanly
+    let serialized = serde_yaml::to_string(parsed.app_config()).unwrap();
+    let roundtripped = parse_app_config_yaml(&serialized).unwrap();
+    assert_eq!(
+        roundtripped.notifications,
+        parsed.app_config().notifications
+    );
+    assert!(
+        !format!("{custom_cfg:?}").contains("pw with space"),
+        "debug output leaked password"
+    );
+
+    let invalid_cases = [
+        (
+            "invalid scheme",
+            r#"
+notifications:
+  - id: n1
+    provider: ntfy
+    server_url: "ftp://example.com"
+    topic: ok
+"#,
+        ),
+        (
+            "slashes only url",
+            r#"
+notifications:
+  - id: n1
+    provider: ntfy
+    server_url: "///"
+    topic: ok
+"#,
+        ),
+        (
+            "enabled missing topic",
+            r#"
+notifications:
+  - id: n1
+    provider: ntfy
+    enabled: true
+    topic: "   "
+"#,
+        ),
+        (
+            "topic with slash",
+            r#"
+notifications:
+  - id: n1
+    provider: ntfy
+    enabled: false
+    topic: "a/b"
+"#,
+        ),
+        (
+            "topic with whitespace",
+            r#"
+notifications:
+  - id: n1
+    provider: ntfy
+    topic: "a b"
+"#,
+        ),
+        (
+            "topic with query",
+            r#"
+notifications:
+  - id: n1
+    provider: ntfy
+    topic: "a?b"
+"#,
+        ),
+        (
+            "topic with hash",
+            r#"
+notifications:
+  - id: n1
+    provider: ntfy
+    topic: "a#b"
+"#,
+        ),
+        (
+            "priority zero",
+            r#"
+notifications:
+  - id: n1
+    provider: ntfy
+    topic: ok
+    priority: 0
+"#,
+        ),
+        (
+            "priority six",
+            r#"
+notifications:
+  - id: n1
+    provider: ntfy
+    topic: ok
+    priority: 6
+"#,
+        ),
+        (
+            "priority negative",
+            r#"
+notifications:
+  - id: n1
+    provider: ntfy
+    topic: ok
+    priority: -1
+"#,
+        ),
+        (
+            "conflicting token and basic",
+            r#"
+notifications:
+  - id: n1
+    provider: ntfy
+    topic: ok
+    token: "tk_123"
+    username: "alice"
+    password: "pw"
+"#,
+        ),
+        (
+            "username without password",
+            r#"
+notifications:
+  - id: n1
+    provider: ntfy
+    topic: ok
+    username: "alice"
+"#,
+        ),
+        (
+            "password without username",
+            r#"
+notifications:
+  - id: n1
+    provider: ntfy
+    topic: ok
+    password: "pw"
+"#,
+        ),
+    ];
+
+    for (label, yaml) in invalid_cases {
+        assert!(
+            parse_app_config_yaml(yaml).is_err(),
+            "expected parse/validation failure for {label}"
+        );
+    }
+}

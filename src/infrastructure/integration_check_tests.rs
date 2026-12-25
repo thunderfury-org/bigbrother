@@ -663,3 +663,172 @@ async fn telegram_probe_covers_success_auth_failure_and_redaction() {
     assert!(!msg.contains(secret), "telegram token leaked: {msg}");
     assert!(msg.contains("[REDACTED]"));
 }
+
+#[tokio::test]
+async fn probe_ntfy_sends_low_priority_test_push_validates_config_and_redacts_errors() {
+    use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
+    use wiremock::matchers::{body_json, header};
+
+    let server = MockServer::start().await;
+    let token = "tk_probe_secret_42";
+    Mock::given(method("POST"))
+        .and(path("/ntfy"))
+        .and(header("authorization", format!("Bearer {token}").as_str()))
+        .and(body_json(serde_json::json!({
+            "topic": "media-test",
+            "title": "BigBrother 测试通知",
+            "message": "BigBrother ntfy 通知渠道连通性测试成功",
+            "priority": 2
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "probe-msg-1",
+            "topic": "media-test"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut snap = empty_snapshot();
+    snap.notifications.insert(
+        "ntfy-ok".to_owned(),
+        NotificationProbeConfig::Ntfy(NotificationNtfyProbeConfig {
+            server_url: format!("{}/ntfy/", server.uri()),
+            topic: "media-test".to_owned(),
+            token: token.to_owned(),
+            username: String::new(),
+            password: String::new(),
+        }),
+    );
+    snap.notifications.insert(
+        "ntfy-missing-topic".to_owned(),
+        NotificationProbeConfig::Ntfy(NotificationNtfyProbeConfig {
+            server_url: server.uri(),
+            topic: "   ".to_owned(),
+            ..Default::default()
+        }),
+    );
+    snap.notifications.insert(
+        "ntfy-bad-topic".to_owned(),
+        NotificationProbeConfig::Ntfy(NotificationNtfyProbeConfig {
+            server_url: server.uri(),
+            topic: "bad/topic".to_owned(),
+            ..Default::default()
+        }),
+    );
+    snap.notifications.insert(
+        "ntfy-bad-url".to_owned(),
+        NotificationProbeConfig::Ntfy(NotificationNtfyProbeConfig {
+            server_url: "ftp://invalid".to_owned(),
+            topic: "media-test".to_owned(),
+            ..Default::default()
+        }),
+    );
+    snap.notifications.insert(
+        "ntfy-conflict-auth".to_owned(),
+        NotificationProbeConfig::Ntfy(NotificationNtfyProbeConfig {
+            server_url: server.uri(),
+            topic: "media-test".to_owned(),
+            token: "tk".to_owned(),
+            username: "u".to_owned(),
+            password: "p".to_owned(),
+        }),
+    );
+    snap.notifications.insert(
+        "ntfy-incomplete-basic".to_owned(),
+        NotificationProbeConfig::Ntfy(NotificationNtfyProbeConfig {
+            server_url: server.uri(),
+            topic: "media-test".to_owned(),
+            username: "u".to_owned(),
+            ..Default::default()
+        }),
+    );
+
+    let ok = probe_with(snap.clone())
+        .probe(IntegrationTarget::NotificationChannel {
+            channel_id: "ntfy-ok".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(ok.message.contains("media-test"));
+    assert!(ok.message.contains("probe-msg-1"));
+    assert_eq!(
+        ok.details,
+        Some(IntegrationProbeDetails::Ntfy {
+            server_url: format!("{}/ntfy", server.uri()),
+            topic: "media-test".to_owned(),
+            message_id: Some("probe-msg-1".to_owned()),
+        })
+    );
+    server.verify().await;
+
+    for invalid_id in [
+        "ntfy-missing-topic",
+        "ntfy-bad-topic",
+        "ntfy-bad-url",
+        "ntfy-conflict-auth",
+        "ntfy-incomplete-basic",
+    ] {
+        let err = probe_with(snap.clone())
+            .probe(IntegrationTarget::NotificationChannel {
+                channel_id: invalid_id.to_owned(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidParameter(_)),
+            "{invalid_id}: {err}"
+        );
+    }
+
+    // 401 -> Unauthorized
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/ntfy"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("unauthorized"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let err_401 = probe_with(snap.clone())
+        .probe(IntegrationTarget::NotificationChannel {
+            channel_id: "ntfy-ok".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err_401, AppError::Unauthorized(_)));
+    server.verify().await;
+
+    // 500 echoing basic password and base64 -> ExternalService with redaction and no retry
+    let password = "probe-basic-password-777";
+    let b64 = BASE64_STANDARD.encode(format!("alice:{password}"));
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(500).set_body_string(format!(
+            "fail pw={password} b64={b64} Authorization: Basic {b64}"
+        )))
+        .expect(1)
+        .mount(&server)
+        .await;
+    snap.notifications.insert(
+        "ntfy-basic-err".to_owned(),
+        NotificationProbeConfig::Ntfy(NotificationNtfyProbeConfig {
+            server_url: server.uri(),
+            topic: "media-test".to_owned(),
+            token: String::new(),
+            username: "alice".to_owned(),
+            password: password.to_owned(),
+        }),
+    );
+    let err_500 = probe_with(snap)
+        .probe(IntegrationTarget::NotificationChannel {
+            channel_id: "ntfy-basic-err".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    let msg = err_500.to_string();
+    assert!(matches!(err_500, AppError::ExternalService(_, true)));
+    assert!(!msg.contains(password), "password leaked: {msg}");
+    assert!(!msg.contains(&b64), "base64 leaked: {msg}");
+    assert!(msg.contains("[REDACTED]"));
+    server.verify().await;
+}

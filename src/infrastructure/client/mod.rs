@@ -1,4 +1,5 @@
 pub mod emby;
+pub mod ntfy;
 pub mod openai;
 pub mod pan1;
 pub mod pan115;
@@ -39,8 +40,46 @@ pub(crate) fn sanitize_error_message(message: &str, secrets: &[&str]) -> String 
     redact_query_param_value(&mut sanitized, "refresh_ui");
     redact_query_param_value(&mut sanitized, "accesstoken");
     redact_query_param_value(&mut sanitized, "password");
+    redact_authorization_header(&mut sanitized);
     redact_telegram_bot_token(&mut sanitized);
     sanitized
+}
+
+pub(crate) fn redact_authorization_header(text: &mut String) {
+    let needle = b"authorization:";
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0usize;
+
+    while pos < bytes.len() {
+        let Some(rel_idx) = bytes[pos..]
+            .windows(needle.len())
+            .position(|w| w.eq_ignore_ascii_case(needle))
+        else {
+            out.push_str(&text[pos..]);
+            break;
+        };
+        let header_end = pos + rel_idx + needle.len();
+        out.push_str(&text[pos..header_end]);
+
+        let rest = &text[header_end..];
+        let ws_len = rest
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        out.push_str(&rest[..ws_len]);
+
+        let after_ws = &rest[ws_len..];
+        let val_end = after_ws
+            .find(['\r', '\n', ';', '"', '\'', '}', ']', ','])
+            .unwrap_or(after_ws.len());
+        if val_end > 0 {
+            out.push_str("[REDACTED]");
+        }
+        pos = header_end + ws_len + val_end;
+    }
+
+    *text = out;
 }
 
 pub(crate) fn redact_telegram_bot_token(text: &mut String) {

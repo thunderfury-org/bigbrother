@@ -5,6 +5,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::domain::drive::DriveProviderKind;
 use crate::error::{AppError, AppResult};
+use crate::infrastructure::client::ntfy::{
+    DEFAULT_NTFY_PRIORITY, DEFAULT_NTFY_SERVER_URL, DEFAULT_NTFY_TITLE, MAX_NTFY_PRIORITY,
+    MIN_NTFY_PRIORITY, is_valid_ntfy_topic, normalize_ntfy_tags, validate_ntfy_server_url,
+};
 
 pub(crate) const DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL: &str = "https://api.oplist.org";
 pub(crate) const DEFAULT_QUARK_TV_AUTH_SERVER_BASE_URL: &str =
@@ -569,6 +573,7 @@ impl Pan115ParserConfig {
 #[serde(rename_all = "snake_case")]
 pub enum NotificationProviderKind {
     Telegram,
+    Ntfy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -584,6 +589,14 @@ impl NotificationChannelConfig {
     pub fn telegram(&self) -> Option<&TelegramNotificationConfig> {
         match &self.settings {
             NotificationProviderSettings::Telegram(cfg) => Some(cfg),
+            _ => None,
+        }
+    }
+
+    pub fn ntfy(&self) -> Option<&NtfyNotificationConfig> {
+        match &self.settings {
+            NotificationProviderSettings::Ntfy(cfg) => Some(cfg),
+            _ => None,
         }
     }
 }
@@ -591,6 +604,7 @@ impl NotificationChannelConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotificationProviderSettings {
     Telegram(TelegramNotificationConfig),
+    Ntfy(NtfyNotificationConfig),
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -610,6 +624,73 @@ impl TelegramNotificationConfig {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct NtfyNotificationConfig {
+    pub server_url: String,
+    pub topic: String,
+    pub token: String,
+    pub username: String,
+    pub password: String,
+    pub title: String,
+    pub priority: u8,
+    pub tags: Vec<String>,
+}
+
+impl std::fmt::Debug for NtfyNotificationConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NtfyNotificationConfig")
+            .field("server_url", &self.server_url)
+            .field("topic", &self.topic)
+            .field(
+                "token",
+                &if self.token.trim().is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("username", &self.username)
+            .field(
+                "password",
+                &if self.password.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("title", &self.title)
+            .field("priority", &self.priority)
+            .field("tags", &self.tags)
+            .finish()
+    }
+}
+
+impl Default for NtfyNotificationConfig {
+    fn default() -> Self {
+        Self {
+            server_url: DEFAULT_NTFY_SERVER_URL.to_owned(),
+            topic: String::new(),
+            token: String::new(),
+            username: String::new(),
+            password: String::new(),
+            title: DEFAULT_NTFY_TITLE.to_owned(),
+            priority: DEFAULT_NTFY_PRIORITY,
+            tags: Vec::new(),
+        }
+    }
+}
+
+impl NtfyNotificationConfig {
+    pub fn effective_title(&self) -> &str {
+        let trimmed = self.title.trim();
+        if trimmed.is_empty() {
+            DEFAULT_NTFY_TITLE
+        } else {
+            trimmed
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 struct RawNotificationChannelConfig {
@@ -625,6 +706,22 @@ struct RawNotificationChannelConfig {
     chat_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     api_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    topic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    password: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tags: Option<Vec<String>>,
 }
 
 impl Default for RawNotificationChannelConfig {
@@ -638,6 +735,14 @@ impl Default for RawNotificationChannelConfig {
             bot_token: None,
             chat_id: None,
             api_url: None,
+            server_url: None,
+            topic: None,
+            token: None,
+            username: None,
+            password: None,
+            title: None,
+            priority: None,
+            tags: None,
         }
     }
 }
@@ -652,10 +757,7 @@ impl Serialize for NotificationChannelConfig {
             name: self.name.clone(),
             provider: Some(self.provider),
             enabled: self.enabled,
-            use_source_bot: None,
-            bot_token: None,
-            chat_id: None,
-            api_url: None,
+            ..Default::default()
         };
         match &self.settings {
             NotificationProviderSettings::Telegram(cfg) => {
@@ -663,6 +765,32 @@ impl Serialize for NotificationChannelConfig {
                 raw.bot_token = Some(cfg.bot_token.clone());
                 raw.chat_id = Some(cfg.chat_id);
                 raw.api_url = cfg.get_api_url().map(str::to_owned);
+            }
+            NotificationProviderSettings::Ntfy(cfg) => {
+                raw.server_url = Some(cfg.server_url.clone());
+                raw.topic = Some(cfg.topic.clone());
+                raw.token = if cfg.token.trim().is_empty() {
+                    None
+                } else {
+                    Some(cfg.token.clone())
+                };
+                raw.username = if cfg.username.trim().is_empty() {
+                    None
+                } else {
+                    Some(cfg.username.clone())
+                };
+                raw.password = if cfg.password.is_empty() {
+                    None
+                } else {
+                    Some(cfg.password.clone())
+                };
+                raw.title = Some(cfg.effective_title().to_owned());
+                raw.priority = Some(cfg.priority);
+                raw.tags = if cfg.tags.is_empty() {
+                    None
+                } else {
+                    Some(cfg.tags.clone())
+                };
             }
         }
         raw.serialize(serializer)
@@ -693,6 +821,36 @@ impl<'de> Deserialize<'de> for NotificationChannelConfig {
                     api_url: normalized_url(raw.api_url.as_deref()),
                 })
             }
+            NotificationProviderKind::Ntfy => {
+                let server_url = match raw.server_url.as_deref().map(str::trim) {
+                    None | Some("") => DEFAULT_NTFY_SERVER_URL.to_owned(),
+                    Some(non_empty) => {
+                        let stripped = non_empty.trim_end_matches('/');
+                        if stripped.is_empty() {
+                            non_empty.to_owned()
+                        } else {
+                            stripped.to_owned()
+                        }
+                    }
+                };
+                let title = raw
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(DEFAULT_NTFY_TITLE)
+                    .to_owned();
+                NotificationProviderSettings::Ntfy(NtfyNotificationConfig {
+                    server_url,
+                    topic: raw.topic.unwrap_or_default().trim().to_owned(),
+                    token: raw.token.unwrap_or_default().trim().to_owned(),
+                    username: raw.username.unwrap_or_default().trim().to_owned(),
+                    password: raw.password.unwrap_or_default(),
+                    title,
+                    priority: raw.priority.unwrap_or(DEFAULT_NTFY_PRIORITY),
+                    tags: normalize_ntfy_tags(raw.tags.unwrap_or_default()),
+                })
+            }
         };
 
         Ok(Self {
@@ -721,6 +879,43 @@ pub(crate) fn validate_notifications_config(
                 "duplicate channel id '{}' in notifications config",
                 channel.id
             ));
+        }
+        if let NotificationProviderSettings::Ntfy(cfg) = &channel.settings {
+            validate_ntfy_server_url(&cfg.server_url)
+                .map_err(|msg| format!("notifications[{idx}].server_url is invalid: {msg}"))?;
+            let topic = cfg.topic.trim();
+            if channel.enabled && topic.is_empty() {
+                return Err(format!(
+                    "notifications[{idx}] ('{}') is enabled but ntfy topic is empty",
+                    channel.id
+                ));
+            }
+            if !topic.is_empty() && !is_valid_ntfy_topic(topic) {
+                return Err(format!(
+                    "notifications[{idx}].topic '{topic}' is invalid (must not contain whitespace, '/', '?', or '#')"
+                ));
+            }
+            if !(MIN_NTFY_PRIORITY..=MAX_NTFY_PRIORITY).contains(&cfg.priority) {
+                return Err(format!(
+                    "notifications[{idx}].priority {} is out of range ({MIN_NTFY_PRIORITY}..={MAX_NTFY_PRIORITY})",
+                    cfg.priority
+                ));
+            }
+            let has_token = !cfg.token.trim().is_empty();
+            let has_username = !cfg.username.trim().is_empty();
+            let has_password = !cfg.password.is_empty();
+            if has_token && (has_username || has_password) {
+                return Err(format!(
+                    "notifications[{idx}] ('{}') has conflicting auth settings: token cannot be combined with username/password",
+                    channel.id
+                ));
+            }
+            if has_username != has_password {
+                return Err(format!(
+                    "notifications[{idx}] ('{}') has incomplete basic auth: both username and password must be set",
+                    channel.id
+                ));
+            }
         }
     }
     Ok(())

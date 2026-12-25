@@ -1643,4 +1643,217 @@ describe('SettingsPage refresh concurrency locking', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(window.location.search).toBe('');
   });
+
+  test('supports creating, editing, auth switching, testing, and deleting ntfy notification channels', async () => {
+    let currentConfig = makeConfigResponse();
+    const createdPayloads: unknown[] = [];
+    const updatedPayloads: unknown[] = [];
+    const deletedIds: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (url === '/api/config' && method === 'GET') {
+        return jsonResponse(currentConfig);
+      }
+      if (url === '/api/drives/pan123-main/auth' && method === 'GET') {
+        return jsonResponse({
+          credentials_configured: true,
+          status: 'authorized',
+          expires_at: '2027-01-01T00:00:00Z',
+          has_refresh_token: true,
+          has_cookie: false,
+          last_check: null,
+        } satisfies DriveAuthStatus);
+      }
+      if (url === '/api/notifications' && method === 'POST') {
+        const payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        createdPayloads.push(payload);
+        currentConfig = {
+          ...currentConfig,
+          sections: {
+            ...currentConfig.sections,
+            notifications: [
+              ...currentConfig.sections.notifications,
+              {
+                id: String(payload.id),
+                name: String(payload.name),
+                provider: 'ntfy',
+                enabled: Boolean(payload.enabled),
+                server_url: String(payload.server_url || 'https://ntfy.sh'),
+                topic: String(payload.topic ?? ''),
+                token: {
+                  configured:
+                    Boolean(payload.token && (payload.token as { action?: string }).action === 'set'),
+                  preview:
+                    payload.token && (payload.token as { action?: string }).action === 'set'
+                      ? 'tk_n...test'
+                      : null,
+                },
+                username: String(payload.username ?? ''),
+                password: {
+                  configured:
+                    Boolean(
+                      payload.password && (payload.password as { action?: string }).action === 'set',
+                    ),
+                  preview: null,
+                },
+                title: String(payload.title || 'BigBrother'),
+                priority: Number(payload.priority ?? 3),
+                tags: Array.isArray(payload.tags) ? (payload.tags as string[]) : [],
+              },
+            ],
+          },
+        };
+        return jsonResponse(currentConfig, 201);
+      }
+      if (url === '/api/notifications/ntfy-main' && method === 'PUT') {
+        const payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        updatedPayloads.push(payload);
+        currentConfig = {
+          ...currentConfig,
+          sections: {
+            ...currentConfig.sections,
+            notifications: currentConfig.sections.notifications.map((ch) =>
+              ch.id === 'ntfy-main'
+                ? {
+                    id: 'ntfy-main',
+                    name: String(payload.name),
+                    provider: 'ntfy',
+                    enabled: Boolean(payload.enabled),
+                    server_url: String(payload.server_url || 'https://ntfy.sh'),
+                    topic: String(payload.topic ?? ''),
+                    token: { configured: false, preview: null },
+                    username: String(payload.username ?? ''),
+                    password: { configured: true, preview: null },
+                    title: String(payload.title || 'BigBrother'),
+                    priority: Number(payload.priority ?? 3),
+                    tags: Array.isArray(payload.tags) ? (payload.tags as string[]) : [],
+                  }
+                : ch,
+            ),
+          },
+        };
+        return jsonResponse(currentConfig);
+      }
+      if (url === '/api/notifications/ntfy-main/test' && method === 'POST') {
+        return jsonResponse({
+          target: 'notification:ntfy-main',
+          ok: true,
+          checked_at: '2026-12-25T03:00:00Z',
+          message: 'ntfy 测试推送已发送至主题「media-alerts」（消息 ID: ntfy-msg-1）',
+          details: {
+            kind: 'ntfy',
+            server_url: 'https://ntfy.example.com/app',
+            topic: 'media-alerts',
+            message_id: 'ntfy-msg-1',
+          },
+          error: null,
+        });
+      }
+      if (url === '/api/notifications/ntfy-main' && method === 'DELETE') {
+        deletedIds.push('ntfy-main');
+        currentConfig = {
+          ...currentConfig,
+          sections: {
+            ...currentConfig.sections,
+            notifications: currentConfig.sections.notifications.filter((ch) => ch.id !== 'ntfy-main'),
+          },
+        };
+        return jsonResponse(currentConfig);
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    }) as typeof fetch;
+
+    render(SettingsPage);
+    await screen.findByLabelText('Web 控制台状态');
+    await fireEvent.click(screen.getByRole('tab', { name: /通知渠道/ }));
+
+    // Toolbar copy reflects both Telegram and ntfy
+    expect(screen.getByText(/支持 Telegram 与 ntfy 多渠道并行发送/)).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('button', { name: '添加通知渠道' }));
+    const createForm = await screen.findByRole('form', { name: '添加通知渠道' });
+
+    await fireEvent.change(within(createForm).getByLabelText('通知类型'), {
+      target: { value: 'ntfy' },
+    });
+    expect((within(createForm).getByLabelText('渠道 ID') as HTMLInputElement).value).toBe('ntfy-main');
+    expect((within(createForm).getByLabelText('渠道名称') as HTMLInputElement).value).toBe('ntfy 通知');
+
+    // Submit empty topic shows client-side field validation (summary banner + field error)
+    await fireEvent.click(within(createForm).getByRole('button', { name: '确认添加' }));
+    expect(within(createForm).getAllByText('启用 ntfy 通知渠道时目标主题不能为空')).toHaveLength(2);
+
+    await fireEvent.input(within(createForm).getByLabelText('目标主题'), {
+      target: { value: 'media-alerts' },
+    });
+    await fireEvent.input(within(createForm).getByLabelText('服务地址'), {
+      target: { value: 'https://ntfy.example.com/app' },
+    });
+    await fireEvent.click(within(createForm).getByRole('radio', { name: 'Access Token' }));
+    await fireEvent.input(within(createForm).getByLabelText('Access Token'), {
+      target: { value: 'tk_ntfy_test_1234' },
+    });
+    await fireEvent.input(within(createForm).getByLabelText('默认标签'), {
+      target: { value: 'media, done' },
+    });
+    await fireEvent.change(within(createForm).getByLabelText('推送优先级'), {
+      target: { value: '4' },
+    });
+    await fireEvent.click(within(createForm).getByRole('button', { name: '确认添加' }));
+
+    const ntfyForm = await screen.findByRole('form', { name: 'ntfy 通知' });
+    expect(createdPayloads[0]).toMatchObject({
+      id: 'ntfy-main',
+      name: 'ntfy 通知',
+      provider: 'ntfy',
+      server_url: 'https://ntfy.example.com/app',
+      topic: 'media-alerts',
+      token: { action: 'set', value: 'tk_ntfy_test_1234' },
+      username: '',
+      password: { action: 'clear' },
+      priority: 4,
+      tags: ['media', 'done'],
+    });
+
+    // Clear push-side-effect notice is displayed on ntfy card
+    expect(
+      within(ntfyForm).getByText(/测试连接」会向已保存的 ntfy 主题实际发送一条低优先级测试推送/),
+    ).toBeTruthy();
+
+    // Test connectivity shows structured message_id detail chip
+    await fireEvent.click(within(ntfyForm).getByRole('button', { name: '测试连接' }));
+    await waitFor(() => {
+      expect(within(ntfyForm).getByText('消息 ID: ntfy-msg-1')).toBeTruthy();
+    });
+
+    // Switch auth mode to Basic Auth and save
+    await fireEvent.click(within(ntfyForm).getByRole('radio', { name: '用户名密码' }));
+    await fireEvent.input(within(ntfyForm).getByLabelText('用户名'), {
+      target: { value: 'ops' },
+    });
+    await fireEvent.input(within(ntfyForm).getByLabelText('密码'), {
+      target: { value: 'pw-ntfy-secret' },
+    });
+    await fireEvent.click(within(ntfyForm).getByRole('button', { name: '保存更改' }));
+    await waitFor(() => {
+      expect(updatedPayloads[0]).toMatchObject({
+        provider: 'ntfy',
+        token: { action: 'clear' },
+        username: 'ops',
+        password: { action: 'set', value: 'pw-ntfy-secret' },
+      });
+    });
+
+    // Delete channel
+    await fireEvent.click(within(ntfyForm).getByRole('button', { name: '删除' }));
+    const deleteDialog = await screen.findByRole('alertdialog');
+    await fireEvent.click(within(deleteDialog).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(deletedIds).toEqual(['ntfy-main']);
+      expect(screen.queryByRole('form', { name: 'ntfy 通知' })).toBeNull();
+    });
+  });
 });

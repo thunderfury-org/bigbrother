@@ -16,6 +16,7 @@
   interface TestActionConfig {
     testing: boolean;
     onTest: () => void;
+    title?: string;
   }
 
   interface Props {
@@ -124,7 +125,9 @@
                 type="button"
                 class="btn btn-ghost btn-sm"
                 disabled={testDisabled}
-                title={dirty ? '请先保存更改后再测试已保存配置' : '针对当前已保存配置执行只读连通性测试'}
+                title={dirty
+                  ? '请先保存更改后再测试已保存配置'
+                  : (testAction.title ?? '针对当前已保存配置执行只读连通性测试')}
                 onclick={testAction.onTest}
               >
                 <CheckCircle2 size={14} />

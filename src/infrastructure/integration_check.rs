@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, fmt, sync::Arc, time::Duration};
 
 use crate::{
     application::ports::{
@@ -6,7 +6,10 @@ use crate::{
     },
     error::{AppError, AppResult},
     infrastructure::{
-        client::{self, RequestError},
+        client::{
+            self, RequestError,
+            ntfy::{NtfyAuth, NtfyPublishRequest, is_valid_ntfy_topic, validate_ntfy_server_url},
+        },
         community::parse,
     },
 };
@@ -38,6 +41,41 @@ pub struct NotificationTelegramProbeConfig {
     pub chat_id: i64,
 }
 
+#[derive(Clone, Default)]
+pub struct NotificationNtfyProbeConfig {
+    pub server_url: String,
+    pub topic: String,
+    pub token: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl fmt::Debug for NotificationNtfyProbeConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NotificationNtfyProbeConfig")
+            .field("server_url", &self.server_url)
+            .field("topic", &self.topic)
+            .field(
+                "token",
+                &if self.token.trim().is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("username", &self.username)
+            .field(
+                "password",
+                &if self.password.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .finish()
+    }
+}
+
 #[derive(Clone)]
 pub enum SourceSiteProbeConfig {
     Pan1(client::pan1::Client),
@@ -46,6 +84,7 @@ pub enum SourceSiteProbeConfig {
 #[derive(Clone)]
 pub enum NotificationProbeConfig {
     Telegram(NotificationTelegramProbeConfig),
+    Ntfy(NotificationNtfyProbeConfig),
 }
 
 #[derive(Clone)]
@@ -94,6 +133,7 @@ impl IntegrationProbe for RuntimeIntegrationProbe {
                 };
                 match channel {
                     NotificationProbeConfig::Telegram(tg) => probe_notification_telegram(tg).await,
+                    NotificationProbeConfig::Ntfy(ntfy) => probe_notification_ntfy(ntfy).await,
                 }
             }
             IntegrationTarget::Tmdb => probe_tmdb(snapshot.tmdb).await,
@@ -345,6 +385,81 @@ async fn probe_notification_telegram(
         None => format!("{}，目标 Chat ID: {}", result.message, chat.id),
     };
     Ok(result)
+}
+
+async fn probe_notification_ntfy(
+    cfg: NotificationNtfyProbeConfig,
+) -> AppResult<IntegrationProbeSuccess> {
+    let server_url = validate_ntfy_server_url(&cfg.server_url)
+        .map_err(|msg| AppError::InvalidParameter(format!("{msg}，请先修正并保存配置")))?;
+    let topic = cfg.topic.trim();
+    if topic.is_empty() {
+        return Err(AppError::InvalidParameter(
+            "未完整配置 ntfy 通知渠道（缺少：目标主题 topic），请先配置并保存".to_owned(),
+        ));
+    }
+    if !is_valid_ntfy_topic(topic) {
+        return Err(AppError::InvalidParameter(
+            "ntfy 目标主题格式非法，不能包含空白字符或 /、?、# 分隔符".to_owned(),
+        ));
+    }
+
+    let has_token = !cfg.token.trim().is_empty();
+    let has_username = !cfg.username.trim().is_empty();
+    let has_password = !cfg.password.is_empty();
+    let auth = if has_token && (has_username || has_password) {
+        return Err(AppError::InvalidParameter(
+            "ntfy 鉴权配置冲突：Access Token 与用户名密码不能同时配置".to_owned(),
+        ));
+    } else if has_username != has_password {
+        return Err(AppError::InvalidParameter(
+            "ntfy Basic Auth 配置不完整：请同时填写用户名和密码".to_owned(),
+        ));
+    } else if has_token {
+        NtfyAuth::Bearer(cfg.token.trim().to_owned())
+    } else if has_username && has_password {
+        NtfyAuth::Basic {
+            username: cfg.username.trim().to_owned(),
+            password: cfg.password.clone(),
+        }
+    } else {
+        NtfyAuth::None
+    };
+
+    let response = client::ntfy::probe_publish(
+        &server_url,
+        &auth,
+        &NtfyPublishRequest {
+            topic: topic.to_owned(),
+            message: "BigBrother ntfy 通知渠道连通性测试成功".to_owned(),
+            title: Some("BigBrother 测试通知".to_owned()),
+            priority: Some(2),
+            tags: Vec::new(),
+        },
+    )
+    .await
+    .map_err(|err| {
+        map_probe_error(
+            "ntfy",
+            |msg| client::ntfy::redact_ntfy_secrets(msg, &auth),
+            err,
+        )
+    })?;
+
+    let message_id = clean_opt(response.id);
+    let message = match message_id.as_deref() {
+        Some(id) => format!("ntfy 测试推送已发送至主题「{topic}」（消息 ID: {id}）"),
+        None => format!("ntfy 测试推送已发送至主题「{topic}」"),
+    };
+
+    Ok(IntegrationProbeSuccess {
+        message,
+        details: Some(IntegrationProbeDetails::Ntfy {
+            server_url,
+            topic: topic.to_owned(),
+            message_id,
+        }),
+    })
 }
 
 async fn probe_telegram(cfg: TelegramProbeConfig) -> AppResult<IntegrationProbeSuccess> {

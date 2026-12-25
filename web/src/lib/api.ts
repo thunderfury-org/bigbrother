@@ -872,7 +872,7 @@ export interface SourcesConfigView {
   parsers: SourceParsersConfigView;
 }
 
-export type NotificationProviderKind = 'telegram';
+export type NotificationProviderKind = 'telegram' | 'ntfy';
 
 export interface TelegramNotificationChannelView {
   id: string;
@@ -885,7 +885,24 @@ export interface TelegramNotificationChannelView {
   api_url: string | null;
 }
 
-export type NotificationChannelView = TelegramNotificationChannelView;
+export interface NtfyNotificationChannelView {
+  id: string;
+  name: string;
+  enabled: boolean;
+  provider: 'ntfy';
+  server_url: string;
+  topic: string;
+  token: SecretStatus;
+  username: string;
+  password: SecretStatus;
+  title: string;
+  priority: number;
+  tags: string[];
+}
+
+export type NotificationChannelView =
+  | TelegramNotificationChannelView
+  | NtfyNotificationChannelView;
 
 export interface NotificationListResponse {
   notifications: NotificationChannelView[];
@@ -900,6 +917,14 @@ export interface NotificationChannelPatch {
   bot_token?: SecretUpdate;
   chat_id?: number;
   api_url?: string | null;
+  server_url?: string;
+  topic?: string;
+  token?: SecretUpdate;
+  username?: string;
+  password?: SecretUpdate;
+  title?: string;
+  priority?: number;
+  tags?: string[];
 }
 
 export interface TmdbConfigView {
@@ -1356,6 +1381,12 @@ export type IntegrationProbeDetails =
       bot_id: number;
       username?: string;
       first_name: string;
+    }
+  | {
+      kind: 'ntfy';
+      server_url: string;
+      topic: string;
+      message_id?: string;
     };
 
 export interface IntegrationCheckResult {

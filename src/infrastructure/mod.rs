@@ -11,6 +11,7 @@ pub mod fs;
 pub mod import;
 pub mod integration_check;
 pub mod library_update;
+pub mod ntfy;
 pub mod repo;
 pub mod share;
 pub mod telegram;

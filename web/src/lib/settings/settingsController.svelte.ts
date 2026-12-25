@@ -68,6 +68,7 @@ import {
   validateNewDriveId,
   validateNewNotificationId,
   validateNewSiteId,
+  validateNotificationDraftClient,
   type DriveAuthMap,
   type DriveAuthSlot,
   type DriveDraft,
@@ -1115,18 +1116,23 @@ export function createSettingsController() {
     const draft = drafts.notifications.find((c) => c.channel_id === channelId);
     if (!draft) return;
 
-    const chatRes = parseIntegerValue(draft.chat_id, 'Chat ID');
-    if ('error' in chatRes) {
-      notificationErrors = { ...notificationErrors, [channelId]: chatRes.error };
+    const validation = validateNotificationDraftClient(draft);
+    const errorMessages = Object.values(validation.fieldErrors);
+    if (errorMessages.length > 0) {
+      notificationErrors = { ...notificationErrors, [channelId]: errorMessages.join('；') };
       notificationFieldErrors = {
         ...notificationFieldErrors,
-        [channelId]: { chat_id: chatRes.error },
+        [channelId]: validation.fieldErrors,
       };
       return;
     }
 
     const label = draft.name.trim() || channelId;
-    const payload = buildNotificationPatchFromDraft(draft, false, chatRes.value);
+    const payload = buildNotificationPatchFromDraft(
+      draft,
+      false,
+      draft.provider === 'telegram' ? validation.parsedChatId : validation.parsedPriority,
+    );
     savingNotifications = { ...savingNotifications, [channelId]: true };
     clearNotificationErrors(channelId);
     try {
@@ -1173,18 +1179,22 @@ export function createSettingsController() {
     const draft = createNotificationDraft;
     const existingIds = config?.sections.notifications.map((c) => c.id) ?? [];
     const idError = validateNewNotificationId(draft.channel_id, existingIds);
-    const chatRes = parseIntegerValue(draft.chat_id, 'Chat ID');
-    if (idError || 'error' in chatRes) {
-      const nextFields: Record<string, string> = {};
-      if (idError) nextFields.id = idError;
-      if ('error' in chatRes) nextFields.chat_id = chatRes.error;
+    const validation = validateNotificationDraftClient(draft);
+    const nextFields: Record<string, string> = { ...validation.fieldErrors };
+    if (idError) nextFields.id = idError;
+    const errorMessages = Object.values(nextFields);
+    if (errorMessages.length > 0) {
       createNotificationFieldErrors = nextFields;
-      createNotificationError = idError || ('error' in chatRes ? chatRes.error : '');
+      createNotificationError = errorMessages.join('；');
       return;
     }
 
     const label = draft.name.trim() || draft.channel_id.trim();
-    const payload = buildNotificationPatchFromDraft(draft, true, chatRes.value);
+    const payload = buildNotificationPatchFromDraft(
+      draft,
+      true,
+      draft.provider === 'telegram' ? validation.parsedChatId : validation.parsedPriority,
+    );
     creatingNotification = true;
     createNotificationError = '';
     createNotificationFieldErrors = {};

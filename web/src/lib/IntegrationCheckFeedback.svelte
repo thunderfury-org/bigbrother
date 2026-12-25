@@ -6,9 +6,11 @@
   let {
     testing = false,
     result = null,
+    testingHint = '仅执行只读探测，不会产生写入或发帖操作。',
   }: {
     testing?: boolean;
     result?: IntegrationCheckResult | null;
+    testingHint?: string;
   } = $props();
 
   const detailChips = $derived(formatIntegrationCheckDetails(result?.details));
@@ -22,7 +24,7 @@
         <strong>正在测试已保存配置的连通性…</strong>
       </span>
     </div>
-    <p class="check-msg">仅执行只读探测，不会产生写入或发帖操作。</p>
+    <p class="check-msg">{testingHint}</p>
   </div>
 {:else if result}
   <div

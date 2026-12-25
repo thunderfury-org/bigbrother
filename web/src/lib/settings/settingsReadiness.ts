@@ -42,7 +42,7 @@ export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
     id: 'notifications',
     label: '通知渠道',
     sublabel: '多渠道推送与异步通知',
-    description: '配置导入完成与系统异步通知推送渠道，支持复用消息源机器人或独立配置',
+    description: '配置导入完成与系统异步通知推送渠道，支持多个 Telegram 与 ntfy 渠道并行发送',
     sections: ['notifications'],
   },
   {

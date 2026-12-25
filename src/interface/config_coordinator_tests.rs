@@ -169,3 +169,123 @@ async fn reload_handler_receives_previous_and_current_and_read_view_does_not_ove
 
     let _ = fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn ntfy_channel_crud_applies_tristate_secrets_and_auth_switch_without_restart() {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "bigbrother-coordinator-ntfy-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(dir.join("config")).unwrap();
+    let config_path = dir.join("config/config.yaml");
+    fs::write(&config_path, "").unwrap();
+
+    let coordinator = ConfigCoordinator::new(config_path.clone(), AppConfig::default());
+
+    let created = coordinator
+        .create_notification(serde_json::json!({
+            "id": "ntfy-main",
+            "name": "主 ntfy",
+            "provider": "ntfy",
+            "enabled": true,
+            "server_url": "",
+            "topic": "media-alerts",
+            "token": { "action": "set", "value": "tk_secret_token_999" },
+            "title": "",
+            "priority": 4,
+            "tags": [" bell ", "", "media"]
+        }))
+        .await
+        .unwrap();
+    assert!(created.pending_restart_sections.is_empty());
+    let created_json = serde_json::to_value(&created).unwrap();
+    let ch = &created_json["sections"]["notifications"][0];
+    assert_eq!(ch["provider"], "ntfy");
+    assert_eq!(ch["server_url"], "https://ntfy.sh");
+    assert_eq!(ch["title"], "BigBrother");
+    assert_eq!(ch["priority"], 4);
+    assert_eq!(ch["tags"], serde_json::json!(["bell", "media"]));
+    assert_eq!(ch["token"]["configured"], true);
+    assert_eq!(ch["token"]["preview"], "tk_s..._999");
+    assert_eq!(ch["password"]["configured"], false);
+    assert!(ch["password"]["preview"].is_null());
+
+    // Switch from Bearer token to Basic Auth by clearing token and setting username + password
+    let updated = coordinator
+        .update_notification(
+            "ntfy-main",
+            serde_json::json!({
+                "name": "Basic ntfy",
+                "provider": "ntfy",
+                "enabled": true,
+                "server_url": "https://ntfy.example.com/sub/",
+                "topic": "media-ops",
+                "token": { "action": "clear" },
+                "username": "ops",
+                "password": { "action": "set", "value": " pw-secret " },
+                "priority": 2
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(updated.pending_restart_sections.is_empty());
+    let updated_json = serde_json::to_value(&updated).unwrap();
+    let ch = &updated_json["sections"]["notifications"][0];
+    assert_eq!(ch["server_url"], "https://ntfy.example.com/sub");
+    assert_eq!(ch["token"]["configured"], false);
+    assert!(ch["token"]["preview"].is_null());
+    assert_eq!(ch["username"], "ops");
+    assert_eq!(ch["password"]["configured"], true);
+    assert!(ch["password"]["preview"].is_null());
+    assert_eq!(
+        coordinator.current_config().notifications[0]
+            .ntfy()
+            .unwrap()
+            .password,
+        " pw-secret "
+    );
+
+    // Keep password across non-secret update
+    coordinator
+        .update_notification(
+            "ntfy-main",
+            serde_json::json!({
+                "name": "Basic ntfy v2",
+                "provider": "ntfy",
+                "password": { "action": "keep" }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        coordinator.current_config().notifications[0]
+            .ntfy()
+            .unwrap()
+            .password,
+        " pw-secret "
+    );
+
+    // Switch to no auth
+    let cleared = coordinator
+        .update_notification(
+            "ntfy-main",
+            serde_json::json!({
+                "name": "Open ntfy",
+                "provider": "ntfy",
+                "username": "",
+                "password": { "action": "clear" }
+            }),
+        )
+        .await
+        .unwrap();
+    let cleared_json = serde_json::to_value(&cleared).unwrap();
+    assert_eq!(
+        cleared_json["sections"]["notifications"][0]["password"]["configured"],
+        false
+    );
+    assert_eq!(cleared_json["sections"]["notifications"][0]["username"], "");
+
+    let _ = fs::remove_dir_all(dir);
+}
