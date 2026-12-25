@@ -1,0 +1,26 @@
+[package]
+name = "bigbrother-telegram"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bigbrother-application.workspace = true
+bigbrother-config.workspace = true
+bigbrother-domain.workspace = true
+async-trait.workspace = true
+hex.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+teloxide.workspace = true
+tokio = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+bigbrother-application = { workspace = true, features = ["test-support"] }
+bigbrother-domain = { workspace = true, features = ["test-support"] }
+chrono.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+wiremock.workspace = true

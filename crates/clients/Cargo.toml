@@ -1,0 +1,36 @@
+[package]
+name = "bigbrother-clients"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = []
+test-support = []
+
+[dependencies]
+base64.workspace = true
+futures.workspace = true
+hex.workspace = true
+reqwest = { workspace = true, features = [
+  "rustls",
+  "json",
+  "query",
+  "form",
+  "stream",
+  "gzip",
+  "deflate",
+  "brotli",
+] }
+reqwest-middleware = { version = "0.5", features = ["query", "form", "json"] }
+reqwest-retry = "0.9"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["formatting", "parsing"] }
+tokio = { workspace = true, features = ["full"] }
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true

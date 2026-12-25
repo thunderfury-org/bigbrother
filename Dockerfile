@@ -16,8 +16,9 @@ RUN apk add --no-cache musl-dev gcc g++ make cmake perl
 WORKDIR /app
 
 FROM chef AS planner
-COPY Cargo.toml Cargo.lock build.rs ./
+COPY Cargo.toml Cargo.lock ./
 COPY .cargo ./.cargo
+COPY crates ./crates
 COPY src ./src
 RUN cargo chef prepare --recipe-path recipe.json
 
@@ -27,8 +28,9 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharin
     --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
     cargo chef cook --release --recipe-path recipe.json
 
-COPY Cargo.toml Cargo.lock build.rs ./
+COPY Cargo.toml Cargo.lock ./
 COPY .cargo ./.cargo
+COPY crates ./crates
 COPY src ./src
 COPY --from=web-builder /web/dist /app/web/dist
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \

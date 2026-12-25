@@ -1,68 +1,78 @@
 [package]
 name = "bigbrother"
+version.workspace = true
+edition.workspace = true
+
+[workspace]
+members = [".", "crates/*"]
+resolver = "3"
+
+[workspace.package]
 version = "0.8.2"
 edition = "2024"
 
-[profile.release]
-lto = "thin"
-codegen-units = 1
-strip = true
-
-[dependencies]
-axum = "0.8"
-tower = "0"
+[workspace.dependencies]
+bigbrother-application = { path = "crates/application" }
+bigbrother-clients = { path = "crates/clients" }
+bigbrother-config = { path = "crates/config" }
+bigbrother-domain = { path = "crates/domain" }
+bigbrother-http = { path = "crates/http" }
+bigbrother-infra = { path = "crates/infra" }
+bigbrother-telegram = { path = "crates/telegram" }
+bigbrother-web-assets = { path = "crates/web-assets" }
+async-trait = "0.1"
+base64 = "0.23"
+chrono = "0.4"
+futures = "0.3"
+hex = "0.4"
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+regex = "1"
+reqwest = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0"
-tokio = { version = "1", features = ["full"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["time", "local-time"] }
-tracing-appender = "0.2"
-trace_id = { version = "0.1", features = ["axum"] }
-backtrace = "0.3"
-clap = { version = "4.5", features = ["derive"] }
-time = { version = "0.3", features = ["serde"] }
-reqwest = { version = "0.13", features = [
-  "rustls",
-  "json",
-  "query",
-  "form",
-  "stream",
-  "gzip",
-  "deflate",
-  "brotli",
-], default-features = false }
-reqwest-middleware = { version = "0.5", features = ["query", "form", "json"] }
-reqwest-retry = "0.9"
-url = "2"
-thiserror = "2"
-regex = "1"
-lingua = { version = "1.7", default-features = false, features = [
-  "english",
-  "chinese",
-  "japanese",
-] }
-teloxide = { version = "0.17", default-features = false, features = [
-  "ctrlc_handler",
-  "rustls",
-] }
-futures = "0.3"
-async-trait = "0.1"
-sea-orm = { version = "2.0", features = [
-  "sqlx-sqlite",
-  "runtime-tokio-rustls",
-  "macros",
-] }
-sea-orm-migration = { version = "2.0", features = [
-  "sqlx-sqlite",
-  "runtime-tokio-rustls",
-] }
-chrono = { version = "0.4", features = ["serde"] }
-base64 = "0.23"
-hex = "0.4"
 sha2 = "0.11"
-rust-embed = { version = "8", features = ["debug-embed", "mime-guess"] }
-qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+teloxide = { version = "0.17", default-features = false, features = ["rustls"] }
+thiserror = "2"
+time = { version = "0.3", features = ["serde"] }
+tokio = "1"
+tower = "0"
+tracing = "0.1"
+url = "2"
+wiremock = "0.6"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[dependencies]
+bigbrother-application.workspace = true
+bigbrother-clients.workspace = true
+bigbrother-config.workspace = true
+bigbrother-domain.workspace = true
+bigbrother-http.workspace = true
+bigbrother-infra.workspace = true
+bigbrother-telegram.workspace = true
+async-trait.workspace = true
+backtrace = "0.3"
+base64.workspace = true
+clap = { version = "4.5", features = ["derive"] }
+futures.workspace = true
+qrcode.workspace = true
+serde_json.workspace = true
+teloxide = { workspace = true, features = ["ctrlc_handler"] }
+time.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tracing.workspace = true
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["time", "local-time"] }
+url.workspace = true
 
 [dev-dependencies]
-wiremock = "0.6"
+bigbrother-application = { workspace = true, features = ["test-support"] }
+bigbrother-clients = { workspace = true, features = ["test-support"] }
+bigbrother-domain = { workspace = true, features = ["test-support"] }
+bigbrother-infra = { workspace = true, features = ["test-support"] }
+chrono = { workspace = true, features = ["serde"] }
+reqwest = { workspace = true, features = ["rustls", "json"] }
+wiremock.workspace = true

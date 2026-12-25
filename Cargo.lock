@@ -524,37 +524,171 @@ name = "bigbrother"
 version = "0.8.2"
 dependencies = [
  "async-trait",
- "axum",
  "backtrace",
  "base64 0.23.1",
+ "bigbrother-application",
+ "bigbrother-clients",
+ "bigbrother-config",
+ "bigbrother-domain",
+ "bigbrother-http",
+ "bigbrother-infra",
+ "bigbrother-telegram",
  "chrono",
  "clap",
  "futures",
- "hex",
- "lingua",
  "qrcode",
- "regex",
  "reqwest 0.13.5",
- "reqwest-middleware",
- "reqwest-retry",
- "rust-embed",
- "sea-orm",
- "sea-orm-migration",
- "serde",
  "serde_json",
- "serde_yaml",
- "sha2",
  "teloxide",
- "thiserror",
  "time",
  "tokio",
- "tower",
- "trace_id",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
  "url",
  "wiremock",
+]
+
+[[package]]
+name = "bigbrother-application"
+version = "0.8.2"
+dependencies = [
+ "async-trait",
+ "bigbrother-domain",
+ "chrono",
+ "futures",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "bigbrother-clients"
+version = "0.8.2"
+dependencies = [
+ "base64 0.23.1",
+ "futures",
+ "hex",
+ "reqwest 0.13.5",
+ "reqwest-middleware",
+ "reqwest-retry",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+ "url",
+ "wiremock",
+]
+
+[[package]]
+name = "bigbrother-config"
+version = "0.8.2"
+dependencies = [
+ "async-trait",
+ "bigbrother-domain",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "bigbrother-domain"
+version = "0.8.2"
+dependencies = [
+ "base64 0.23.1",
+ "lingua",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "thiserror",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "bigbrother-http"
+version = "0.8.2"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bigbrother-application",
+ "bigbrother-config",
+ "bigbrother-domain",
+ "bigbrother-web-assets",
+ "chrono",
+ "futures",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "trace_id",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
+name = "bigbrother-infra"
+version = "0.8.2"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bigbrother-application",
+ "bigbrother-clients",
+ "bigbrother-domain",
+ "chrono",
+ "hex",
+ "qrcode",
+ "regex",
+ "sea-orm",
+ "sea-orm-migration",
+ "serde",
+ "serde_json",
+ "sha2",
+ "teloxide",
+ "time",
+ "tokio",
+ "tracing",
+ "url",
+ "wiremock",
+]
+
+[[package]]
+name = "bigbrother-telegram"
+version = "0.8.2"
+dependencies = [
+ "async-trait",
+ "bigbrother-application",
+ "bigbrother-config",
+ "bigbrother-domain",
+ "chrono",
+ "hex",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "teloxide",
+ "tokio",
+ "tracing",
+ "url",
+ "wiremock",
+]
+
+[[package]]
+name = "bigbrother-web-assets"
+version = "0.8.2"
+dependencies = [
+ "rust-embed",
 ]
 
 [[package]]

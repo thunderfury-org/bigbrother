@@ -38,7 +38,31 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 
 crate_version() {
-    sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1
+    awk '
+        /^\[workspace\.package\]/ { in_ws = 1; next }
+        /^\[/ { in_ws = 0 }
+        in_ws && /^version = ".*"$/ {
+            sub(/^version = "/, "")
+            sub(/"$/, "")
+            print
+            exit
+        }
+    ' Cargo.toml
+}
+
+bump_workspace_version() {
+    local new_version="$1"
+    awk -v ver="$new_version" '
+        /^\[workspace\.package\]/ { in_ws = 1; print; next }
+        /^\[/ { in_ws = 0; print; next }
+        in_ws && !updated && /^version = ".*"$/ {
+            print "version = \"" ver "\""
+            updated = 1
+            next
+        }
+        { print }
+        END { if (!updated) exit 1 }
+    ' Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
 }
 
 if [ "$MODE" = "tag" ]; then
@@ -125,22 +149,21 @@ fi
 
 echo ""
 echo "--- Running tests ---"
-cargo test
+cargo test --workspace
 
 echo ""
 echo "--- Running lint ---"
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings -D clippy::await_holding_lock
+cargo clippy --workspace --all-targets -- -D warnings -D clippy::await_holding_lock
 tools/check_arch.sh
 
 echo ""
 echo "--- Bumping version to $VERSION ---"
-sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
-rm -f Cargo.toml.bak
+bump_workspace_version "$VERSION"
 
 echo ""
 echo "--- Verifying compilation ---"
-cargo check
+cargo check --workspace
 
 echo ""
 echo "--- Generating changelog ---"
