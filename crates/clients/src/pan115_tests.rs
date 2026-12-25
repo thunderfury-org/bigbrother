@@ -262,7 +262,7 @@ async fn list_share_files_rate_limits_across_cloned_clients() {
         .mount(&server)
         .await;
 
-    let client = Client::new_for_test_with_interval(
+    let client = Client::with_api_url_and_interval(
         format!("{}/webapi/share/snap", server.uri()),
         Duration::from_millis(0),
     );
@@ -316,7 +316,7 @@ async fn set_request_interval_updates_cloned_clients_dynamically() {
         .mount(&server)
         .await;
 
-    let client = Client::new_for_test_with_interval(
+    let client = Client::with_api_url_and_interval(
         format!("{}/webapi/share/snap", server.uri()),
         Duration::from_millis(0),
     );

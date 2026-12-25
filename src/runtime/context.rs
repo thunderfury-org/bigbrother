@@ -786,7 +786,7 @@ impl CliContext {
         let interval =
             Duration::from_millis(config.get_pan115_parser_config().get_request_interval_ms());
         let pan115 = match overrides.pan115_api_url.as_deref() {
-            Some(url) => client::pan115::Client::new_for_test_with_interval(url, interval),
+            Some(url) => client::pan115::Client::with_api_url_and_interval(url, interval),
             None => client::pan115::Client::with_request_interval(interval),
         };
         let cache_dir_root = config.get_cache_dir();

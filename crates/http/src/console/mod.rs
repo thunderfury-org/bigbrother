@@ -33,7 +33,7 @@ pub mod settings;
 pub mod share;
 pub mod subscriptions;
 
-pub(super) use response::{app_error_status, app_error_to_response, json_response};
+pub(super) use response::{app_error_to_response, json_response, upstream_app_error_status};
 
 pub type ImportPipelineFactory =
     Arc<dyn Fn() -> (IdentifyService, MediaImporterHandle) + Send + Sync>;

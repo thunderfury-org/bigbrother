@@ -171,10 +171,10 @@ impl Client {
 
     #[cfg(test)]
     fn new_for_test(api_url: impl Into<String>) -> Self {
-        Self::new_for_test_with_interval(api_url, DEFAULT_REQUEST_INTERVAL)
+        Self::with_api_url_and_interval(api_url, DEFAULT_REQUEST_INTERVAL)
     }
 
-    pub fn new_for_test_with_interval(api_url: impl Into<String>, min_interval: Duration) -> Self {
+    pub fn with_api_url_and_interval(api_url: impl Into<String>, min_interval: Duration) -> Self {
         Self {
             api_url: Arc::from(api_url.into()),
             limiter: Arc::new(RequestLimiter::new(min_interval)),

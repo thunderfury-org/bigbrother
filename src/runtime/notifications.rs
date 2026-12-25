@@ -236,7 +236,7 @@ fn build_prepared_channels(config: &AppConfig) -> Vec<PreparedNotificationChanne
 
 fn build_bot(token: &str, api_url: Option<&str>) -> Option<teloxide::Bot> {
     let parsed_api_url = match api_url {
-        Some(raw) => match reqwest::Url::parse(raw) {
+        Some(raw) => match url::Url::parse(raw) {
             Ok(url)
                 if (url.scheme() == "http" || url.scheme() == "https")
                     && !url.cannot_be_a_base() =>

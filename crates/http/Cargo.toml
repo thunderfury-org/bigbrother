@@ -22,7 +22,7 @@ reqwest = { version = "0.13", default-features = false, features = [
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["macros", "net", "sync"] }
 tower = "0"
 trace_id = { version = "0.1", features = ["axum"] }
 tracing = "0.1"
@@ -30,5 +30,6 @@ tracing = "0.1"
 [dev-dependencies]
 bigbrother-application = { path = "../application", features = ["test-support"] }
 bigbrother-domain = { path = "../domain", features = ["test-support"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 tower = { version = "0", features = ["util"] }
 wiremock = "0.6"

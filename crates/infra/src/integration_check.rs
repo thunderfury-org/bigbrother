@@ -433,9 +433,7 @@ async fn probe_notification_ntfy(
     )
     .await
     .map_err(|err| match err {
-        RequestError::Unauthorized => {
-            AppError::Unauthorized("ntfy 鉴权失败或无权发布到目标主题 (401/403)".to_owned())
-        }
+        err @ RequestError::Unauthorized => crate::error_conversions::map_ntfy_request_error(err),
         other => map_probe_error(
             "ntfy",
             |msg| client::ntfy::redact_ntfy_secrets(msg, &client_auth),

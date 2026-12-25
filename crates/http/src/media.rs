@@ -85,12 +85,7 @@ async fn redirect_with_resolver(
 }
 
 pub(super) fn map_playback_error_status(error: &AppError) -> StatusCode {
-    match error {
-        AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-        AppError::NotFound(_) => StatusCode::NOT_FOUND,
-        AppError::Network(_, _) | AppError::ExternalService(_, _) => StatusCode::BAD_GATEWAY,
-        other => super::console::app_error_status(other),
-    }
+    super::console::upstream_app_error_status(error)
 }
 
 pub fn map_app_error_to_response(error: AppError) -> Response {

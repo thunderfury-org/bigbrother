@@ -13,6 +13,7 @@ use tracing::warn;
 
 use bigbrother_domain::error::{AppError, AppResult};
 
+// Intentionally mirrored in crates/infra/src/error_conversions.rs so bigbrother-telegram has zero dependency on bigbrother-infra.
 pub fn map_teloxide_request_err(e: teloxide::RequestError) -> AppError {
     match e {
         teloxide::RequestError::Network(_) => AppError::Network(e.to_string(), true),

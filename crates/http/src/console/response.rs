@@ -31,6 +31,13 @@ pub(crate) fn app_error_status(err: &AppError) -> StatusCode {
     }
 }
 
+pub(crate) fn upstream_app_error_status(error: &AppError) -> StatusCode {
+    match error {
+        AppError::Network(_, _) | AppError::ExternalService(_, _) => StatusCode::BAD_GATEWAY,
+        other => app_error_status(other),
+    }
+}
+
 pub(crate) fn app_error_to_response(err: AppError) -> Response {
     (app_error_status(&err), err.to_string()).into_response()
 }

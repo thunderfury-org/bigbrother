@@ -13,11 +13,8 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-teloxide = { version = "0.17", default-features = false, features = [
-  "ctrlc_handler",
-  "rustls",
-] }
-tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
+teloxide = { version = "0.17", default-features = false, features = ["rustls"] }
+tokio = { version = "1", features = ["fs", "macros", "rt", "sync", "time"] }
 tracing = "0.1"
 url = "2"
 
@@ -25,4 +22,5 @@ url = "2"
 bigbrother-application = { path = "../application", features = ["test-support"] }
 bigbrother-domain = { path = "../domain", features = ["test-support"] }
 chrono = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread"] }
 wiremock = "0.6"

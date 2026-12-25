@@ -21,7 +21,7 @@ use bigbrother_application::{
 };
 use bigbrother_domain::error::AppError;
 
-use super::console::{app_error_status, json_response};
+use super::console::{json_response, upstream_app_error_status};
 
 #[derive(Clone, Default)]
 pub struct DriveAuthState {
@@ -159,13 +159,6 @@ pub(super) async fn reauthorize_drive_auth(
     match service.force_reauthorize(&drive_id).await {
         Ok(outcome) => json_response(StatusCode::OK, &DriveAuthStatusView::from(&outcome.status)),
         Err(failure) => failure_response(&failure),
-    }
-}
-
-fn drive_auth_error_status(error: &AppError) -> StatusCode {
-    match error {
-        AppError::ExternalService(_, _) | AppError::Network(_, _) => StatusCode::BAD_GATEWAY,
-        other => app_error_status(other),
     }
 }
 
@@ -345,7 +338,7 @@ pub(super) async fn poll_drive_qr_auth(
 
 fn error_response(error: &AppError) -> Response {
     json_response(
-        drive_auth_error_status(error),
+        upstream_app_error_status(error),
         &DriveAuthErrorResponse {
             error: error.to_string(),
             drive_auth: None,
@@ -355,7 +348,7 @@ fn error_response(error: &AppError) -> Response {
 
 fn failure_response(failure: &DriveAuthFailure) -> Response {
     json_response(
-        drive_auth_error_status(&failure.error),
+        upstream_app_error_status(&failure.error),
         &DriveAuthErrorResponse {
             error: failure.error.to_string(),
             drive_auth: failure.status.as_ref().map(DriveAuthStatusView::from),

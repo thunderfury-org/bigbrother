@@ -3,6 +3,7 @@ use sea_orm::error::DbErr;
 use bigbrother_clients::RequestError;
 use bigbrother_domain::error::AppError;
 
+// Intentionally mirrored in crates/telegram/src/document_stage.rs so bigbrother-telegram has zero dependency on bigbrother-infra.
 pub fn map_teloxide_request_err(e: teloxide::RequestError) -> AppError {
     match e {
         teloxide::RequestError::Network(_) => AppError::Network(e.to_string(), true),
@@ -36,6 +37,31 @@ pub(crate) fn map_client_request_err(e: RequestError) -> AppError {
             AppError::Network(e.to_string(), true)
         }
         RequestError::AlreadyExists | RequestError::Other(_) => AppError::Internal(e.to_string()),
+    }
+}
+
+// Unlike `map_client_request_err` (which treats upstream 401/403 as retryable ExternalService),
+// ntfy 401/403 indicates invalid credentials or topic ACL denial and is non-retryable Unauthorized.
+pub(crate) fn map_ntfy_request_error(err: RequestError) -> AppError {
+    match err {
+        RequestError::ConnectError(msg) | RequestError::Timeout(msg) => {
+            AppError::Network(msg, true)
+        }
+        RequestError::TooManyRequests => {
+            AppError::ExternalService("ntfy 请求频率受限 (429)".to_owned(), true)
+        }
+        RequestError::ServerError(msg) => AppError::ExternalService(msg, true),
+        RequestError::Unauthorized => {
+            AppError::Unauthorized("ntfy 鉴权失败或无权发布到目标主题 (401/403)".to_owned())
+        }
+        RequestError::NotFound(msg) => AppError::NotFound(msg),
+        RequestError::BadRequest(msg) => AppError::InvalidParameter(msg),
+        RequestError::ShareCancelled(msg) | RequestError::Other(msg) => {
+            AppError::ExternalService(msg, false)
+        }
+        RequestError::AlreadyExists => {
+            AppError::Internal("unexpected already exists error".to_owned())
+        }
     }
 }
 
@@ -136,5 +162,38 @@ mod tests {
         )));
         assert!(matches!(io_err, AppError::ExternalService(_, false)));
         assert!(!io_err.is_retryable());
+    }
+
+    #[test]
+    fn maps_retryable_ntfy_errors() {
+        for err in [
+            RequestError::ConnectError("conn refused".to_owned()),
+            RequestError::Timeout("timed out".to_owned()),
+            RequestError::TooManyRequests,
+            RequestError::ServerError("status: 500".to_owned()),
+        ] {
+            let mapped = map_ntfy_request_error(err);
+            assert!(mapped.is_retryable(), "expected retryable: {mapped}");
+        }
+    }
+
+    #[test]
+    fn maps_non_retryable_ntfy_errors_including_unauthorized() {
+        for err in [
+            RequestError::Unauthorized,
+            RequestError::NotFound("resource not found".to_owned()),
+            RequestError::BadRequest("status: 400".to_owned()),
+            RequestError::BadRequest("status: 413".to_owned()),
+            RequestError::Other("unexpected".to_owned()),
+            RequestError::ShareCancelled("cancelled".to_owned()),
+            RequestError::AlreadyExists,
+        ] {
+            let mapped = map_ntfy_request_error(err);
+            assert!(!mapped.is_retryable(), "expected non-retryable: {mapped}");
+        }
+        assert!(matches!(
+            map_ntfy_request_error(RequestError::Unauthorized),
+            AppError::Unauthorized(_)
+        ));
     }
 }

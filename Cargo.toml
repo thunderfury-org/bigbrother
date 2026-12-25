@@ -30,16 +30,6 @@ base64 = "0.23"
 clap = { version = "4.5", features = ["derive"] }
 futures = "0.3"
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
-reqwest = { version = "0.13", features = [
-  "rustls",
-  "json",
-  "query",
-  "form",
-  "stream",
-  "gzip",
-  "deflate",
-  "brotli",
-], default-features = false }
 serde_json = "1"
 teloxide = { version = "0.17", default-features = false, features = [
   "ctrlc_handler",
@@ -58,4 +48,8 @@ bigbrother-clients = { path = "crates/clients", features = ["test-support"] }
 bigbrother-domain = { path = "crates/domain", features = ["test-support"] }
 bigbrother-infra = { path = "crates/infra", features = ["test-support"] }
 chrono = { version = "0.4", features = ["serde"] }
+reqwest = { version = "0.13", default-features = false, features = [
+  "rustls",
+  "json",
+] }
 wiremock = "0.6"

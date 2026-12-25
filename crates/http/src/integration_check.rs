@@ -14,9 +14,8 @@ use bigbrother_application::{
     },
     ports::{IntegrationProbeDetails, IntegrationTarget},
 };
-use bigbrother_domain::error::AppError;
 
-use super::console::{app_error_status, json_response};
+use super::console::{json_response, upstream_app_error_status};
 
 #[derive(Clone, Default)]
 pub struct IntegrationCheckState {
@@ -119,16 +118,9 @@ async fn run_integration_check(
     }
 }
 
-fn integration_check_error_status(error: &AppError) -> StatusCode {
-    match error {
-        AppError::ExternalService(_, _) | AppError::Network(_, _) => StatusCode::BAD_GATEWAY,
-        other => app_error_status(other),
-    }
-}
-
 fn failure_response(failure: &IntegrationCheckFailure) -> Response {
     json_response(
-        integration_check_error_status(&failure.error),
+        upstream_app_error_status(&failure.error),
         &IntegrationCheckView::from(&failure.outcome),
     )
 }

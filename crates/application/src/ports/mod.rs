@@ -28,7 +28,6 @@ pub use file_index::{
     FileIndexRecordInput, FileIndexRepo, FileIndexRepository, FileLocationRecord, FileSearchRecord,
     TelegramExportStateRecord, TelegramExportStateRepo, TelegramExportStateRepository,
 };
-#[allow(unused_imports)]
 pub use import::TransferSavedFile;
 pub use import::{
     LibraryGateway, LibraryGatewayHandle, MetadataCatalog, MetadataCatalogHandle,
