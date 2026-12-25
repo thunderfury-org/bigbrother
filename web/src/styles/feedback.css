@@ -1,0 +1,125 @@
+/* ── Banners & States ── */
+.banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 16px;
+  margin-bottom: 20px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.banner-error {
+  color: var(--color-bb-danger-text);
+  background: var(--color-bb-danger-soft);
+  border: 1px solid var(--color-bb-danger-border);
+}
+
+.banner-ok {
+  color: var(--color-bb-ok-text);
+  background: var(--color-bb-ok-soft);
+  border: 1px solid var(--color-bb-ok-border);
+}
+
+.banner-warn {
+  color: var(--color-bb-run-text);
+  background: var(--color-bb-run-soft);
+  border: 1px solid var(--color-bb-run-border);
+}
+
+.empty,
+.loading {
+  padding: 48px 24px;
+  font-size: 14px;
+  color: var(--color-bb-muted);
+  text-align: center;
+}
+
+/* ── Unified Empty & Error States ── */
+.ui-empty-state,
+.ui-error-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 48px 24px;
+  background: var(--color-bb-surface);
+  border: 1px solid var(--color-bb-line);
+  border-radius: 10px;
+}
+
+.ui-empty-state.is-compact,
+.ui-error-state.is-compact {
+  padding: 32px 20px;
+  border-style: dashed;
+}
+
+.ui-error-state {
+  border-color: var(--color-bb-danger-border);
+  background: var(--color-bb-danger-soft);
+}
+
+.ui-empty-icon,
+.ui-error-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  margin-bottom: 4px;
+}
+
+.ui-empty-icon {
+  background: var(--color-bb-surface-subtle);
+  border: 1px solid var(--color-bb-line);
+  color: var(--color-bb-muted);
+}
+
+.ui-error-icon {
+  background: var(--color-bb-surface);
+  border: 1px solid var(--color-bb-danger-border);
+  color: var(--color-bb-danger);
+}
+
+.ui-empty-title,
+.ui-error-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--color-bb-ink-strong);
+}
+
+.ui-error-title {
+  color: var(--color-bb-danger-text);
+}
+
+.ui-empty-desc,
+.ui-error-desc {
+  margin: 0;
+  max-width: 440px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-bb-muted);
+  overflow-wrap: anywhere;
+}
+
+.ui-error-desc {
+  color: var(--color-bb-ink-secondary);
+}
+
+.ui-empty-actions,
+.ui-error-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
