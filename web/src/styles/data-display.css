@@ -1,0 +1,233 @@
+/* ── Table ── */
+.data-table-wrap {
+  position: relative;
+  overflow-x: auto;
+  background: var(--color-bb-surface);
+  border: 1px solid var(--color-bb-line);
+  border-radius: 10px;
+}
+
+.data-table-wrap::-webkit-scrollbar-track {
+  margin: 0 6px;
+}
+
+.data-table {
+  width: 100%;
+  min-width: 720px;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+
+.data-table thead th {
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-bb-muted);
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-bb-line);
+  white-space: nowrap;
+  background: var(--color-bb-surface-subtle);
+}
+
+.data-table thead th.col-num,
+.data-table td.col-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.data-table td {
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--color-bb-line);
+  vertical-align: middle;
+  color: var(--color-bb-ink);
+  background: var(--color-bb-surface);
+}
+
+.data-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.data-table tbody tr td {
+  transition: background-color 0.15s ease;
+}
+
+.data-table tbody tr:hover td {
+  background: var(--color-bb-row-hover);
+}
+
+.data-table tbody tr.is-clickable {
+  cursor: pointer;
+}
+
+.data-table tbody tr.is-selected td {
+  background: var(--color-bb-mark-soft);
+}
+
+.col-check {
+  width: 40px;
+}
+
+.col-check input {
+  margin-top: 2px;
+  accent-color: var(--color-bb-mark);
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+
+.col-action {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+  box-shadow: -1px 0 0 var(--color-bb-line);
+}
+
+.data-table thead th.col-action {
+  z-index: 2;
+  text-align: right;
+  background: var(--color-bb-surface-subtle);
+}
+
+.cell-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.cell-title {
+  font-weight: 600;
+  color: var(--color-bb-ink-strong);
+}
+
+.cell-sub {
+  color: var(--color-bb-muted);
+  font-size: 12px;
+}
+
+.cell-limit {
+  max-width: 360px;
+}
+
+.cell-limit-lg {
+  max-width: 440px;
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hash-type {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 5px;
+  border: 1px solid var(--color-bb-line);
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--color-bb-muted);
+  background: var(--color-bb-surface-subtle);
+}
+
+.tag {
+  display: inline-block;
+  max-width: 220px;
+  padding: 2px 7px;
+  margin: 2px 4px 0 0;
+  background: var(--color-bb-surface-subtle);
+  border: 1px solid var(--color-bb-line);
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--color-bb-ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── Status badges ── */
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pulse-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.status-succeeded {
+  color: var(--color-bb-ok-text);
+  background: var(--color-bb-ok-soft);
+  border: 1px solid var(--color-bb-ok-border);
+}
+
+.status-succeeded .pulse-dot {
+  background: var(--color-bb-ok);
+}
+
+.status-failed {
+  color: var(--color-bb-danger-text);
+  background: var(--color-bb-danger-soft);
+  border: 1px solid var(--color-bb-danger-border);
+}
+
+.status-failed .pulse-dot {
+  background: var(--color-bb-danger);
+}
+
+.status-running {
+  color: var(--color-bb-run-text);
+  background: var(--color-bb-run-soft);
+  border: 1px solid var(--color-bb-run-border);
+}
+
+.status-running .pulse-dot {
+  background: var(--color-bb-run);
+  animation: pulse-soft 1.5s infinite;
+}
+
+.status-partially_failed {
+  color: var(--color-bb-run-text);
+  background: var(--color-bb-run-soft);
+  border: 1px solid var(--color-bb-run-border);
+}
+
+.status-partially_failed .pulse-dot {
+  background: var(--color-bb-run);
+}
+
+.status-skipped {
+  color: var(--color-bb-skip);
+  background: var(--color-bb-skip-soft);
+  border: 1px solid var(--color-bb-skip-border);
+}
+
+.status-skipped .pulse-dot {
+  background: var(--color-bb-skip);
+}
+
+@keyframes pulse-soft {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+

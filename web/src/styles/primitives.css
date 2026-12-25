@@ -1,0 +1,213 @@
+/* ── bits-ui ConfirmDialog / ActionMenu / Tooltip ── */
+.ui-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--color-bb-backdrop);
+  backdrop-filter: blur(4px);
+  z-index: 120;
+  animation: fade-in 0.15s ease;
+}
+
+.ui-dialog-content {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(480px, calc(100vw - 32px));
+  max-height: 85vh;
+  overflow: hidden;
+  padding: 24px;
+  background: var(--color-bb-surface);
+  border: 1px solid var(--color-bb-line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-modal);
+  z-index: 121;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ui-dialog-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.ui-dialog-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.ui-dialog-icon.is-danger {
+  background: var(--color-bb-danger-soft);
+  border: 1px solid var(--color-bb-danger-border);
+  color: var(--color-bb-danger);
+}
+
+.ui-dialog-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ui-dialog-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--color-bb-ink-strong);
+}
+
+.ui-dialog-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-bb-muted);
+}
+
+.ui-dialog-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0 -8px;
+  padding: 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ui-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+  flex-shrink: 0;
+}
+
+.ui-menu-trigger {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.ui-menu-content {
+  min-width: 156px;
+  padding: 4px;
+  background: var(--color-bb-surface);
+  border: 1px solid var(--color-bb-line);
+  border-radius: 8px;
+  box-shadow: var(--shadow-popover);
+  z-index: 115;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ui-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-bb-ink);
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.ui-menu-item[data-highlighted] {
+  background: var(--color-bb-surface-subtle);
+  color: var(--color-bb-ink-strong);
+}
+
+.ui-menu-item.is-danger {
+  color: var(--color-bb-danger-text);
+}
+
+.ui-menu-item.is-danger[data-highlighted] {
+  background: var(--color-bb-danger-soft);
+  color: var(--color-bb-danger-text);
+}
+
+.ui-menu-item[data-disabled] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.ui-tooltip-trigger {
+  display: inline-block;
+  max-width: 100%;
+  min-width: 0;
+  text-align: inherit;
+}
+
+.ui-tooltip-content {
+  max-width: 360px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--color-bb-ink-strong);
+  color: var(--color-bb-surface);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  box-shadow: var(--shadow-popover);
+  z-index: 130;
+}
+
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+/* ── Breadcrumbs ── */
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  font-size: 13px;
+  padding: 10px 16px;
+  background: var(--color-bb-surface);
+  border: 1px solid var(--color-bb-line);
+  border-radius: 8px;
+}
+
+.crumb-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-bb-mark-text);
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.crumb-link:hover {
+  text-decoration: underline;
+}
+
+.crumb-current {
+  color: var(--color-bb-ink-strong);
+  font-weight: 600;
+}
+
+.crumb-sep {
+  color: var(--color-bb-subtle);
+  display: inline-flex;
+  align-items: center;
+}
+
