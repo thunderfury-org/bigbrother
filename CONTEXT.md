@@ -118,8 +118,16 @@ An in-band response bound to an **Inbound Message Source** conversation (such as
 _Avoid_: outbound notification, broadcast alert
 
 **Notification Channel**:
-A configured outbound delivery target (such as a Telegram channel or ntfy topic) that broadcasts asynchronous import and system results, independent of **Inbound Message Sources** and Emby library refresh hooks.
+A configured outbound delivery target (such as a Telegram channel or ntfy topic) that broadcasts asynchronous import and system results, independent of **Inbound Message Sources** and **Emby Library Refresh** hooks.
 _Avoid_: inbound bot, emby refresh notification
+
+**Emby Library Refresh**:
+An outbound refresh hook sent from BigBrother to Emby after local **Media Library** files change, distinct from **Notification Channels** and **Emby Webhooks**.
+_Avoid_: emby notification, emby webhook
+
+**Emby Webhook**:
+An inbound event callback pushed from Emby to BigBrother when Emby indexes media, forwarded to **Notification Channels** without producing a **Media Source** or suppressing BigBrother import alerts.
+_Avoid_: emby notify, inbound message source, import notification
 
 ## Relationships
 
@@ -155,6 +163,8 @@ _Avoid_: inbound bot, emby refresh notification
 - A **Share Link Parser** configures how **Supported Share Links** are anonymously resolved and rate-limited, independently of any **Library Drive** or **Community Source**
 - An **Inbound Message Source** handles interactive command/session replies in-band, whereas asynchronous system results are broadcast to enabled **Notification Channels**; one Telegram Bot credential may optionally serve both or be configured independently
 - An **Interactive Reply** belongs strictly to its originating **Inbound Message Source** conversation and is isolated from asynchronous **Notification Channel** broadcasts and delivery failures
+- An **Emby Webhook** is an inbound notification trigger from Emby to **Notification Channels** and never produces a **Media Source** or modifies the **Media Library**
+- **Emby Webhook** notifications remain independent of BigBrother's own **Media Library** import notifications and **Emby Library Refresh** hooks
 
 ## Example dialogue
 
@@ -179,6 +189,9 @@ _Avoid_: inbound bot, emby refresh notification
 > **Dev:** "A self-hosted `ntfy` channel is down and timing out. Should a user's Telegram DM confirmation wait behind `ntfy` retries because both use the notification queue?"
 > **Domain expert:** "No. The DM confirmation is an **Interactive Reply** belonging to the **Inbound Message Source**, not an outbound **Notification Channel** broadcast. It must be delivered on an isolated path unaffected by outbound channel outages."
 
+> **Dev:** "BigBrother already notifies Telegram when it finishes importing a movie into the **Media Library**. When Emby scans the file and fires an **Emby Webhook**, should we suppress one of the two notifications or route it under `sources`?"
+> **Domain expert:** "Neither. The **Emby Webhook** reports that Emby has indexed and scraped the title for playback (including titles added outside BigBrother). It does not carry a **Media Source**, so it stays distinct from **Inbound Message Sources** and broadcasts independently to **Notification Channels**."
+
 ## Flagged ambiguities
 
 - "无效链接" was ambiguous between **Unsupported Link** and **Import Failure** — resolved: unsupported provider URLs are ignored during source extraction, while failures on supported sources remain visible to the user.
@@ -199,3 +212,4 @@ _Avoid_: inbound bot, emby refresh notification
 - "单盘同步后其他盘消失" / "同步统计口径混淆" — resolved: each **Library Drive** owns a persisted **Drive Sync Record** separating local `.strm` deltas from remote **Drive File** inventory counts.
 - "无有效哈希的夸克分享条目能否写入文件索引" — resolved: a **Supported Share Link** without a verifiable **File Fingerprint** (such as Quark share entries lacking a real MD5) still supports same-provider import into a **Library Drive**, but skips **File Index** recording so **File Fingerprint** invariants remain intact (see `docs/adr/0009-quark-hybrid-cookie-tv-auth-and-hashless-share-boundary.md`).
 - "交互回复与异步通知共用 `SendNotification` 队列" — resolved: separate **Interactive Replies** bound to an **Inbound Message Source** from asynchronous **Notification Channel** broadcasts into isolated durable queues, while keeping outbound multi-channel retries bounded and non-blocking (see `docs/adr/0012-event-bus-delivery-isolation-and-bounded-retry.md`).
+- "Emby 通知" / "Emby 新媒体入库通知" was ambiguous between outbound Emby scan triggers (`media.emby.notify`), BigBrother **Media Library** import completion alerts, and inbound Emby callbacks — resolved: separate **Emby Library Refresh** (`media.emby.notify`, BigBrother → Emby) from **Emby Webhook** (`media.emby.webhook`, Emby → BigBrother → **Notification Channels**), and keep **Emby Webhook** alerts independent of BigBrother import completion alerts (see `docs/adr/0013-emby-webhook-ingress-and-episode-aggregation.md`).
