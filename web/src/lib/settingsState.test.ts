@@ -5,6 +5,7 @@ import {
   type DriveConfigView,
   type NtfyNotificationChannelView,
 } from './api';
+import { parseIntegerValue } from './settings/validation';
 import {
   SETTINGS_GROUPS,
   buildAllDrafts,
@@ -971,5 +972,32 @@ describe('ntfy notification draft helpers', () => {
     const basicErrs = validateNotificationDraftClient(draft).fieldErrors;
     expect(basicErrs.username).toBeTruthy();
     expect(basicErrs.password).toBeTruthy();
+  });
+
+  test('shares parseIntegerValue and validates telegram chat_id cleanly', () => {
+    expect(parseIntegerValue(' 42 ', '数值')).toEqual({ value: 42 });
+    expect(parseIntegerValue('-100999', '数值')).toEqual({ value: -100999 });
+    expect(parseIntegerValue('1.5', '数值')).toEqual({ error: '数值必须是整数' });
+    expect(parseIntegerValue('9007199254740993', '数值')).toEqual({
+      error: '数值数值超出安全整数范围',
+    });
+
+    const tg = createEmptyNotificationDraft('telegram', []);
+    tg.chat_id = '-100123456';
+    expect(validateNotificationDraftClient(tg)).toEqual({
+      fieldErrors: {},
+      parsedChatId: -100123456,
+    });
+    tg.chat_id = '0';
+    expect(validateNotificationDraftClient(tg)).toEqual({
+      fieldErrors: {},
+      parsedChatId: 0,
+    });
+    tg.chat_id = '12.3';
+    expect(validateNotificationDraftClient(tg).fieldErrors.chat_id).toBe('Chat ID必须是整数');
+    tg.chat_id = '9007199254740993';
+    expect(validateNotificationDraftClient(tg).fieldErrors.chat_id).toBe(
+      'Chat ID数值超出安全整数范围',
+    );
   });
 });

@@ -8,35 +8,17 @@ use bigbrother_config::{
     config::{AppConfig, NotificationProviderSettings},
     coordinator::{ConfigReloadHandler, EditableSection},
 };
-use bigbrother_domain::{
-    error::{AppError, AppResult},
-    ntfy::{
-        MAX_NTFY_PRIORITY, MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic,
-        resolve_ntfy_auth, validate_ntfy_server_url,
-    },
+use bigbrother_domain::error::{AppError, AppResult};
+use bigbrother_infra::notifications::{
+    NotificationChannelSpec, NotificationSender, NtfyChannelSpec, TelegramBotSender,
+    TelegramChannelSpec, build_notification_sender,
 };
-use bigbrother_infra::{ntfy::sender::NtfySender, telegram::sender::TelegramBotSender};
 use bigbrother_telegram::TelegramRuntimeHandle;
-
-#[derive(Clone)]
-enum PreparedNotificationTarget {
-    Telegram(TelegramBotSender),
-    Ntfy(NtfySender),
-}
-
-impl PreparedNotificationTarget {
-    async fn send(&self, payload: &Message) -> AppResult<()> {
-        match self {
-            Self::Telegram(sender) => sender.send(payload).await,
-            Self::Ntfy(sender) => sender.send(payload).await,
-        }
-    }
-}
 
 #[derive(Clone)]
 struct PreparedNotificationChannel {
     id: String,
-    target: Option<PreparedNotificationTarget>,
+    target: Option<NotificationSender>,
     skip_reason: &'static str,
 }
 
@@ -102,127 +84,38 @@ fn build_prepared_channels(config: &AppConfig) -> Vec<PreparedNotificationChanne
         if !channel.enabled {
             continue;
         }
-        let (target, skip_reason) = match &channel.settings {
+        let spec = match &channel.settings {
             NotificationProviderSettings::Telegram(tg) => {
-                let (token, api_url, chat_id) = if tg.use_source_bot {
-                    let chat_id = if tg.chat_id != 0 {
-                        tg.chat_id
-                    } else {
-                        config.sources.telegram.user_id
-                    };
-                    (
-                        config.sources.telegram.bot_token.trim(),
-                        config.sources.telegram.get_api_url(),
-                        chat_id,
-                    )
-                } else {
-                    (tg.bot_token.trim(), tg.get_api_url(), tg.chat_id)
-                };
-
-                let target = if token.is_empty() || chat_id == 0 {
-                    None
-                } else {
-                    build_bot(token, api_url).map(|bot| {
-                        PreparedNotificationTarget::Telegram(TelegramBotSender::new(bot, chat_id))
-                    })
-                };
-                (target, "bot_token or chat_id is unconfigured")
+                let resolved = tg.resolve_target(&config.sources.telegram);
+                NotificationChannelSpec::Telegram(TelegramChannelSpec {
+                    bot_token: resolved.bot_token,
+                    api_url: resolved.api_url,
+                    chat_id: resolved.chat_id,
+                })
             }
             NotificationProviderSettings::Ntfy(ntfy_cfg) => {
-                let server_url = match validate_ntfy_server_url(&ntfy_cfg.server_url) {
-                    Ok(url) => url,
-                    Err(err) => {
-                        warn!(
-                            channel_id = %channel.id,
-                            error = %err,
-                            "Ignoring invalid ntfy server_url in notification channel"
-                        );
-                        prepared.push(PreparedNotificationChannel {
-                            id: channel.id.clone(),
-                            target: None,
-                            skip_reason: "ntfy server_url is invalid",
-                        });
-                        continue;
-                    }
-                };
-                let topic = ntfy_cfg.topic.trim();
-                if !is_valid_ntfy_topic(topic) {
-                    warn!(
-                        channel_id = %channel.id,
-                        "Ignoring ntfy notification channel with empty or invalid topic"
-                    );
-                    prepared.push(PreparedNotificationChannel {
-                        id: channel.id.clone(),
-                        target: None,
-                        skip_reason: "ntfy topic is empty or invalid",
-                    });
-                    continue;
-                }
-                if !(MIN_NTFY_PRIORITY..=MAX_NTFY_PRIORITY).contains(&ntfy_cfg.priority) {
-                    warn!(
-                        channel_id = %channel.id,
-                        priority = ntfy_cfg.priority,
-                        "Ignoring ntfy notification channel with out-of-range priority"
-                    );
-                    prepared.push(PreparedNotificationChannel {
-                        id: channel.id.clone(),
-                        target: None,
-                        skip_reason: "ntfy priority is out of range",
-                    });
-                    continue;
-                }
-                let auth = match resolve_ntfy_auth(
-                    &ntfy_cfg.token,
-                    &ntfy_cfg.username,
-                    &ntfy_cfg.password,
-                ) {
-                    Ok(auth) => auth,
-                    Err(NtfyAuthConfigError::Conflict) => {
-                        warn!(
-                            channel_id = %channel.id,
-                            "Ignoring ntfy notification channel with conflicting auth settings"
-                        );
-                        prepared.push(PreparedNotificationChannel {
-                            id: channel.id.clone(),
-                            target: None,
-                            skip_reason: "ntfy auth settings are conflicting",
-                        });
-                        continue;
-                    }
-                    Err(
-                        NtfyAuthConfigError::MissingUsername | NtfyAuthConfigError::MissingPassword,
-                    ) => {
-                        warn!(
-                            channel_id = %channel.id,
-                            "Ignoring ntfy notification channel with incomplete basic auth settings"
-                        );
-                        prepared.push(PreparedNotificationChannel {
-                            id: channel.id.clone(),
-                            target: None,
-                            skip_reason: "ntfy basic auth settings are incomplete",
-                        });
-                        continue;
-                    }
-                };
-
-                match NtfySender::try_new(
-                    &server_url,
-                    auth,
-                    topic,
-                    ntfy_cfg.effective_title(),
-                    ntfy_cfg.priority,
-                    ntfy_cfg.tags.clone(),
-                ) {
-                    Ok(sender) => (Some(PreparedNotificationTarget::Ntfy(sender)), ""),
-                    Err(err) => {
-                        warn!(
-                            channel_id = %channel.id,
-                            error = %err,
-                            "Failed to initialize ntfy notification channel"
-                        );
-                        (None, "ntfy client initialization failed")
-                    }
-                }
+                NotificationChannelSpec::Ntfy(NtfyChannelSpec {
+                    server_url: ntfy_cfg.server_url.clone(),
+                    topic: ntfy_cfg.topic.clone(),
+                    token: ntfy_cfg.token.clone(),
+                    username: ntfy_cfg.username.clone(),
+                    password: ntfy_cfg.password.clone(),
+                    title: ntfy_cfg.effective_title().to_owned(),
+                    priority: ntfy_cfg.priority,
+                    tags: ntfy_cfg.tags.clone(),
+                })
+            }
+        };
+        let (target, skip_reason) = match build_notification_sender(&spec) {
+            Ok(sender) => (Some(sender), ""),
+            Err(err) => {
+                warn!(
+                    channel_id = %channel.id,
+                    reason = err.reason,
+                    detail = %err.detail,
+                    "Ignoring unavailable notification channel"
+                );
+                (None, err.reason)
             }
         };
         prepared.push(PreparedNotificationChannel {
@@ -234,35 +127,7 @@ fn build_prepared_channels(config: &AppConfig) -> Vec<PreparedNotificationChanne
     prepared
 }
 
-fn build_bot(token: &str, api_url: Option<&str>) -> Option<teloxide::Bot> {
-    let parsed_api_url = match api_url {
-        Some(raw) => match url::Url::parse(raw) {
-            Ok(url)
-                if (url.scheme() == "http" || url.scheme() == "https")
-                    && !url.cannot_be_a_base() =>
-            {
-                Some(url)
-            }
-            Ok(_) => {
-                warn!("Ignoring invalid notification telegram api_url: {raw}");
-                return None;
-            }
-            Err(err) => {
-                warn!("Ignoring malformed notification telegram api_url '{raw}': {err}");
-                return None;
-            }
-        },
-        None => None,
-    };
-
-    let mut bot = teloxide::Bot::new(token);
-    if let Some(url) = parsed_api_url {
-        bot = bot.set_api_url(url);
-    }
-    Some(bot)
-}
-
-pub(crate) async fn on_send_telegram_message(
+pub(crate) async fn on_deliver_notification(
     ctx: NotificationDeliveryContext,
     payload: Message,
 ) -> AppResult<()> {
@@ -360,7 +225,7 @@ pub(crate) async fn on_send_telegram_message(
             );
             continue;
         }
-        let targeted = Message::for_channel(payload.message.clone(), channel_id.clone());
+        let targeted = payload.for_channel_retry(channel_id.clone());
         match publish_event(ctx.event_bus.as_ref(), &targeted).await {
             Ok(()) => {
                 published_any = true;

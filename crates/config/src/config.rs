@@ -7,8 +7,8 @@ use bigbrother_domain::drive::DriveProviderKind;
 use bigbrother_domain::error::{AppError, AppResult};
 use bigbrother_domain::ntfy::{
     DEFAULT_NTFY_PRIORITY, DEFAULT_NTFY_SERVER_URL, DEFAULT_NTFY_TITLE, MAX_NTFY_PRIORITY,
-    MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic, normalize_ntfy_tags,
-    resolve_ntfy_auth, validate_ntfy_server_url,
+    MIN_NTFY_PRIORITY, NtfyAuthConfigError, NtfyConfigError, NtfyConfigInput,
+    NtfyValidationOptions, normalize_ntfy_tags, validate_ntfy_config,
 };
 
 pub const DEFAULT_OPENLIST_AUTH_SERVER_BASE_URL: &str = "https://api.oplist.org";
@@ -615,12 +615,60 @@ pub struct TelegramNotificationConfig {
     pub api_url: Option<String>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct ResolvedTelegramNotificationTarget {
+    pub bot_token: String,
+    pub api_url: Option<String>,
+    pub chat_id: i64,
+}
+
+impl std::fmt::Debug for ResolvedTelegramNotificationTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedTelegramNotificationTarget")
+            .field(
+                "bot_token",
+                &if self.bot_token.trim().is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("api_url", &self.api_url)
+            .field("chat_id", &self.chat_id)
+            .finish()
+    }
+}
+
 impl TelegramNotificationConfig {
     pub fn get_api_url(&self) -> Option<&str> {
         self.api_url
             .as_deref()
             .map(str::trim)
             .filter(|url| !url.is_empty())
+    }
+
+    pub fn resolve_target(
+        &self,
+        source: &TelegramSourceConfig,
+    ) -> ResolvedTelegramNotificationTarget {
+        if self.use_source_bot {
+            let chat_id = if self.chat_id != 0 {
+                self.chat_id
+            } else {
+                source.user_id
+            };
+            ResolvedTelegramNotificationTarget {
+                bot_token: source.bot_token.trim().to_owned(),
+                api_url: source.get_api_url().map(str::to_owned),
+                chat_id,
+            }
+        } else {
+            ResolvedTelegramNotificationTarget {
+                bot_token: self.bot_token.trim().to_owned(),
+                api_url: self.get_api_url().map(str::to_owned),
+                chat_id: self.chat_id,
+            }
+        }
     }
 }
 
@@ -879,42 +927,57 @@ pub fn validate_notifications_config(channels: &[NotificationChannelConfig]) -> 
             ));
         }
         if let NotificationProviderSettings::Ntfy(cfg) = &channel.settings {
-            validate_ntfy_server_url(&cfg.server_url)
-                .map_err(|msg| format!("notifications[{idx}].server_url is invalid: {msg}"))?;
-            let topic = cfg.topic.trim();
-            if channel.enabled && topic.is_empty() {
-                return Err(format!(
-                    "notifications[{idx}] ('{}') is enabled but ntfy topic is empty",
-                    channel.id
-                ));
-            }
-            if !topic.is_empty() && !is_valid_ntfy_topic(topic) {
-                return Err(format!(
-                    "notifications[{idx}].topic '{topic}' is invalid (must not contain whitespace, '/', '?', or '#')"
-                ));
-            }
-            if !(MIN_NTFY_PRIORITY..=MAX_NTFY_PRIORITY).contains(&cfg.priority) {
-                return Err(format!(
-                    "notifications[{idx}].priority {} is out of range ({MIN_NTFY_PRIORITY}..={MAX_NTFY_PRIORITY})",
-                    cfg.priority
-                ));
-            }
-            match resolve_ntfy_auth(&cfg.token, &cfg.username, &cfg.password) {
-                Ok(_) => {}
-                Err(NtfyAuthConfigError::Conflict) => {
-                    return Err(format!(
-                        "notifications[{idx}] ('{}') has conflicting auth settings: token cannot be combined with username/password",
-                        channel.id
-                    ));
-                }
-                Err(
-                    NtfyAuthConfigError::MissingUsername | NtfyAuthConfigError::MissingPassword,
-                ) => {
-                    return Err(format!(
-                        "notifications[{idx}] ('{}') has incomplete basic auth: both username and password must be set",
-                        channel.id
-                    ));
-                }
+            let input = NtfyConfigInput {
+                server_url: &cfg.server_url,
+                topic: &cfg.topic,
+                token: &cfg.token,
+                username: &cfg.username,
+                password: &cfg.password,
+                title: Some(&cfg.title),
+                priority: Some(i64::from(cfg.priority)),
+            };
+            let options = NtfyValidationOptions {
+                default_empty_server_url: false,
+                require_topic: channel.enabled,
+                validate_auth: true,
+            };
+            if let Err(errs) = validate_ntfy_config(&input, options) {
+                let first = errs.into_iter().next().expect("non-empty ntfy errors");
+                return Err(match first {
+                    NtfyConfigError::InvalidServerUrl(err) => {
+                        format!("notifications[{idx}].server_url is invalid: {err}")
+                    }
+                    NtfyConfigError::EmptyTopic => {
+                        format!(
+                            "notifications[{idx}] ('{}') is enabled but ntfy topic is empty",
+                            channel.id
+                        )
+                    }
+                    NtfyConfigError::InvalidTopic(topic) => {
+                        format!(
+                            "notifications[{idx}].topic '{topic}' is invalid (must not contain whitespace, '/', '?', or '#')"
+                        )
+                    }
+                    NtfyConfigError::PriorityOutOfRange(priority) => {
+                        format!(
+                            "notifications[{idx}].priority {priority} is out of range ({MIN_NTFY_PRIORITY}..={MAX_NTFY_PRIORITY})"
+                        )
+                    }
+                    NtfyConfigError::Auth(NtfyAuthConfigError::Conflict) => {
+                        format!(
+                            "notifications[{idx}] ('{}') has conflicting auth settings: token cannot be combined with username/password",
+                            channel.id
+                        )
+                    }
+                    NtfyConfigError::Auth(
+                        NtfyAuthConfigError::MissingUsername | NtfyAuthConfigError::MissingPassword,
+                    ) => {
+                        format!(
+                            "notifications[{idx}] ('{}') has incomplete basic auth: both username and password must be set",
+                            channel.id
+                        )
+                    }
+                });
             }
         }
     }

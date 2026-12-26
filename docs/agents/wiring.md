@@ -4,7 +4,7 @@ Entrypoints for tracing configuration reload, client lifecycles, and runtime ser
 
 - **App runtime & hot-reload hub**: `src/runtime/context.rs` (`CliContext`, `BusinessRuntime`, `DynamicLibraryGateway`, `EndpointOverrides`)
 - **Server bootstrap & routers**: `src/runtime/server.rs` (`run_with_shutdown`, `run_with_shutdown_with_options`, `ServerRuntimeOptions`, HTTP routers, `EventBus`, Telegram polling & delivery); re-exported via `src/lib.rs`; E2E tests in `tests/e2e/main.rs` (`tests/e2e/server_*.rs`)
-- **Notification delivery**: `src/runtime/notifications.rs` (`NotificationDeliveryContext`, `on_send_telegram_message`)
+- **Notification delivery**: `src/runtime/notifications.rs` (`NotificationDeliveryContext`, `on_deliver_notification`)
 - **CLI dispatch & auth helpers**: `src/cli/mod.rs` and `src/runtime/handler.rs` (`run_auth_pan115_with_endpoints`, `run_auth_quark_with_endpoints`)
 - **Config coordination**: `crates/config/src/config.rs` (`AppConfig`) and `crates/config/src/coordinator/{mod,patch,validate,views}.rs` (`ConfigCoordinator`, `ConfigReloadHandler`, atomic YAML write, `pending_restart_sections`)
 - **Application use cases & ports**: `crates/application/src/{file_index,import,library,subscription,drive_auth,playback,ops}/` and `crates/application/src/ports/` (including `library/library_sync.rs` `LibrarySyncController::from_factory`)

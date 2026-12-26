@@ -246,3 +246,57 @@ async fn migrations_create_media_library_tables_and_preserve_existing_tables() {
         );
     }
 }
+
+#[tokio::test]
+async fn rename_pending_notification_event_migration_is_idempotent_and_preserves_acked_rows() {
+    use bigbrother_application::ports::{Event, Message};
+    use sea_orm::{ConnectOptions, Database};
+    use sea_orm_migration::{MigratorTrait, SchemaManager};
+
+    use crate::migration::Migrator;
+
+    let mut options = ConnectOptions::new("sqlite::memory:");
+    options.sqlx_logging(false);
+    let db = Database::connect(options).await.unwrap();
+
+    let total = Migrator::migrations().len() as u32;
+    Migrator::up(&db, Some(total - 1)).await.unwrap();
+
+    db.execute_unprepared(
+        r#"INSERT INTO event (name, payload, ack, create_time, update_time)
+           VALUES
+             ('SendTelegramMessage', '{"message":"legacy pending","reply_to":null}', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+             ('SendTelegramMessage', '{"message":"legacy acked","reply_to":null}', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"#,
+    )
+    .await
+    .unwrap();
+
+    Migrator::up(&db, None).await.unwrap();
+
+    // Running the final migration again must remain idempotent.
+    let last_migration = Migrator::migrations().pop().unwrap();
+    let manager = SchemaManager::new(&db);
+    last_migration.up(&manager).await.unwrap();
+
+    let rows = db
+        .query_all_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT name, payload, ack FROM event ORDER BY id ASC",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+
+    let pending_name: String = rows[0].try_get_by_index(0).unwrap();
+    let pending_payload: String = rows[0].try_get_by_index(1).unwrap();
+    let pending_ack: bool = rows[0].try_get_by_index(2).unwrap();
+    assert_eq!(pending_name, Message::NAME);
+    assert!(!pending_ack);
+    let parsed: Message = serde_json::from_str(&pending_payload).unwrap();
+    assert_eq!(parsed, Message::new("legacy pending", None));
+
+    let acked_name: String = rows[1].try_get_by_index(0).unwrap();
+    let acked_ack: bool = rows[1].try_get_by_index(2).unwrap();
+    assert_eq!(acked_name, "SendTelegramMessage");
+    assert!(acked_ack);
+}

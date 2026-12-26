@@ -39,6 +39,7 @@ async fn publish_sends_utf8_json_without_auth_and_omits_empty_tags() {
             title: Some("导入完成提醒".to_owned()),
             priority: Some(4),
             tags: Vec::new(),
+            click: None,
         })
         .await
         .unwrap();
@@ -81,6 +82,7 @@ async fn publish_sends_bearer_token_and_tags() {
             title: Some("BigBrother".to_owned()),
             priority: Some(3),
             tags: vec!["bell".to_owned(), "media".to_owned()],
+            click: None,
         })
         .await
         .unwrap();
@@ -121,6 +123,7 @@ async fn publish_sends_basic_auth_header_preserving_password_whitespace() {
             title: Some("BigBrother 测试通知".to_owned()),
             priority: Some(2),
             tags: Vec::new(),
+            click: None,
         },
     )
     .await
@@ -160,6 +163,7 @@ async fn publish_maps_http_statuses_and_timeout_without_retries() {
                 title: Some("BigBrother".to_owned()),
                 priority: Some(3),
                 tags: Vec::new(),
+                click: None,
             })
             .await
             .unwrap_err();
@@ -207,6 +211,7 @@ async fn publish_maps_http_statuses_and_timeout_without_retries() {
             title: Some("BigBrother".to_owned()),
             priority: Some(3),
             tags: Vec::new(),
+            click: None,
         })
         .await
         .unwrap_err();
@@ -237,6 +242,7 @@ async fn publish_redacts_token_password_basic_base64_and_authorization_header() 
         title: None,
         priority: None,
         tags: Vec::new(),
+        click: None,
     })
     .await
     .unwrap_err()
@@ -268,6 +274,7 @@ async fn publish_redacts_token_password_basic_base64_and_authorization_header() 
         title: None,
         priority: None,
         tags: Vec::new(),
+        click: None,
     })
     .await
     .unwrap_err()
@@ -294,4 +301,58 @@ async fn publish_redacts_token_password_basic_base64_and_authorization_header() 
     assert!(!json_sanitized.contains("json-secret-val"));
     assert!(json_sanitized.contains(r#""authorization":"[REDACTED]""#));
     assert!(json_sanitized.contains("Basic auth failed"));
+}
+
+#[tokio::test]
+async fn publish_serializes_click_url_and_omits_blank_click() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/with-click"))
+        .and(body_json(json!({
+            "topic": "ops",
+            "message": "hello",
+            "click": "https://t.me/test_channel/42"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "c1" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/blank-click"))
+        .and(body_json(json!({
+            "topic": "ops",
+            "message": "hello"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "c2" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Client::new(&format!("{}/with-click", server.uri()), NtfyAuth::None)
+        .unwrap()
+        .publish(&NtfyPublishRequest {
+            topic: "ops".to_owned(),
+            message: "hello".to_owned(),
+            title: None,
+            priority: None,
+            tags: Vec::new(),
+            click: Some("  https://t.me/test_channel/42  ".to_owned()),
+        })
+        .await
+        .unwrap();
+
+    Client::new(&format!("{}/blank-click", server.uri()), NtfyAuth::None)
+        .unwrap()
+        .publish(&NtfyPublishRequest {
+            topic: "ops".to_owned(),
+            message: "hello".to_owned(),
+            title: None,
+            priority: None,
+            tags: Vec::new(),
+            click: Some("   ".to_owned()),
+        })
+        .await
+        .unwrap();
+
+    server.verify().await;
 }

@@ -11,7 +11,7 @@ pub trait Event: Serialize + DeserializeOwned + Send + 'static {
 }
 
 impl Event for Message {
-    const NAME: &'static str = "SendTelegramMessage";
+    const NAME: &'static str = "SendNotification";
 }
 
 /// Minimal object-safe publisher port over the durable event bus.
