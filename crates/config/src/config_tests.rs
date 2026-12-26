@@ -53,6 +53,43 @@ fn emby_defaults_to_disabled() {
     assert_eq!(emby.get_local_prefix(), "");
     assert_eq!(emby.get_emby_prefix(), "");
     assert_eq!(emby.proxy.get_addr(), "0.0.0.0:8097");
+    assert!(!emby.is_webhook_enabled());
+    assert_eq!(emby.get_webhook_token(), None);
+}
+
+#[test]
+fn emby_webhook_parses_trims_token_and_redacts_debug() {
+    let data_dir = TempConfigDir::new();
+    data_dir.write_config(
+        r#"
+media:
+  emby:
+    webhook:
+      enable: true
+      token: "  wh_secret_token_123456  "
+"#,
+    );
+
+    let config = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
+    let emby = config.get_emby_config();
+    assert!(emby.is_webhook_enabled());
+    assert_eq!(emby.get_webhook_token(), Some("wh_secret_token_123456"));
+    let debug = format!("{:?}", emby.webhook);
+    assert!(debug.contains("[REDACTED]"), "{debug}");
+    assert!(!debug.contains("wh_secret_token_123456"), "{debug}");
+
+    data_dir.write_config(
+        r#"
+media:
+  emby:
+    webhook:
+      enable: true
+      token: "   "
+"#,
+    );
+    let config_empty = Manager::from_str(data_dir.path().to_str().unwrap()).unwrap();
+    assert!(config_empty.get_emby_config().is_webhook_enabled());
+    assert_eq!(config_empty.get_emby_config().get_webhook_token(), None);
 }
 
 #[test]
@@ -441,6 +478,8 @@ fn sample_config_yaml_in_repo_parses_cleanly() {
     let parsed = parse_app_config_yaml(&yaml).unwrap();
     assert_eq!(parsed.sources.sites.len(), 1);
     assert_eq!(parsed.notifications.len(), 1);
+    assert!(!parsed.media.emby.is_webhook_enabled());
+    assert_eq!(parsed.media.emby.get_webhook_token(), None);
 }
 
 #[test]

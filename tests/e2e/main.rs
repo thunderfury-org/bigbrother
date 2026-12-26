@@ -3,6 +3,7 @@ mod import_workflow;
 mod playback;
 mod server_auth;
 mod server_config;
+mod server_emby_webhook;
 mod server_media;
 mod server_pan115;
 mod server_quark;

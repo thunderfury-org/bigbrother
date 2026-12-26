@@ -8,7 +8,7 @@ bigbrother-application.workspace = true
 bigbrother-config.workspace = true
 bigbrother-domain.workspace = true
 async-trait.workspace = true
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 chrono = { workspace = true, features = ["serde"] }
 futures.workspace = true
 reqwest = { workspace = true, features = [
@@ -22,10 +22,12 @@ reqwest = { workspace = true, features = [
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "sync"] }
 tower.workspace = true
 trace_id = { version = "0.1", features = ["axum"] }
 tracing.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 bigbrother-application = { workspace = true, features = ["test-support"] }

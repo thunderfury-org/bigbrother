@@ -16,6 +16,7 @@ use bigbrother_application::{
     library::delete_media::DeleteMediaService,
     library::library_sync::LibrarySyncController,
     library::media_library::MediaLibraryWorkbenchService,
+    ops::emby_webhook::EmbyWebhookService,
     ops::integration_check::IntegrationCheckService,
     ports::{
         CommunityCatalogHandle, DriveRegistryHandle, ImportRecordRepo, MediaLibraryRepo,
@@ -98,6 +99,7 @@ pub struct ConsoleDeps {
     pub config_coordinator: ConfigCoordinator,
     pub drive_auth: DriveAuthorizationService,
     pub integration_check: IntegrationCheckService,
+    pub emby_webhook: EmbyWebhookService,
     pub asset_lookup: AssetLookup,
 }
 
@@ -155,9 +157,13 @@ pub fn new_router(deps: ConsoleDeps) -> Router {
         delete_media_service_factory: Some(deps.delete_media_service_factory),
     });
     let settings_router = settings::router(settings::SettingsDeps {
-        config_coordinator,
+        config_coordinator: config_coordinator.clone(),
         drive_auth: Some(deps.drive_auth),
         integration_check: Some(deps.integration_check),
+    });
+    let emby_webhook_router = crate::emby_webhook::router(crate::emby_webhook::EmbyWebhookState {
+        config_coordinator,
+        service: Some(deps.emby_webhook),
     });
 
     Router::new()
@@ -168,5 +174,6 @@ pub fn new_router(deps: ConsoleDeps) -> Router {
         .merge(subscriptions_router)
         .merge(library_router)
         .merge(settings_router)
+        .merge(emby_webhook_router)
         .fallback(get(static_handler).with_state(deps.asset_lookup))
 }

@@ -347,3 +347,130 @@ async fn ntfy_patch_collects_all_field_errors_and_defaults_empty_server_url() {
 
     let _ = fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn media_emby_webhook_updates_without_server_url_masks_token_and_preserves_when_omitted() {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "bigbrother-coordinator-emby-webhook-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(dir.join("config")).unwrap();
+    let config_path = dir.join("config/config.yaml");
+    fs::write(&config_path, "").unwrap();
+
+    let coordinator = ConfigCoordinator::new(config_path.clone(), AppConfig::default());
+
+    // Enabling webhook does not require server_url or api_key, nor restart
+    let updated = coordinator
+        .update_section(
+            "media.emby",
+            serde_json::json!({
+                "server_url": "",
+                "api_key": { "action": "keep" },
+                "notify": { "enable": false },
+                "proxy": { "enable": false, "host": "0.0.0.0", "port": 8097 },
+                "webhook": {
+                    "enable": true,
+                    "token": { "action": "set", "value": "  wh_secret_987654321  " }
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(updated.pending_restart_sections.is_empty());
+    let view_json = serde_json::to_value(&updated).unwrap();
+    assert_eq!(
+        view_json["sections"]["media"]["emby"]["webhook"]["enable"],
+        true
+    );
+    assert_eq!(
+        view_json["sections"]["media"]["emby"]["webhook"]["token"]["configured"],
+        true
+    );
+    assert_eq!(
+        view_json["sections"]["media"]["emby"]["webhook"]["token"]["preview"],
+        "wh_s...4321"
+    );
+    assert!(!view_json.to_string().contains("wh_secret_987654321"));
+    assert_eq!(
+        coordinator.current_config().media.emby.get_webhook_token(),
+        Some("wh_secret_987654321")
+    );
+
+    // Omitting webhook field preserves existing webhook config
+    let kept = coordinator
+        .update_section(
+            "media.emby",
+            serde_json::json!({
+                "server_url": "",
+                "api_key": { "action": "keep" },
+                "notify": { "enable": false },
+                "proxy": { "enable": false, "host": "0.0.0.0", "port": 8097 }
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(kept.pending_restart_sections.is_empty());
+    assert!(coordinator.current_config().media.emby.is_webhook_enabled());
+    assert_eq!(
+        coordinator.current_config().media.emby.get_webhook_token(),
+        Some("wh_secret_987654321")
+    );
+
+    // Empty set fails validation on webhook.token
+    let err = coordinator
+        .update_section(
+            "media.emby",
+            serde_json::json!({
+                "server_url": "",
+                "api_key": { "action": "keep" },
+                "notify": { "enable": false },
+                "proxy": { "enable": false, "host": "0.0.0.0", "port": 8097 },
+                "webhook": {
+                    "enable": true,
+                    "token": { "action": "set", "value": "   " }
+                }
+            }),
+        )
+        .await
+        .unwrap_err();
+    match err {
+        ConfigUpdateError::Validation(errs) => {
+            assert!(errs.iter().any(|e| e.field == "webhook.token"));
+        }
+        other => panic!("expected Validation error, got {other:?}"),
+    }
+
+    // Clear token switches back to unconfigured while keeping webhook enabled
+    let cleared = coordinator
+        .update_section(
+            "media.emby",
+            serde_json::json!({
+                "server_url": "",
+                "api_key": { "action": "keep" },
+                "notify": { "enable": false },
+                "proxy": { "enable": false, "host": "0.0.0.0", "port": 8097 },
+                "webhook": {
+                    "enable": true,
+                    "token": { "action": "clear" }
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(cleared.pending_restart_sections.is_empty());
+    let cleared_json = serde_json::to_value(&cleared).unwrap();
+    assert_eq!(
+        cleared_json["sections"]["media"]["emby"]["webhook"]["token"]["configured"],
+        false
+    );
+    assert!(cleared_json["sections"]["media"]["emby"]["webhook"]["token"]["preview"].is_null());
+    assert_eq!(
+        coordinator.current_config().media.emby.get_webhook_token(),
+        None
+    );
+
+    let _ = fs::remove_dir_all(dir);
+}
