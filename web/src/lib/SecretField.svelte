@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import Eye from '@lucide/svelte/icons/eye';
   import EyeOff from '@lucide/svelte/icons/eye-off';
   import Trash2 from '@lucide/svelte/icons/trash-2';
@@ -22,6 +23,7 @@
     error?: string;
     hint?: string;
     disabled?: boolean;
+    extraActions?: Snippet;
     onchange: (next: SecretFieldState) => void;
   }
 
@@ -33,6 +35,7 @@
     error = '',
     hint = '',
     disabled = false,
+    extraActions,
     onchange,
   }: Props = $props();
 
@@ -94,6 +97,10 @@
         </button>
       {/if}
     </div>
+
+    {#if extraActions}
+      {@render extraActions()}
+    {/if}
 
     {#if field.pendingClear}
       <button
@@ -212,5 +219,15 @@
   .secret-eye-btn:disabled {
     opacity: 0.4;
     cursor: not-allowed;
+  }
+
+  @media (max-width: 480px) {
+    .secret-row {
+      flex-wrap: wrap;
+    }
+
+    .secret-input-wrap {
+      flex: 1 1 100%;
+    }
   }
 </style>

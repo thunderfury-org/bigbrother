@@ -201,11 +201,17 @@ export interface EmbyProxyConfigView {
   port: number;
 }
 
+export interface EmbyWebhookConfigView {
+  enable: boolean;
+  token: SecretStatus;
+}
+
 export interface EmbyConfigView {
   server_url: string | null;
   api_key: SecretStatus;
   notify: EmbyNotifyConfigView;
   proxy: EmbyProxyConfigView;
+  webhook: EmbyWebhookConfigView;
 }
 
 export interface MediaServerConfigView {
@@ -307,6 +313,10 @@ export interface ConfigSectionUpdateMap {
       enable: boolean;
       host: string;
       port: number;
+    };
+    webhook: {
+      enable: boolean;
+      token: SecretUpdate;
     };
   };
 }

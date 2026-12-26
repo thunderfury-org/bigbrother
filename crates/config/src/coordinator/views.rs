@@ -179,6 +179,7 @@ pub struct EmbyConfigView {
     pub api_key: SecretStatus,
     pub notify: EmbyNotifyConfigView,
     pub proxy: EmbyProxyConfigView,
+    pub webhook: EmbyWebhookConfigView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -192,6 +193,12 @@ pub struct EmbyProxyConfigView {
     pub enable: bool,
     pub host: String,
     pub port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EmbyWebhookConfigView {
+    pub enable: bool,
+    pub token: SecretStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -267,6 +274,10 @@ pub(super) fn build_config_view(
                         enable: config.media.emby.is_proxy_enabled(),
                         host: config.media.emby.proxy.get_host().to_owned(),
                         port: config.media.emby.proxy.get_port(),
+                    },
+                    webhook: EmbyWebhookConfigView {
+                        enable: config.media.emby.is_webhook_enabled(),
+                        token: mask_secret(config.media.emby.get_webhook_token().unwrap_or("")),
                     },
                 },
             },

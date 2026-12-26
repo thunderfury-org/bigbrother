@@ -1045,6 +1045,7 @@ pub struct EmbyConfig {
     pub api_key: Option<String>,
     pub notify: EmbyNotifyConfig,
     pub proxy: EmbyProxyConfig,
+    pub webhook: EmbyWebhookConfig,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1069,6 +1070,36 @@ pub struct EmbyProxyConfig {
     pub host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+}
+
+#[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
+pub struct EmbyWebhookConfig {
+    pub enable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+impl std::fmt::Debug for EmbyWebhookConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmbyWebhookConfig")
+            .field("enable", &self.enable)
+            .field(
+                "token",
+                &if self.get_token().is_some() {
+                    Some("[REDACTED]")
+                } else {
+                    None
+                },
+            )
+            .finish()
+    }
+}
+
+impl EmbyWebhookConfig {
+    pub fn get_token(&self) -> Option<&str> {
+        trimmed_non_empty(self.token.as_deref())
+    }
 }
 
 // ── Console ──
@@ -1305,6 +1336,14 @@ impl EmbyConfig {
 
     pub fn get_emby_prefix(&self) -> &str {
         self.notify.path_mapping.emby_prefix.as_str()
+    }
+
+    pub fn is_webhook_enabled(&self) -> bool {
+        self.webhook.enable
+    }
+
+    pub fn get_webhook_token(&self) -> Option<&str> {
+        self.webhook.get_token()
     }
 }
 

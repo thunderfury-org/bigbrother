@@ -69,6 +69,9 @@ media:
       enable: false
       host: 0.0.0.0
       port: 8097
+    webhook:
+      enable: false
+      token: ""
 
 # 6. Web 控制台监听配置（默认启用；为防自锁在 Web 中只读，如需更改或关闭请直接编辑本文件并重启服务）
 console:

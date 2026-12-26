@@ -968,3 +968,78 @@ async fn ntfy_notifications_crud_redacts_secrets_and_validates_fields() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn media_emby_webhook_config_roundtrip_masks_token_and_never_marks_restart() {
+    let dir = TempDataDir::new(true);
+    dir.write_config("");
+    let router = router_for_dir(&dir).await;
+
+    let resp = router
+        .clone()
+        .oneshot(json_req(
+            "PUT",
+            "/api/config/media.emby",
+            json!({
+                "server_url": "",
+                "api_key": { "action": "keep" },
+                "notify": { "enable": false },
+                "proxy": { "enable": false, "host": "0.0.0.0", "port": 8097 },
+                "webhook": {
+                    "enable": true,
+                    "token": { "action": "set", "value": "wh-plain-secret-0001" }
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_raw = body_text(resp).await;
+    assert!(!body_raw.contains("wh-plain-secret-0001"));
+    let body: Value = serde_json::from_str(&body_raw).unwrap();
+    assert_eq!(body["pending_restart_sections"], json!([]));
+    assert_eq!(
+        body["sections"]["media"]["emby"]["webhook"],
+        json!({
+            "enable": true,
+            "token": { "configured": true, "preview": "wh-p...0001" }
+        })
+    );
+
+    let get_resp = router
+        .clone()
+        .oneshot(req("GET", "/api/config"))
+        .await
+        .unwrap();
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let get_raw = body_text(get_resp).await;
+    assert!(!get_raw.contains("wh-plain-secret-0001"));
+
+    let bad_resp = router
+        .clone()
+        .oneshot(json_req(
+            "PUT",
+            "/api/config/media.emby",
+            json!({
+                "server_url": "",
+                "api_key": { "action": "keep" },
+                "notify": { "enable": false },
+                "proxy": { "enable": false, "host": "0.0.0.0", "port": 8097 },
+                "webhook": {
+                    "enable": true,
+                    "token": { "action": "set", "value": "   " }
+                }
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+    let bad_body: Value = serde_json::from_str(&body_text(bad_resp).await).unwrap();
+    assert!(
+        bad_body["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["field"] == "webhook.token")
+    );
+}

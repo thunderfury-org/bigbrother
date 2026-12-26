@@ -78,6 +78,10 @@ function makeConfigResponse(overrides?: Partial<ConfigResponse>): ConfigResponse
             host: '127.0.0.1',
             port: 8097,
           },
+          webhook: {
+            enable: false,
+            token: unconfiguredSecret,
+          },
         },
       },
       console: { enable: true, host: '127.0.0.1', port: 3200, readonly: true },
@@ -1157,8 +1161,18 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
         const payload = JSON.parse(String(init?.body)) as {
           proxy: { enable: boolean; host: string; port: number };
           notify: { enable: boolean; path_mapping: { local_prefix: string; emby_prefix: string } };
+          webhook: {
+            enable: boolean;
+            token: { action: 'keep' } | { action: 'clear' } | { action: 'set'; value: string };
+          };
           server_url: string | null;
         };
+        const nextWebhookToken =
+          payload.webhook.token.action === 'clear'
+            ? { configured: false, preview: null }
+            : payload.webhook.token.action === 'set'
+              ? { configured: true, preview: 'gen...tok' }
+              : currentConfig.sections.media.emby.webhook.token;
         currentConfig = {
           ...currentConfig,
           pending_restart_sections: payload.proxy.enable ? ['media.emby.proxy'] : [],
@@ -1171,6 +1185,10 @@ describe('SettingsPage integration connectivity, dirty locking, secret visibilit
                 server_url: payload.server_url,
                 notify: payload.notify,
                 proxy: payload.proxy,
+                webhook: {
+                  enable: payload.webhook.enable,
+                  token: nextWebhookToken,
+                },
               },
             },
           },
@@ -1871,6 +1889,131 @@ describe('SettingsPage refresh concurrency locking', () => {
     await waitFor(() => {
       expect(deletedIds).toEqual(['ntfy-main']);
       expect(screen.queryByRole('form', { name: 'ntfy 通知' })).toBeNull();
+    });
+  });
+
+  test('enables Emby Webhook, generates random token, copies draft URL, saves, and clears token', async () => {
+    let currentConfig = makeConfigResponse();
+    const savedPayloads: Array<Record<string, unknown>> = [];
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url === '/api/config' && method === 'GET') {
+        return jsonResponse(currentConfig);
+      }
+      if (url.startsWith('/api/drives/') && url.endsWith('/auth')) {
+        const status: DriveAuthStatus = {
+          credentials_configured: true,
+          status: 'authorized',
+          expires_at: null,
+          has_refresh_token: false,
+          has_cookie: false,
+          last_check: null,
+        };
+        return jsonResponse(status);
+      }
+      if (url === '/api/config/media.emby' && method === 'PUT') {
+        const payload = JSON.parse(String(init?.body)) as {
+          server_url: string | null;
+          notify: { enable: boolean; path_mapping: { local_prefix: string; emby_prefix: string } };
+          proxy: { enable: boolean; host: string; port: number };
+          webhook: {
+            enable: boolean;
+            token: { action: 'keep' } | { action: 'clear' } | { action: 'set'; value: string };
+          };
+        };
+        savedPayloads.push(payload);
+        const nextToken =
+          payload.webhook.token.action === 'clear'
+            ? { configured: false, preview: null }
+            : payload.webhook.token.action === 'set'
+              ? { configured: true, preview: 'abcd...wxyz' }
+              : currentConfig.sections.media.emby.webhook.token;
+        currentConfig = {
+          ...currentConfig,
+          pending_restart_sections: [],
+          sections: {
+            ...currentConfig.sections,
+            media: {
+              ...currentConfig.sections.media,
+              emby: {
+                ...currentConfig.sections.media.emby,
+                server_url: payload.server_url,
+                notify: payload.notify,
+                proxy: payload.proxy,
+                webhook: {
+                  enable: payload.webhook.enable,
+                  token: nextToken,
+                },
+              },
+            },
+          },
+        };
+        return jsonResponse(currentConfig);
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    }) as typeof fetch;
+
+    render(SettingsPage);
+    await screen.findByLabelText('Web 控制台状态');
+    await fireEvent.click(screen.getByRole('tab', { name: /媒体库与播放/ }));
+
+    const embyForm = await screen.findByRole('form', { name: 'Emby 联动与代理' });
+    const urlInput = within(embyForm).getByLabelText('回调地址') as HTMLInputElement;
+    expect(urlInput.value).toBe(`${window.location.origin}/api/webhooks/emby`);
+
+    // Enable webhook and generate random token
+    await fireEvent.click(within(embyForm).getByLabelText('启用 Webhook 回调'));
+    await fireEvent.click(within(embyForm).getByRole('button', { name: '随机生成' }));
+
+    const tokenInput = within(embyForm).getByLabelText('回调密钥') as HTMLInputElement;
+    const generatedToken = tokenInput.value;
+    expect(generatedToken.length).toBeGreaterThanOrEqual(24);
+    const expectedDraftUrl = `${window.location.origin}/api/webhooks/emby?token=${encodeURIComponent(generatedToken)}`;
+    expect(urlInput.value).toBe(expectedDraftUrl);
+
+    // Copy draft URL before saving
+    await fireEvent.click(within(embyForm).getByRole('button', { name: '复制地址' }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(expectedDraftUrl);
+    });
+
+    // Save changes -> webhook enabled, token masked, <YOUR_TOKEN> placeholder shown
+    await fireEvent.click(within(embyForm).getByRole('button', { name: '保存更改' }));
+    await waitFor(() => {
+      expect(savedPayloads.length).toBe(1);
+    });
+    expect(savedPayloads[0]).toMatchObject({
+      webhook: {
+        enable: true,
+        token: { action: 'set', value: generatedToken },
+      },
+    });
+    await waitFor(() => {
+      expect(urlInput.value).toBe(`${window.location.origin}/api/webhooks/emby?token=<YOUR_TOKEN>`);
+    });
+
+    // Clear token and save -> back to open URL
+    await fireEvent.click(within(embyForm).getByRole('button', { name: '清除' }));
+    expect(urlInput.value).toBe(`${window.location.origin}/api/webhooks/emby`);
+    await fireEvent.click(within(embyForm).getByRole('button', { name: '保存更改' }));
+    await waitFor(() => {
+      expect(savedPayloads.length).toBe(2);
+    });
+    expect(savedPayloads[1]).toMatchObject({
+      webhook: {
+        enable: true,
+        token: { action: 'clear' },
+      },
+    });
+    await waitFor(() => {
+      expect(urlInput.value).toBe(`${window.location.origin}/api/webhooks/emby`);
     });
   });
 });

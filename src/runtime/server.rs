@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::runtime::{
     MediaDownloadUrlService, ObservationProcessor,
@@ -13,6 +13,7 @@ use bigbrother_application::{
     import::media_source_observation::ProcessObservationService,
     import::recorded_import::RecordedImportService,
     library::library_sync::LibrarySyncController,
+    ops::emby_webhook::EmbyWebhookService,
     ops::integration_check::IntegrationCheckService,
     ports::{
         CommunityCatalogHandle, DriveRegistryHandle, ImportRecordRepo, MediaLibraryRepo,
@@ -245,7 +246,10 @@ async fn run_with_shutdown_ctx(
     if let Some(proxy_ctx) = emby_proxy_ctx {
         config_coordinator = config_coordinator.with_reload_handler(Arc::new(proxy_ctx));
     }
-    let (console_addr, console_router) = if config.get_console_config().is_enabled() {
+    let (console_addr, console_router, emby_webhook_service) = if config
+        .get_console_config()
+        .is_enabled()
+    {
         let repo = ctx.import_record_repository().await?;
         let file_index_service = ctx.file_index_service().await?;
         let console_db = ctx.db().await?.clone();
@@ -346,6 +350,7 @@ async fn run_with_shutdown_ctx(
             })
         }));
         let integration_check = IntegrationCheckService::new(integration_probe);
+        let emby_webhook_service = EmbyWebhookService::new(Arc::new(event_bus.clone()));
         let recorded_import = Arc::new(RecordedImportService::new(repo.clone()));
         let import_record_repo: ImportRecordRepo = Arc::new(repo);
         let subscription_repo: SubscriptionRepo = Arc::new(subscription_repo);
@@ -368,6 +373,7 @@ async fn run_with_shutdown_ctx(
                 config_coordinator,
                 drive_auth,
                 integration_check,
+                emby_webhook: emby_webhook_service.clone(),
                 asset_lookup: Arc::new(|path| {
                     let file = bigbrother_web_assets::get_asset(path)?;
                     Some(AssetFile {
@@ -376,14 +382,21 @@ async fn run_with_shutdown_ctx(
                     })
                 }),
             })),
+            Some(emby_webhook_service),
         )
     } else {
-        (None, None)
+        if config.get_emby_config().is_webhook_enabled() {
+            warn!(
+                "media.emby.webhook.enable is true while console.enable is false; Emby webhook endpoint POST /api/webhooks/emby will not be served until console is enabled"
+            );
+        }
+        (None, None, None)
     };
 
     // Concurrent run
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let shutdown_tx = std::sync::Arc::new(shutdown_tx);
+    let (http_stopped_tx, http_stopped_rx) = tokio::sync::oneshot::channel::<()>();
 
     let shutdown_tx_trigger = shutdown_tx.clone();
     tokio::spawn(async move {
@@ -439,6 +452,7 @@ async fn run_with_shutdown_ctx(
                 None => Ok(()),
             };
             let _ = shutdown_tx_servers.send(true);
+            let _ = http_stopped_tx.send(());
             res
         },
         // Event delivery
@@ -467,6 +481,16 @@ async fn run_with_shutdown_ctx(
                 .await?;
             info!("Event bus is running");
             let _ = shutdown_rx_event.wait_for(|&s| s).await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), http_stopped_rx).await;
+            if let Some(webhook_service) = emby_webhook_service {
+                let flushed = webhook_service.shutdown_and_flush().await;
+                if flushed > 0 {
+                    info!(
+                        flushed_batches = flushed,
+                        "Flushed pending Emby webhook episode batches into EventBus"
+                    );
+                }
+            }
             info!("Shutting down event bus...");
             event_bus_for_delivery.shutdown().await;
             Ok::<(), AppError>(())

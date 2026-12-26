@@ -10,6 +10,7 @@ import {
   SETTINGS_GROUPS,
   buildAllDrafts,
   buildDrivePatchFromDraft,
+  buildEmbyWebhookCallbackUrl,
   buildNotificationPatchFromDraft,
   cancelSecretClear,
   computeDirtyDrives,
@@ -25,6 +26,7 @@ import {
   driveProviderLabel,
   formatDriveTimestamp,
   formatIntegrationCheckDetails,
+  generateWebhookToken,
   hasAnyDirtySection,
   integrationDisplayName,
   isCreateDriveDraftDirty,
@@ -158,6 +160,10 @@ function makeConfigResponse(overrides?: Partial<ConfigResponse>): ConfigResponse
             enable: false,
             host: '127.0.0.1',
             port: 8097,
+          },
+          webhook: {
+            enable: false,
+            token: unconfigured,
           },
         },
       },
@@ -999,5 +1005,55 @@ describe('ntfy notification draft helpers', () => {
     expect(validateNotificationDraftClient(tg).fieldErrors.chat_id).toBe(
       'Chat ID数值超出安全整数范围',
     );
+  });
+});
+
+describe('emby webhook draft helpers and callback URL preview', () => {
+  test('tracks webhook enable and secret token dirtiness under media.emby', () => {
+    const config = makeConfigResponse();
+    const drafts = buildAllDrafts(config);
+    expect(computeDirtySections(config, drafts)['media.emby']).toBe(false);
+
+    drafts.media_emby.webhook_enable = true;
+    expect(computeDirtySections(config, drafts)['media.emby']).toBe(true);
+
+    drafts.media_emby.webhook_enable = false;
+    drafts.media_emby.webhook_token = setSecretInput(drafts.media_emby.webhook_token, 'new-tok');
+    expect(computeDirtySections(config, drafts)['media.emby']).toBe(true);
+  });
+
+  test('generates url-safe token and builds callback previews for all four modes', () => {
+    const token = generateWebhookToken();
+    expect(token.length).toBeGreaterThanOrEqual(24);
+    expect(token).toMatch(/^[A-Za-z0-9_-]+$/);
+
+    const open = buildEmbyWebhookCallbackUrl(
+      'http://nas.local:3200/',
+      createSecretFieldState({ configured: false, preview: null }),
+    );
+    expect(open.mode).toBe('open');
+    expect(open.url).toBe('http://nas.local:3200/api/webhooks/emby');
+
+    const configured = buildEmbyWebhookCallbackUrl(
+      'http://nas.local:3200',
+      createSecretFieldState({ configured: true, preview: 'ab...yz' }),
+    );
+    expect(configured.mode).toBe('configured');
+    expect(configured.url).toBe('http://nas.local:3200/api/webhooks/emby?token=<YOUR_TOKEN>');
+
+    const draft = buildEmbyWebhookCallbackUrl(
+      'http://nas.local:3200',
+      setSecretInput(createSecretFieldState({ configured: true, preview: 'ab...yz' }), 'tok+1/2='),
+    );
+    expect(draft.mode).toBe('draft');
+    expect(draft.url).toBe('http://nas.local:3200/api/webhooks/emby?token=tok%2B1%2F2%3D');
+
+    const clearing = buildEmbyWebhookCallbackUrl(
+      'null',
+      markSecretClear(createSecretFieldState({ configured: true, preview: 'ab...yz' })),
+      { host: '0.0.0.0', port: 3201 },
+    );
+    expect(clearing.mode).toBe('pending_clear');
+    expect(clearing.url).toBe('http://127.0.0.1:3201/api/webhooks/emby');
   });
 });

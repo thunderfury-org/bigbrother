@@ -450,6 +450,10 @@ export function createSettingsController() {
         host: drafts.media_emby.proxy_host,
         port: proxyPort,
       },
+      webhook: {
+        enable: drafts.media_emby.webhook_enable,
+        token: toSecretUpdate(drafts.media_emby.webhook_token, true),
+      },
     });
   }
 

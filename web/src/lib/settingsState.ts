@@ -29,6 +29,7 @@ import {
 } from './settings/sourceSiteDrafts';
 
 export * from './settings/secrets';
+export * from './settings/embyWebhook';
 export * from './settings/driveDrafts';
 export * from './settings/sourceSiteDrafts';
 export * from './settings/notificationDrafts';
@@ -72,6 +73,8 @@ export interface SettingsDrafts {
     proxy_enable: boolean;
     proxy_host: string;
     proxy_port: string;
+    webhook_enable: boolean;
+    webhook_token: SecretFieldState;
   };
 }
 
@@ -133,6 +136,8 @@ export function createInitialDrafts(): SettingsDrafts {
       proxy_enable: false,
       proxy_host: '0.0.0.0',
       proxy_port: '8097',
+      webhook_enable: false,
+      webhook_token: createSecretFieldState(UNCONFIGURED_SECRET),
     },
   };
 }
@@ -194,6 +199,8 @@ export function buildSectionDraft<K extends EditableConfigSection>(
         proxy_enable: s.media.emby.proxy.enable,
         proxy_host: s.media.emby.proxy.host,
         proxy_port: String(s.media.emby.proxy.port),
+        webhook_enable: s.media.emby.webhook.enable,
+        webhook_token: createSecretFieldState(s.media.emby.webhook.token),
       } as SettingsDrafts[DraftKeyForSection<K>];
   }
 }
@@ -276,7 +283,9 @@ export function computeDirtySections(
       drafts.media_emby.emby_prefix !== s.media.emby.notify.path_mapping.emby_prefix ||
       drafts.media_emby.proxy_enable !== s.media.emby.proxy.enable ||
       drafts.media_emby.proxy_host !== s.media.emby.proxy.host ||
-      trimStr(drafts.media_emby.proxy_port) !== String(s.media.emby.proxy.port),
+      trimStr(drafts.media_emby.proxy_port) !== String(s.media.emby.proxy.port) ||
+      drafts.media_emby.webhook_enable !== s.media.emby.webhook.enable ||
+      isSecretFieldDirty(drafts.media_emby.webhook_token, true),
   };
 }
 

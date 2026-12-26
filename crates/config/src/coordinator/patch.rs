@@ -225,6 +225,13 @@ struct EmbyProxyPatch {
     port: i64,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct EmbyWebhookPatch {
+    enable: bool,
+    token: SecretUpdate,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MediaEmbyPatch {
@@ -235,6 +242,8 @@ struct MediaEmbyPatch {
     #[serde(default)]
     notify: EmbyNotifyPatch,
     proxy: EmbyProxyPatch,
+    #[serde(default)]
+    webhook: Option<EmbyWebhookPatch>,
 }
 
 pub(super) fn parse_patch<T: for<'de> Deserialize<'de>>(
@@ -467,6 +476,15 @@ pub(super) fn apply_section_patch(
             match validate_port(patch.proxy.port, "proxy.port") {
                 Ok(port) => candidate.media.emby.proxy.port = Some(port),
                 Err(err) => errors.push(err),
+            }
+            if let Some(webhook_patch) = patch.webhook {
+                candidate.media.emby.webhook.enable = webhook_patch.enable;
+                apply_optional_secret_update(
+                    &mut candidate.media.emby.webhook.token,
+                    webhook_patch.token,
+                    "webhook.token",
+                    errors,
+                );
             }
         }
     }

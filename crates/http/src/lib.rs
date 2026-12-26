@@ -12,6 +12,7 @@ pub mod console;
 pub mod console_assets;
 pub mod drive_auth;
 pub mod emby_proxy;
+pub mod emby_webhook;
 pub mod integration_check;
 pub mod library;
 pub mod library_workbench;

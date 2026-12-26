@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Check from '@lucide/svelte/icons/check';
+  import Copy from '@lucide/svelte/icons/copy';
+  import Dices from '@lucide/svelte/icons/dices';
   import type {
     BuiltinIntegrationTestTarget,
     ConfigResponse,
@@ -6,14 +9,19 @@
     IntegrationCheckResult,
     IntegrationTestTarget,
   } from '../api';
+  import { copyToClipboard } from '../clipboard';
   import IntegrationCheckFeedback from '../IntegrationCheckFeedback.svelte';
   import SecretField from '../SecretField.svelte';
   import {
+    buildEmbyWebhookCallbackUrl,
+    generateWebhookToken,
     sectionReloadBadge,
+    setSecretInput,
     type DirtySectionsMap,
     type SecretFieldState,
     type SettingsDrafts,
   } from '../settingsState';
+  import { toasts } from '../toast.svelte';
   import SettingsSectionBand from './SettingsSectionBand.svelte';
   import './settings.css';
 
@@ -54,6 +62,38 @@
   }: Props = $props();
 
   const proxyBadge = $derived(sectionReloadBadge('media.emby.proxy', pendingRestartSections));
+  const browserOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const webhookPreview = $derived(
+    buildEmbyWebhookCallbackUrl(browserOrigin, drafts.media_emby.webhook_token, {
+      host: config.sections.console.host,
+      port: config.sections.console.port,
+    }),
+  );
+  let webhookUrlCopied = $state(false);
+  let webhookCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function copyWebhookUrl() {
+    try {
+      await copyToClipboard(webhookPreview.url);
+      webhookUrlCopied = true;
+      toasts.success('已复制回调地址');
+      if (webhookCopyTimer) {
+        clearTimeout(webhookCopyTimer);
+      }
+      webhookCopyTimer = setTimeout(() => {
+        webhookUrlCopied = false;
+        webhookCopyTimer = null;
+      }, 2000);
+    } catch {
+      toasts.error('复制失败，请手动复制回调地址');
+    }
+  }
+
+  function handleGenerateWebhookToken() {
+    const token = generateWebhookToken();
+    drafts.media_emby.webhook_token = setSecretInput(drafts.media_emby.webhook_token, token);
+    toasts.info('已生成随机回调密钥，可先复制回调地址再保存更改');
+  }
 </script>
 
 <div class="media-stack">
@@ -172,7 +212,7 @@
   <SettingsSectionBand
     id="section-media-emby"
     title="Emby 联动与代理"
-    description="共用同一组 Emby 服务地址与 API Key，支持媒体变更增量通知与播放直链 302 代理。"
+    description="支持媒体变更增量通知、播放直链 302 代理与新媒体入库回调推送；增量通知与播放代理共用上方服务地址与 API Key。"
     badge={sectionReloadBadge('media.emby', pendingRestartSections)}
     dirty={dirtyMap['media.emby']}
     restartPending={pendingRestartSections.includes('media.emby.proxy')}
@@ -331,6 +371,87 @@
           </div>
         </div>
       </div>
+
+      <div
+        class={['emby-subcard emby-subcard-wide', { "is-muted-sub": !drafts.media_emby.webhook_enable }]}
+      >
+        <div class="emby-subhead">
+          <div class="emby-subhead-copy">
+            <div class="s-card-title-row">
+              <h4 class="emby-subtitle">Webhook 回调</h4>
+              <span class="s-pill is-live">即时生效</span>
+            </div>
+            <p class="s-hint">
+              接收 Emby 新媒体入库推送并转发到已启用的通知渠道，无需填写上方 Emby 地址与密钥。
+            </p>
+          </div>
+          <label class="bb-switch" for="emby-webhook-enable" title="启用 Webhook 回调">
+            <input
+              id="emby-webhook-enable"
+              type="checkbox"
+              class="bb-switch-input"
+              aria-label="启用 Webhook 回调"
+              bind:checked={drafts.media_emby.webhook_enable}
+              disabled={refreshing}
+            />
+            <span class="bb-switch-track" aria-hidden="true">
+              <span class="bb-switch-thumb"></span>
+            </span>
+          </label>
+        </div>
+
+        <div class="s-field">
+          <label class="s-label" for="emby-webhook-url">回调地址</label>
+          <div class="webhook-url-row">
+            <input
+              id="emby-webhook-url"
+              type="text"
+              readonly
+              aria-readonly="true"
+              class="s-input mono webhook-url-input"
+              value={webhookPreview.url}
+              disabled={refreshing}
+            />
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm webhook-copy-btn"
+              disabled={refreshing}
+              onclick={() => void copyWebhookUrl()}
+            >
+              {#if webhookUrlCopied}
+                <Check size={14} />
+                <span>已复制</span>
+              {:else}
+                <Copy size={14} />
+                <span>复制地址</span>
+              {/if}
+            </button>
+          </div>
+          <p class="s-hint">{webhookPreview.hint}</p>
+        </div>
+
+        <SecretField
+          id="emby-webhook-token"
+          label="回调密钥"
+          field={drafts.media_emby.webhook_token}
+          error={fieldErrors['media.emby']?.['webhook.token']}
+          disabled={refreshing}
+          hint="留空表示免密接收；设置后支持通过地址参数或请求头校验。"
+          onchange={(next: SecretFieldState) => (drafts.media_emby.webhook_token = next)}
+        >
+          {#snippet extraActions()}
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm webhook-gen-btn"
+              disabled={refreshing}
+              onclick={handleGenerateWebhookToken}
+            >
+              <Dices size={14} />
+              <span>随机生成</span>
+            </button>
+          {/snippet}
+        </SecretField>
+      </div>
     </div>
   </SettingsSectionBand>
 </div>
@@ -397,9 +518,41 @@
     color: var(--color-bb-ink-strong);
   }
 
+  .emby-subcard-wide {
+    grid-column: 1 / -1;
+  }
+
+  .webhook-url-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .webhook-url-input {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    color: var(--color-bb-ink-secondary);
+    background: var(--color-bb-surface);
+  }
+
+  .webhook-copy-btn,
+  .webhook-gen-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
   @media (max-width: 640px) {
     .emby-subgrid {
       grid-template-columns: minmax(0, 1fr);
+    }
+
+    .webhook-url-row {
+      flex-wrap: wrap;
+    }
+
+    .webhook-url-input {
+      flex: 1 1 100%;
     }
   }
 </style>

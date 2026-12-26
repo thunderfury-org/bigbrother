@@ -56,7 +56,7 @@ export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
     id: 'media',
     label: '媒体库与播放',
     sublabel: '路径、STRM 服务、Emby',
-    description: '配置本地 STRM 根目录、STRM 重定向服务以及 Emby 通知与播放代理',
+    description: '配置本地 STRM 根目录、STRM 重定向服务以及 Emby 通知、回调与播放代理',
     sections: ['media.local', 'media.server', 'media.emby', 'media.emby.proxy'],
   },
 ];
