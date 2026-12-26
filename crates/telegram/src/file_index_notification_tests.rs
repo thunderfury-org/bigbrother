@@ -135,10 +135,25 @@ async fn import_and_observation_notifications_route_replies_and_structured_broad
         &AppError::InvalidParameter("bad link".to_owned()),
     )
     .await;
+    let group_ctx = SourceContext::Telegram(TelegramSourceContext {
+        channel_post: false,
+        reply_to_message_id: Some(12),
+        source_chat_id: -100555,
+        source_message_id: 12,
+        source_message_link: None,
+    });
     send_observation_feedback(&bus, Some(&dm_ctx), Some(9), "import_start", "开始处理").await;
+    send_observation_feedback(
+        &bus,
+        Some(&group_ctx),
+        Some(12),
+        "import_start",
+        "群组开始处理",
+    )
+    .await;
 
     let events = bus.recorded_events();
-    assert_eq!(events.len(), 9);
+    assert_eq!(events.len(), 10);
 
     let parse_notif = |idx: usize| -> OutboundMessage {
         assert_eq!(events[idx].event_name, OutboundMessage::NAME);
@@ -179,9 +194,10 @@ async fn import_and_observation_notifications_route_replies_and_structured_broad
     assert_eq!(n4.priority, None);
     assert_eq!(n4.tags, vec!["import", "skipped"]);
 
-    // DM import routes to SendTelegramReply without source link suffix.
+    // DM import routes to SendTelegramReply without source link suffix and leaves chat_id unset so it follows sources.telegram.user_id.
     let r5 = parse_reply(5);
     assert_eq!(r5.reply_to, 9);
+    assert_eq!(r5.chat_id, None);
     assert!(!r5.message.contains("源消息:"));
 
     // No new media.
@@ -204,8 +220,14 @@ async fn import_and_observation_notifications_route_replies_and_structured_broad
         Some("https://t.me/c/1234567890/321")
     );
 
-    // Interactive feedback routes to SendTelegramReply.
+    // Interactive feedback routes to SendTelegramReply; DM leaves chat_id unset while groups preserve chat_id.
     let r8 = parse_reply(8);
     assert_eq!(r8.reply_to, 9);
+    assert_eq!(r8.chat_id, None);
     assert_eq!(r8.message, "开始处理");
+
+    let r9 = parse_reply(9);
+    assert_eq!(r9.reply_to, 12);
+    assert_eq!(r9.chat_id, Some(-100555));
+    assert_eq!(r9.message, "群组开始处理");
 }

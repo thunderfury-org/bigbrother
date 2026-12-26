@@ -18,6 +18,8 @@ use bigbrother_domain::error::AppResult;
 pub struct TelegramReply {
     pub message: String,
     pub reply_to: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<i64>,
 }
 
 impl TelegramReply {
@@ -25,7 +27,13 @@ impl TelegramReply {
         Self {
             message: message.into(),
             reply_to,
+            chat_id: None,
         }
+    }
+
+    pub fn with_optional_chat_id(mut self, chat_id: Option<i64>) -> Self {
+        self.chat_id = chat_id;
+        self
     }
 }
 
@@ -37,11 +45,12 @@ pub async fn on_send_telegram_reply(
     telegram: TelegramRuntimeHandle,
     payload: TelegramReply,
 ) -> AppResult<()> {
-    let Some((bot, user_id)) = telegram.sender_target() else {
+    let Some((bot, default_user_id)) = telegram.sender_target() else {
         warn!("sources.telegram bot_token is empty; skipping interactive reply message");
         return Ok(());
     };
-    bot.send_message(ChatId(user_id), payload.message)
+    let target_chat_id = payload.chat_id.unwrap_or(default_user_id);
+    bot.send_message(ChatId(target_chat_id), payload.message)
         .reply_parameters(ReplyParameters::new(MessageId(payload.reply_to)))
         .await
         .map_err(map_teloxide_request_err)?;

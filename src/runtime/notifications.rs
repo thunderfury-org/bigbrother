@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock},
+    sync::{Arc, Mutex as StdMutex},
     time::Duration,
 };
 
@@ -40,17 +40,16 @@ struct ChannelCooldownState {
     cooldown_until: DateTime<Utc>,
 }
 
-#[derive(Default)]
-struct CooldownRegistry {
+struct DeliveryState {
+    channels: Vec<PreparedNotificationChannel>,
     generation: u64,
-    entries: HashMap<String, ChannelCooldownState>,
+    cooldowns: HashMap<String, ChannelCooldownState>,
 }
 
 #[derive(Clone)]
 pub(crate) struct NotificationDeliveryContext {
     event_bus: EventPublisherHandle,
-    channels: Arc<StdRwLock<Vec<PreparedNotificationChannel>>>,
-    cooldowns: Arc<StdMutex<CooldownRegistry>>,
+    state: Arc<StdMutex<DeliveryState>>,
     cooldown_base: Duration,
     cooldown_max: Duration,
 }
@@ -60,8 +59,11 @@ impl NotificationDeliveryContext {
         let prepared = build_prepared_channels(config);
         Self {
             event_bus,
-            channels: Arc::new(StdRwLock::new(prepared)),
-            cooldowns: Arc::new(StdMutex::new(CooldownRegistry::default())),
+            state: Arc::new(StdMutex::new(DeliveryState {
+                channels: prepared,
+                generation: 0,
+                cooldowns: HashMap::new(),
+            })),
             cooldown_base: DEFAULT_COOLDOWN_BASE,
             cooldown_max: DEFAULT_COOLDOWN_MAX,
         }
@@ -76,44 +78,30 @@ impl NotificationDeliveryContext {
 
     pub(crate) fn apply_config(&self, config: &AppConfig) {
         let prepared = build_prepared_channels(config);
-        {
-            let mut guard = self
-                .channels
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *guard = prepared;
-        }
-        {
-            let mut cooldowns = self
-                .cooldowns
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cooldowns.generation = cooldowns.generation.wrapping_add(1);
-            cooldowns.entries.clear();
-        }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.channels = prepared;
+        state.generation = state.generation.wrapping_add(1);
+        state.cooldowns.clear();
     }
 
     fn snapshot_channels(&self) -> (Vec<PreparedNotificationChannel>, u64) {
-        let channels = self
-            .channels
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let generation = self
-            .cooldowns
+        let state = self
+            .state
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .generation;
-        (channels, generation)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (state.channels.clone(), state.generation)
     }
 
     fn active_cooldown(&self, channel_id: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let guard = self
-            .cooldowns
+            .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard
-            .entries
+            .cooldowns
             .get(channel_id)
             .filter(|state| state.cooldown_until > now)
             .map(|state| state.cooldown_until)
@@ -121,13 +109,13 @@ impl NotificationDeliveryContext {
 
     fn record_channel_success(&self, channel_id: &str, generation: u64) {
         let mut guard = self
-            .cooldowns
+            .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if guard.generation != generation {
             return;
         }
-        if guard.entries.remove(channel_id).is_some() {
+        if guard.cooldowns.remove(channel_id).is_some() {
             info!(
                 channel_id,
                 "Cleared notification channel cooldown after successful delivery"
@@ -143,7 +131,7 @@ impl NotificationDeliveryContext {
     ) -> Option<DateTime<Utc>> {
         let (consecutive_failures, cooldown_until, cooldown_delay) = {
             let mut guard = self
-                .cooldowns
+                .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if guard.generation != generation {
@@ -155,7 +143,7 @@ impl NotificationDeliveryContext {
             }
             let entry =
                 guard
-                    .entries
+                    .cooldowns
                     .entry(channel_id.to_owned())
                     .or_insert(ChannelCooldownState {
                         consecutive_failures: 0,

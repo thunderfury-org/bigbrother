@@ -43,7 +43,7 @@ After #243 decoupled notification orchestration into `src/runtime/notifications.
 
 ### 1. Split Interactive Replies from Outbound Notifications
 
-- Define `TelegramReply` (`Event::NAME = "SendTelegramReply"`, payload `{ message: String, reply_to: i32 }`) and its consumer `on_send_telegram_reply` inside `bigbrother-telegram` alongside `ProcessMediaSources`.
+- Define `TelegramReply` (`Event::NAME = "SendTelegramReply"`, payload `{ message: String, reply_to: i32, chat_id: Option<i64> }`, where `chat_id` is populated for non-private/group chats `chat_id < 0` and falls back to `sources.telegram.user_id` for private DMs and legacy migrated rows) and its consumer `on_send_telegram_reply` inside `bigbrother-telegram` alongside `ProcessMediaSources`.
 - Remove `reply_to` from `bigbrother-application::ports::Message` (`SendNotification`) and remove `TelegramRuntimeHandle` from `NotificationDeliveryContext`.
 - Add an idempotent SeaORM migration moving pending `SendNotification` rows where `json_extract(payload, '$.reply_to') IS NOT NULL` to `SendTelegramReply` while leaving the JSON payload unchanged for lossless deserialization.
 

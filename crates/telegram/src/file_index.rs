@@ -431,7 +431,11 @@ async fn publish_observation_feedback(
             source_message_id = ?source_context.map(SourceContext::source_message_id),
             "Publishing interactive reply"
         );
-        publish_event(event_bus, &TelegramReply::new(text, reply_to_id)).await
+        let reply_chat_id = source_context
+            .map(SourceContext::source_chat_id)
+            .filter(|chat_id| *chat_id < 0);
+        let reply = TelegramReply::new(text, reply_to_id).with_optional_chat_id(reply_chat_id);
+        publish_event(event_bus, &reply).await
     } else {
         info!(
             feedback_kind,

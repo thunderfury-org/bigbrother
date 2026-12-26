@@ -20,6 +20,43 @@ fn telegram_reply_deserializes_legacy_notification_json_with_extra_fields() {
 
     let parsed: TelegramReply = serde_json::from_str(&legacy_json).unwrap();
     assert_eq!(parsed, TelegramReply::new("开始处理分享", 42));
+    assert_eq!(parsed.chat_id, None);
+}
+
+#[tokio::test]
+async fn on_send_telegram_reply_targets_originating_group_chat_when_chat_id_is_set() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/bot111:tok/SendMessage"))
+        .and(body_partial_json(json!({
+            "chat_id": -100999,
+            "text": "group reply",
+            "reply_parameters": { "message_id": 15 }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "result": {
+                "message_id": 3,
+                "date": 1_700_000_000,
+                "chat": { "id": -100999, "type": "supergroup", "title": "test" },
+                "text": "group reply"
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let bot = teloxide::Bot::new("111:tok").set_api_url(server.uri().parse().unwrap());
+    let handle = TelegramRuntimeHandle::from_bot_for_test(bot, 1001);
+
+    on_send_telegram_reply(
+        handle,
+        TelegramReply::new("group reply", 15).with_optional_chat_id(Some(-100999)),
+    )
+    .await
+    .unwrap();
+
+    server.verify().await;
 }
 
 #[tokio::test]
