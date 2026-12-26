@@ -5,7 +5,7 @@ use tokio::time::sleep;
 use tracing::{error, warn};
 
 use super::policy::{EventOutcome, IntoEventOutcome, RetryPolicy};
-use crate::event::store::SeaOrmEventStore;
+use crate::event::store::{SeaOrmEventStore, sanitize_and_truncate_error};
 use bigbrother_application::ports::Event;
 use bigbrother_domain::error::{AppError, AppResult};
 
@@ -89,11 +89,12 @@ impl EventWorker {
                     Err(err) => {
                         let attempts = record.attempts.saturating_add(1);
                         let reason = format!("malformed payload: {err}");
+                        let log_reason = sanitize_and_truncate_error(&reason);
                         error!(
                             event_name = self.event_name,
                             event_id = record.id,
                             attempts,
-                            error = %err,
+                            error = %log_reason,
                             "Failed to deserialize event payload; moving to dead_letter"
                         );
                         self.mark_dead_letter_with_retry(record.id, attempts, &reason)
@@ -109,11 +110,12 @@ impl EventWorker {
                     EventOutcome::DeadLetter(err) => {
                         let attempts = record.attempts.saturating_add(1);
                         let err_msg = err.to_string();
+                        let log_err = sanitize_and_truncate_error(&err_msg);
                         error!(
                             event_name = self.event_name,
                             event_id = record.id,
                             attempts,
-                            error = %err_msg,
+                            error = %log_err,
                             "Non-retryable error processing event; moving to dead_letter"
                         );
                         self.mark_dead_letter_with_retry(record.id, attempts, &err_msg)
@@ -125,13 +127,14 @@ impl EventWorker {
                     } => {
                         let attempts = record.attempts.saturating_add(1);
                         let err_msg = err.to_string();
+                        let log_err = sanitize_and_truncate_error(&err_msg);
                         if attempts >= max_attempts {
                             error!(
                                 event_name = self.event_name,
                                 event_id = record.id,
                                 attempts,
                                 max_attempts,
-                                error = %err_msg,
+                                error = %log_err,
                                 "Event reached max retry attempts; moving to dead_letter"
                             );
                             self.mark_dead_letter_with_retry(record.id, attempts, &err_msg)
@@ -157,7 +160,7 @@ impl EventWorker {
                                 attempts,
                                 max_attempts,
                                 next_attempt_at = %next_attempt_at,
-                                error = %err_msg,
+                                error = %log_err,
                                 "Retryable error processing event; rescheduled for backoff"
                             );
                             self.reschedule_with_retry(

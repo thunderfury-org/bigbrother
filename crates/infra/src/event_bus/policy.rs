@@ -8,6 +8,16 @@ use chrono::{DateTime, Utc};
 
 use bigbrother_domain::error::{AppError, AppResult};
 
+/// Computes capped exponential delay `min(base * 2^(attempt - 1), max)`.
+pub fn exponential_backoff_capped(base: Duration, max: Duration, attempt: u32) -> Duration {
+    if base.is_zero() || max.is_zero() {
+        return Duration::ZERO;
+    }
+    let exp = attempt.saturating_sub(1).min(31);
+    let factor = 1u32.checked_shl(exp).unwrap_or(u32::MAX);
+    base.saturating_mul(factor).min(max)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPolicy {
     pub max_attempts: u32,
@@ -46,13 +56,8 @@ impl RetryPolicy {
 
     /// Computes exponential backoff `min(base * 2^(attempt - 1), max_delay)` with `±jitter_percent%`.
     pub fn backoff_for_attempt(&self, attempt: u32, seed: i64) -> Duration {
-        if self.base_delay.is_zero() || self.max_delay.is_zero() {
-            return Duration::ZERO;
-        }
-        let exp = attempt.saturating_sub(1).min(31);
-        let factor = 1u32.checked_shl(exp).unwrap_or(u32::MAX);
-        let capped = self.base_delay.saturating_mul(factor).min(self.max_delay);
-        if self.jitter_percent == 0 {
+        let capped = exponential_backoff_capped(self.base_delay, self.max_delay, attempt);
+        if capped.is_zero() || self.jitter_percent == 0 {
             return capped;
         }
         let pct = u64::from(self.jitter_percent.min(100));

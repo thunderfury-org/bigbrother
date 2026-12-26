@@ -28,7 +28,7 @@ impl MigrationTrait for Migration {
         }
         if !manager.has_column(EVENT_TABLE, "next_attempt_at").await? {
             db.execute_unprepared(
-                r#"ALTER TABLE "event" ADD COLUMN "next_attempt_at" TIMESTAMP NOT NULL DEFAULT '1970-01-01 00:00:00+00:00'"#,
+                r#"ALTER TABLE "event" ADD COLUMN "next_attempt_at" TIMESTAMP NOT NULL DEFAULT '1970-01-01T00:00:00+00:00'"#,
             )
             .await?;
         }

@@ -13,7 +13,7 @@ use tokio::{
 
 use super::*;
 use crate::{
-    event::publisher::EventBusPublisher,
+    event::{publisher::EventBusPublisher, store::EventStatus},
     migration::{Migrator, MigratorTrait},
     test_support::list_all_event_states,
 };
@@ -230,11 +230,11 @@ async fn prune_terminal_events_respects_status_and_retention_windows() {
     let mid_dead_letter = now - ChronoDuration::days(10);
 
     for (name, status, updated_at) in [
-        ("E", "succeeded", old_succeeded),
-        ("E", "succeeded", fresh_succeeded),
-        ("E", "dead_letter", old_dead_letter),
-        ("E", "dead_letter", mid_dead_letter),
-        ("E", "pending", old_dead_letter),
+        ("E", EventStatus::Succeeded.as_str(), old_succeeded),
+        ("E", EventStatus::Succeeded.as_str(), fresh_succeeded),
+        ("E", EventStatus::DeadLetter.as_str(), old_dead_letter),
+        ("E", EventStatus::DeadLetter.as_str(), mid_dead_letter),
+        ("E", EventStatus::Pending.as_str(), old_dead_letter),
     ] {
         db.execute_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
@@ -269,7 +269,14 @@ async fn prune_terminal_events_respects_status_and_retention_windows() {
 
     let remaining = list_all_event_states(&db).await;
     let statuses: Vec<&str> = remaining.iter().map(|r| r.status.as_str()).collect();
-    assert_eq!(statuses, vec!["succeeded", "dead_letter", "pending"]);
+    assert_eq!(
+        statuses,
+        vec![
+            EventStatus::Succeeded.as_str(),
+            EventStatus::DeadLetter.as_str(),
+            EventStatus::Pending.as_str(),
+        ]
+    );
 }
 
 #[tokio::test]

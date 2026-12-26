@@ -1,33 +1,15 @@
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::time::Duration;
 
 use bigbrother_application::import::ImportedMedia;
-use bigbrother_application::ports::{
-    Event, EventPublisher, Message as OutboundMessage, NotificationPriority,
-};
-use bigbrother_domain::error::{AppError, AppResult};
+use bigbrother_application::ports::{Event, Message as OutboundMessage, NotificationPriority};
+use bigbrother_domain::error::AppError;
 
 use super::{
     SourceContext, TelegramSourceContext, append_source_message_link_suffix,
     format_source_notification_text, send_import_error, send_import_results,
-    send_observation_notification,
+    send_observation_feedback,
 };
-use crate::reply::TelegramReply;
-
-#[derive(Clone, Default)]
-struct RecordingEventBus {
-    events: Arc<Mutex<Vec<(&'static str, String)>>>,
-}
-
-#[async_trait::async_trait]
-impl EventPublisher for RecordingEventBus {
-    async fn publish_raw(&self, event_name: &'static str, payload_json: String) -> AppResult<()> {
-        self.events.lock().unwrap().push((event_name, payload_json));
-        Ok(())
-    }
-}
+use crate::{reply::TelegramReply, test_support::InMemoryEventPublisher};
 
 fn channel_context(link: &str) -> SourceContext {
     SourceContext::Telegram(TelegramSourceContext {
@@ -87,7 +69,7 @@ fn appends_source_message_link_suffix_for_channel_notification_formatting() {
 
 #[tokio::test]
 async fn import_and_observation_notifications_route_replies_and_structured_broadcasts() {
-    let bus = RecordingEventBus::default();
+    let bus = InMemoryEventPublisher::default();
     let ch_ctx = channel_context("https://t.me/c/1234567890/321");
     let dm_ctx = dm_context(9);
 
@@ -153,18 +135,18 @@ async fn import_and_observation_notifications_route_replies_and_structured_broad
         &AppError::InvalidParameter("bad link".to_owned()),
     )
     .await;
-    send_observation_notification(&bus, Some(&dm_ctx), Some(9), "import_start", "开始处理").await;
+    send_observation_feedback(&bus, Some(&dm_ctx), Some(9), "import_start", "开始处理").await;
 
-    let events = bus.events.lock().unwrap();
+    let events = bus.recorded_events();
     assert_eq!(events.len(), 9);
 
     let parse_notif = |idx: usize| -> OutboundMessage {
-        assert_eq!(events[idx].0, OutboundMessage::NAME);
-        serde_json::from_str(&events[idx].1).unwrap()
+        assert_eq!(events[idx].event_name, OutboundMessage::NAME);
+        serde_json::from_str(&events[idx].payload).unwrap()
     };
     let parse_reply = |idx: usize| -> TelegramReply {
-        assert_eq!(events[idx].0, TelegramReply::NAME);
-        serde_json::from_str(&events[idx].1).unwrap()
+        assert_eq!(events[idx].event_name, TelegramReply::NAME);
+        serde_json::from_str(&events[idx].payload).unwrap()
     };
 
     let n0 = parse_notif(0);
@@ -222,7 +204,7 @@ async fn import_and_observation_notifications_route_replies_and_structured_broad
         Some("https://t.me/c/1234567890/321")
     );
 
-    // Observation notification routes to SendTelegramReply.
+    // Interactive feedback routes to SendTelegramReply.
     let r8 = parse_reply(8);
     assert_eq!(r8.reply_to, 9);
     assert_eq!(r8.message, "开始处理");

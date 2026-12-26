@@ -5,7 +5,7 @@ use tracing::{error, info, warn};
 
 use bigbrother_application::{
     library::delete_media::DeleteMediaService,
-    ports::{EventPublisher, EventPublisherHandle, Message as OutboundMessage, publish_event},
+    ports::{EventPublisher, EventPublisherHandle, publish_event},
 };
 use bigbrother_config::{
     config::{AppConfig, TelegramSourceConfig},
@@ -638,22 +638,14 @@ async fn handle_message(
     let confirm = match handling {
         SourceHandling::Ignore => return Ok(()),
         SourceHandling::NotifyNoValidMediaSource => {
-            let publish_res = if let Some(reply_to_id) = reply_to {
-                publish_event(
-                    runtime.event_bus(),
-                    &TelegramReply::new(NO_VALID_MEDIA_SOURCE_MESSAGE, reply_to_id),
-                )
-                .await
-            } else {
-                publish_event(
-                    runtime.event_bus(),
-                    &OutboundMessage::new(NO_VALID_MEDIA_SOURCE_MESSAGE),
-                )
-                .await
-            };
-            if let Err(err) = publish_res {
-                error!("Failed to send no-valid-media-source message: {err}");
-            }
+            file_index::send_observation_feedback(
+                runtime.event_bus(),
+                Some(&source_context),
+                reply_to,
+                "no_valid_media_source",
+                NO_VALID_MEDIA_SOURCE_MESSAGE,
+            )
+            .await;
             return Ok(());
         }
         SourceHandling::Process { confirm } => confirm,
@@ -677,7 +669,7 @@ async fn handle_message(
         } else {
             import_start_message(&published_sources)
         };
-        file_index::send_observation_notification(
+        file_index::send_observation_feedback(
             runtime.event_bus(),
             Some(&source_context),
             reply_to,

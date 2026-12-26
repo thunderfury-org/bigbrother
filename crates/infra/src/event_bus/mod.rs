@@ -22,7 +22,7 @@ pub mod policy;
 pub(crate) mod worker;
 
 pub use crate::event::store::EventPruneCounts;
-pub use policy::{EventOutcome, IntoEventOutcome, RetryPolicy};
+pub use policy::{EventOutcome, IntoEventOutcome, RetryPolicy, exponential_backoff_capped};
 
 #[derive(Clone)]
 pub struct EventBus {

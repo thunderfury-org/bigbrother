@@ -20,7 +20,7 @@ use bigbrother_application::{
         ImportedMedia, MediaIdentifier, MediaImporter,
         identify::{IdentifyOutcome, UnmatchedFile},
     },
-    ports::{Event, EventPublisher, Message, ShareResolver},
+    ports::{Event, Message, ShareResolver},
 };
 use bigbrother_config::config::TelegramSourceConfig;
 use bigbrother_domain::{
@@ -79,19 +79,6 @@ struct FakeShareResolver {
 impl ShareResolver for FakeShareResolver {
     async fn raw_files_from_url(&self, _url: &str) -> AppResult<Option<Vec<RawFile>>> {
         self.result.clone()
-    }
-}
-
-#[derive(Clone, Default)]
-struct RecordingBus {
-    events: Arc<Mutex<Vec<(&'static str, String)>>>,
-}
-
-#[async_trait::async_trait]
-impl EventPublisher for RecordingBus {
-    async fn publish_raw(&self, event_name: &'static str, payload_json: String) -> AppResult<()> {
-        self.events.lock().unwrap().push((event_name, payload_json));
-        Ok(())
     }
 }
 
@@ -239,8 +226,7 @@ async fn resolve_share_url_raw_files_keeps_supported_provider_failures_visible()
 
 #[tokio::test]
 async fn deliver_import_results_routes_reply_to_telegram_reply() {
-    let bus = RecordingBus::default();
-    let events = bus.events.clone();
+    let bus = InMemoryEventPublisher::default();
 
     deliver_observation_notice(
         &bus,
@@ -259,10 +245,10 @@ async fn deliver_import_results_routes_reply_to_telegram_reply() {
     )
     .await;
 
-    let events = events.lock().unwrap();
+    let events = bus.recorded_events();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].0, TelegramReply::NAME);
-    let reply: TelegramReply = serde_json::from_str(&events[0].1).unwrap();
+    assert_eq!(events[0].event_name, TelegramReply::NAME);
+    let reply: TelegramReply = serde_json::from_str(&events[0].payload).unwrap();
     assert_eq!(reply.reply_to, 7);
     assert!(reply.message.contains("Inception"));
     assert!(
@@ -274,8 +260,7 @@ async fn deliver_import_results_routes_reply_to_telegram_reply() {
 
 #[tokio::test]
 async fn deliver_permanent_error_uses_source_prefix_and_transport_context() {
-    let bus = RecordingBus::default();
-    let events = bus.events.clone();
+    let bus = InMemoryEventPublisher::default();
 
     deliver_observation_notice(
         &bus,
@@ -288,10 +273,10 @@ async fn deliver_permanent_error_uses_source_prefix_and_transport_context() {
     )
     .await;
 
-    let events = events.lock().unwrap();
+    let events = bus.recorded_events();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].0, Message::NAME);
-    let payload: Message = serde_json::from_str(&events[0].1).unwrap();
+    assert_eq!(events[0].event_name, Message::NAME);
+    let payload: Message = serde_json::from_str(&events[0].payload).unwrap();
     assert!(payload.message.starts_with("秒传处理失败: 参数错误："));
     assert!(payload.message.contains("bad fslink"));
     assert!(
@@ -303,8 +288,7 @@ async fn deliver_permanent_error_uses_source_prefix_and_transport_context() {
 
 #[tokio::test]
 async fn deliver_skips_notification_when_outcome_has_no_notice() {
-    let bus = RecordingBus::default();
-    let events = bus.events.clone();
+    let bus = InMemoryEventPublisher::default();
 
     deliver_observation_notice(
         &bus,
@@ -315,7 +299,7 @@ async fn deliver_skips_notification_when_outcome_has_no_notice() {
     )
     .await;
 
-    assert!(events.lock().unwrap().is_empty());
+    assert!(bus.recorded_events().is_empty());
 }
 
 async fn build_test_handler(

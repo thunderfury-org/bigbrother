@@ -311,6 +311,7 @@ async fn rename_pending_notification_event_migration_is_idempotent_and_preserves
 
 #[tokio::test]
 async fn upgrade_event_table_migration_backfills_status_splits_pending_replies_and_is_idempotent() {
+    use bigbrother_application::ports::{Event, Message};
     use sea_orm_migration::{MigratorTrait, SchemaManager};
 
     use crate::{
@@ -348,19 +349,19 @@ async fn upgrade_event_table_migration_backfills_status_splits_pending_replies_a
     .await;
     insert_raw_event(
         &db,
-        "SendNotification",
+        Message::NAME,
         r#"{"message":"pending reply","reply_to":99}"#,
         false,
     )
     .await;
     insert_raw_event(
         &db,
-        "SendNotification",
+        Message::NAME,
         r#"{"message":"acked reply","reply_to":99}"#,
         true,
     )
     .await;
-    insert_raw_event(&db, "SendNotification", "{not-json", false).await;
+    insert_raw_event(&db, Message::NAME, "{not-json", false).await;
 
     run_latest_migrations(&db).await;
 
@@ -377,7 +378,7 @@ async fn upgrade_event_table_migration_backfills_status_splits_pending_replies_a
         states,
         vec![
             EventRowState {
-                name: "SendNotification".to_owned(),
+                name: Message::NAME.to_owned(),
                 status: "pending".to_owned(),
                 attempts: 0,
                 last_error: None,
@@ -401,13 +402,13 @@ async fn upgrade_event_table_migration_backfills_status_splits_pending_replies_a
                 last_error: None,
             },
             EventRowState {
-                name: "SendNotification".to_owned(),
+                name: Message::NAME.to_owned(),
                 status: "succeeded".to_owned(),
                 attempts: 0,
                 last_error: None,
             },
             EventRowState {
-                name: "SendNotification".to_owned(),
+                name: Message::NAME.to_owned(),
                 status: "pending".to_owned(),
                 attempts: 0,
                 last_error: None,

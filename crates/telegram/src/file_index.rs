@@ -329,7 +329,7 @@ pub async fn send_import_results(
     let mut msg_sent = false;
     for media in imported {
         if let Some(summary) = format_imported_media(media) {
-            send_notify(
+            publish_observation_feedback(
                 event_bus,
                 source_context,
                 reply_to,
@@ -342,7 +342,7 @@ pub async fn send_import_results(
         }
     }
     if !msg_sent {
-        send_notify(
+        publish_observation_feedback(
             event_bus,
             source_context,
             reply_to,
@@ -378,7 +378,7 @@ pub async fn send_import_error(
         AppError::Network(_, _) => format!("网络错误：{error}"),
         AppError::Internal(_) => format!("系统错误：{error}"),
     };
-    send_notify(
+    publish_observation_feedback(
         event_bus,
         source_context,
         reply_to,
@@ -393,48 +393,55 @@ pub async fn send_import_error(
     .await;
 }
 
-pub(crate) async fn send_observation_notification(
+pub(crate) async fn send_observation_feedback(
     event_bus: &dyn EventPublisher,
     source_context: Option<&SourceContext>,
     reply_to: Option<i32>,
-    notification_kind: &'static str,
+    feedback_kind: &'static str,
     text: impl Into<String>,
 ) {
-    send_notify(
+    publish_observation_feedback(
         event_bus,
         source_context,
         reply_to,
-        notification_kind,
+        feedback_kind,
         text,
         NotificationMetadata::default(),
     )
     .await;
 }
 
-async fn send_notify(
+async fn publish_observation_feedback(
     event_bus: &dyn EventPublisher,
     source_context: Option<&SourceContext>,
     reply_to: Option<i32>,
-    notification_kind: &'static str,
+    feedback_kind: &'static str,
     text: impl Into<String>,
     metadata: NotificationMetadata<'_>,
 ) {
     let source_message_link = source_context.and_then(SourceContext::source_message_link);
     let text = append_source_message_link_suffix(text, source_message_link);
     let has_source_message_link = source_message_link.is_some();
-    info!(
-        notification_kind,
-        reply_to = ?reply_to,
-        channel_post = source_context.is_some_and(SourceContext::channel_post),
-        source_chat_id = ?source_context.map(SourceContext::source_chat_id),
-        source_message_id = ?source_context.map(SourceContext::source_message_id),
-        source_message_link = ?source_message_link,
-        has_source_message_link,
-        "Sending observation notification"
-    );
     let publish_res = if let Some(reply_to_id) = reply_to {
+        info!(
+            feedback_kind,
+            reply_to = reply_to_id,
+            channel_post = source_context.is_some_and(SourceContext::channel_post),
+            source_chat_id = ?source_context.map(SourceContext::source_chat_id),
+            source_message_id = ?source_context.map(SourceContext::source_message_id),
+            "Publishing interactive reply"
+        );
         publish_event(event_bus, &TelegramReply::new(text, reply_to_id)).await
     } else {
+        info!(
+            feedback_kind,
+            channel_post = source_context.is_some_and(SourceContext::channel_post),
+            source_chat_id = ?source_context.map(SourceContext::source_chat_id),
+            source_message_id = ?source_context.map(SourceContext::source_message_id),
+            source_message_link = ?source_message_link,
+            has_source_message_link,
+            "Publishing outbound notification"
+        );
         let payload = OutboundMessage::new(text)
             .with_optional_title(metadata.title)
             .with_optional_priority(metadata.priority)
@@ -444,9 +451,9 @@ async fn send_notify(
     };
     if let Err(e) = publish_res {
         tracing::error!(
-            notification_kind,
+            feedback_kind,
             reply_to = ?reply_to,
-            "Failed to publish notification event: {e}"
+            "Failed to publish observation feedback event: {e}"
         );
     }
 }

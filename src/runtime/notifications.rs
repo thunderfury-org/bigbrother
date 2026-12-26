@@ -17,7 +17,7 @@ use bigbrother_config::{
 };
 use bigbrother_domain::error::AppError;
 use bigbrother_infra::{
-    event_bus::{EventOutcome, IntoEventOutcome},
+    event_bus::{EventOutcome, IntoEventOutcome, exponential_backoff_capped},
     notifications::{
         NotificationChannelSpec, NotificationSender, NtfyChannelSpec, TelegramChannelSpec,
         build_notification_sender,
@@ -40,11 +40,17 @@ struct ChannelCooldownState {
     cooldown_until: DateTime<Utc>,
 }
 
+#[derive(Default)]
+struct CooldownRegistry {
+    generation: u64,
+    entries: HashMap<String, ChannelCooldownState>,
+}
+
 #[derive(Clone)]
 pub(crate) struct NotificationDeliveryContext {
     event_bus: EventPublisherHandle,
     channels: Arc<StdRwLock<Vec<PreparedNotificationChannel>>>,
-    cooldowns: Arc<StdMutex<HashMap<String, ChannelCooldownState>>>,
+    cooldowns: Arc<StdMutex<CooldownRegistry>>,
     cooldown_base: Duration,
     cooldown_max: Duration,
 }
@@ -55,7 +61,7 @@ impl NotificationDeliveryContext {
         Self {
             event_bus,
             channels: Arc::new(StdRwLock::new(prepared)),
-            cooldowns: Arc::new(StdMutex::new(HashMap::new())),
+            cooldowns: Arc::new(StdMutex::new(CooldownRegistry::default())),
             cooldown_base: DEFAULT_COOLDOWN_BASE,
             cooldown_max: DEFAULT_COOLDOWN_MAX,
         }
@@ -82,15 +88,23 @@ impl NotificationDeliveryContext {
                 .cooldowns
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cooldowns.clear();
+            cooldowns.generation = cooldowns.generation.wrapping_add(1);
+            cooldowns.entries.clear();
         }
     }
 
-    fn snapshot_channels(&self) -> Vec<PreparedNotificationChannel> {
-        self.channels
+    fn snapshot_channels(&self) -> (Vec<PreparedNotificationChannel>, u64) {
+        let channels = self
+            .channels
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+            .clone();
+        let generation = self
+            .cooldowns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .generation;
+        (channels, generation)
     }
 
     fn active_cooldown(&self, channel_id: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
@@ -99,17 +113,21 @@ impl NotificationDeliveryContext {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard
+            .entries
             .get(channel_id)
             .filter(|state| state.cooldown_until > now)
             .map(|state| state.cooldown_until)
     }
 
-    fn record_channel_success(&self, channel_id: &str) {
+    fn record_channel_success(&self, channel_id: &str, generation: u64) {
         let mut guard = self
             .cooldowns
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.remove(channel_id).is_some() {
+        if guard.generation != generation {
+            return;
+        }
+        if guard.entries.remove(channel_id).is_some() {
             info!(
                 channel_id,
                 "Cleared notification channel cooldown after successful delivery"
@@ -120,26 +138,35 @@ impl NotificationDeliveryContext {
     fn record_channel_retryable_failure(
         &self,
         channel_id: &str,
+        generation: u64,
         now: DateTime<Utc>,
-    ) -> DateTime<Utc> {
+    ) -> Option<DateTime<Utc>> {
         let (consecutive_failures, cooldown_until, cooldown_delay) = {
             let mut guard = self
                 .cooldowns
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let entry = guard
-                .entry(channel_id.to_owned())
-                .or_insert(ChannelCooldownState {
-                    consecutive_failures: 0,
-                    cooldown_until: now,
-                });
+            if guard.generation != generation {
+                debug!(
+                    channel_id,
+                    "Ignoring stale retryable failure from pre-reload config generation"
+                );
+                return None;
+            }
+            let entry =
+                guard
+                    .entries
+                    .entry(channel_id.to_owned())
+                    .or_insert(ChannelCooldownState {
+                        consecutive_failures: 0,
+                        cooldown_until: now,
+                    });
             entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
-            let exp = entry.consecutive_failures.saturating_sub(1).min(31);
-            let factor = 1u32.checked_shl(exp).unwrap_or(u32::MAX);
-            let delay = self
-                .cooldown_base
-                .saturating_mul(factor)
-                .min(self.cooldown_max);
+            let delay = exponential_backoff_capped(
+                self.cooldown_base,
+                self.cooldown_max,
+                entry.consecutive_failures,
+            );
             let delta =
                 chrono::Duration::from_std(delay).unwrap_or_else(|_| chrono::Duration::zero());
             entry.cooldown_until = now + delta;
@@ -152,7 +179,7 @@ impl NotificationDeliveryContext {
             cooldown_until = %cooldown_until,
             "Opened notification channel cooldown after retryable failure"
         );
-        cooldown_until
+        Some(cooldown_until)
     }
 }
 
@@ -227,7 +254,7 @@ pub(crate) async fn on_deliver_notification(
     ctx: NotificationDeliveryContext,
     payload: Message,
 ) -> EventOutcome {
-    let channels = ctx.snapshot_channels();
+    let (channels, generation) = ctx.snapshot_channels();
 
     if let Some(target_channel_id) = payload.channel_id.as_deref() {
         let Some(channel) = channels.into_iter().find(|c| c.id == target_channel_id) else {
@@ -264,14 +291,15 @@ pub(crate) async fn on_deliver_notification(
         }
         return match target.send(&payload).await {
             Ok(()) => {
-                ctx.record_channel_success(&channel.id);
+                ctx.record_channel_success(&channel.id, generation);
                 EventOutcome::Ack
             }
             Err(err) if err.is_retryable() => {
-                let cooldown_until = ctx.record_channel_retryable_failure(&channel.id, Utc::now());
+                let min_retry_at =
+                    ctx.record_channel_retryable_failure(&channel.id, generation, Utc::now());
                 EventOutcome::Retry {
                     error: err,
-                    min_retry_at: Some(cooldown_until),
+                    min_retry_at,
                 }
             }
             Err(err) => {
@@ -340,18 +368,19 @@ pub(crate) async fn on_deliver_notification(
     .await;
 
     let mut succeeded = 0usize;
-    let mut retryable_failures: Vec<(String, AppError, DateTime<Utc>)> = Vec::new();
+    let mut retryable_failures: Vec<(String, AppError, Option<DateTime<Utc>>)> = Vec::new();
     let mut permanent_failures: Vec<(String, AppError)> = Vec::new();
     let fail_now = Utc::now();
     for (channel_id, outcome) in results {
         match outcome {
             Ok(()) => {
-                ctx.record_channel_success(&channel_id);
+                ctx.record_channel_success(&channel_id, generation);
                 succeeded += 1;
             }
             Err(err) if err.is_retryable() => {
                 warn!(channel_id = %channel_id, error = %err, "Failed to deliver notification");
-                let cooldown_until = ctx.record_channel_retryable_failure(&channel_id, fail_now);
+                let cooldown_until =
+                    ctx.record_channel_retryable_failure(&channel_id, generation, fail_now);
                 retryable_failures.push((channel_id, err, cooldown_until));
             }
             Err(err) => {
@@ -379,47 +408,45 @@ pub(crate) async fn on_deliver_notification(
         && permanent_failures.is_empty()
         && retryable_failures.len() == 1
     {
-        let (_, err, cooldown_until) = retryable_failures
+        let (_, err, min_retry_at) = retryable_failures
             .into_iter()
             .next()
             .expect("checked single retryable failure");
         return EventOutcome::Retry {
             error: err,
-            min_retry_at: Some(cooldown_until),
+            min_retry_at,
         };
     }
 
+    let enqueue_targets = cooling
+        .into_iter()
+        .map(|(channel_id, cooldown_until)| (channel_id, cooldown_until, "cooling"))
+        .chain(
+            retryable_failures
+                .into_iter()
+                .map(|(channel_id, _err, cooldown_until)| {
+                    (
+                        channel_id,
+                        cooldown_until.unwrap_or(fail_now),
+                        "retryable failure",
+                    )
+                }),
+        );
+
     let mut published_any = false;
     let mut last_publish_err = None;
-
-    for (channel_id, cooldown_until) in cooling {
+    for (channel_id, next_attempt_at, reason) in enqueue_targets {
         let targeted = payload.for_channel_retry(channel_id.clone());
-        match publish_event_at(ctx.event_bus.as_ref(), &targeted, cooldown_until).await {
+        match publish_event_at(ctx.event_bus.as_ref(), &targeted, next_attempt_at).await {
             Ok(()) => {
                 published_any = true;
             }
             Err(pub_err) => {
                 error!(
                     channel_id = %channel_id,
+                    reason,
                     error = %pub_err,
-                    "Failed to enqueue cooling notification channel for delayed retry"
-                );
-                last_publish_err = Some(pub_err);
-            }
-        }
-    }
-
-    for (channel_id, _err, cooldown_until) in retryable_failures {
-        let targeted = payload.for_channel_retry(channel_id.clone());
-        match publish_event_at(ctx.event_bus.as_ref(), &targeted, cooldown_until).await {
-            Ok(()) => {
-                published_any = true;
-            }
-            Err(pub_err) => {
-                error!(
-                    channel_id = %channel_id,
-                    error = %pub_err,
-                    "Failed to re-enqueue failed notification channel for isolated retry"
+                    "Failed to enqueue targeted notification channel retry"
                 );
                 last_publish_err = Some(pub_err);
             }

@@ -24,10 +24,8 @@ pub trait EventPublisher: Send + Sync {
         &self,
         event_name: &'static str,
         payload_json: String,
-        _next_attempt_at: DateTime<Utc>,
-    ) -> AppResult<()> {
-        self.publish_raw(event_name, payload_json).await
-    }
+        next_attempt_at: DateTime<Utc>,
+    ) -> AppResult<()>;
 }
 
 pub type EventPublisherHandle = Arc<dyn EventPublisher>;

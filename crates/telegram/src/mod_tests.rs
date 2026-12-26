@@ -1155,9 +1155,9 @@ async fn ingress_stages_private_and_channel_documents_before_publishing() {
         );
     }
 
-    let notices = store.list_pending(crate::reply::TelegramReply::NAME, 10);
-    assert_eq!(notices.len(), 1);
-    assert!(notices[0].payload.contains("开始处理文件: staged.json"));
+    let replies = store.list_pending(crate::reply::TelegramReply::NAME, 10);
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].payload.contains("开始处理文件: staged.json"));
 }
 
 #[tokio::test]
@@ -1268,8 +1268,8 @@ async fn ingress_falls_back_to_deferred_fetch_when_retryable_download_exhausts_r
         super::telegram_bot_key(bot.token())
     );
 
-    let notices = store.list_pending(crate::reply::TelegramReply::NAME, 10);
-    assert_eq!(notices.len(), 1);
-    assert!(notices[0].payload.contains("开始处理文件: flaky.json"));
+    let replies = store.list_pending(crate::reply::TelegramReply::NAME, 10);
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].payload.contains("开始处理文件: flaky.json"));
     assert!(!root.path().join("telegram_documents").exists());
 }
