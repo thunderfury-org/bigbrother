@@ -72,6 +72,15 @@
   let webhookUrlCopied = $state(false);
   let webhookCopyTimer: ReturnType<typeof setTimeout> | null = null;
 
+  $effect(() => {
+    return () => {
+      if (webhookCopyTimer) {
+        clearTimeout(webhookCopyTimer);
+        webhookCopyTimer = null;
+      }
+    };
+  });
+
   async function copyWebhookUrl() {
     try {
       await copyToClipboard(webhookPreview.url);
@@ -90,9 +99,13 @@
   }
 
   function handleGenerateWebhookToken() {
-    const token = generateWebhookToken();
-    drafts.media_emby.webhook_token = setSecretInput(drafts.media_emby.webhook_token, token);
-    toasts.info('已生成随机回调密钥，可先复制回调地址再保存更改');
+    try {
+      const token = generateWebhookToken();
+      drafts.media_emby.webhook_token = setSecretInput(drafts.media_emby.webhook_token, token);
+      toasts.info('已生成随机回调密钥，可先复制回调地址再保存更改');
+    } catch (err) {
+      toasts.error(err instanceof Error ? err.message : '生成随机密钥失败，请手动输入');
+    }
   }
 </script>
 
@@ -212,7 +225,7 @@
   <SettingsSectionBand
     id="section-media-emby"
     title="Emby 联动与代理"
-    description="支持媒体变更增量通知、播放直链 302 代理与新媒体入库回调推送；增量通知与播放代理共用上方服务地址与 API Key。"
+    description="支持媒体变更增量通知、播放直链 302 代理与新媒体入库回调推送；增量通知与播放代理共用同一组服务地址与 API Key。"
     badge={sectionReloadBadge('media.emby', pendingRestartSections)}
     dirty={dirtyMap['media.emby']}
     restartPending={pendingRestartSections.includes('media.emby.proxy')}

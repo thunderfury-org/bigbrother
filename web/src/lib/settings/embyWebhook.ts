@@ -7,36 +7,23 @@ export interface WebhookCallbackPreview {
 }
 
 const TOKEN_BYTE_LENGTH = 24;
-const URL_SAFE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 1) {
     binary += String.fromCharCode(bytes[i]);
   }
-  if (typeof btoa === 'function') {
-    return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
-  }
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    out += URL_SAFE_ALPHABET[bytes[i] % URL_SAFE_ALPHABET.length];
-  }
-  return out;
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
 export function generateWebhookToken(): string {
-  const bytes = new Uint8Array(TOKEN_BYTE_LENGTH);
   const cryptoObj = globalThis.crypto;
-  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
-    cryptoObj.getRandomValues(bytes);
-    return bytesToBase64Url(bytes);
+  if (!cryptoObj || typeof cryptoObj.getRandomValues !== 'function') {
+    throw new Error('当前浏览器环境不支持安全随机数生成，请手动输入密钥');
   }
-  let fallback = '';
-  for (let i = 0; i < 32; i += 1) {
-    const idx = Math.floor(Math.random() * URL_SAFE_ALPHABET.length);
-    fallback += URL_SAFE_ALPHABET[idx];
-  }
-  return fallback;
+  const bytes = new Uint8Array(TOKEN_BYTE_LENGTH);
+  cryptoObj.getRandomValues(bytes);
+  return bytesToBase64Url(bytes);
 }
 
 function resolveWebhookOrigin(

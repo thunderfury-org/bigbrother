@@ -8,11 +8,15 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
-use bigbrother_application::ops::emby_webhook::{EmbyWebhookService, parse_emby_webhook_payload};
+use bigbrother_application::ops::emby_webhook::{
+    EmbyWebhookEvent, EmbyWebhookItem, EmbyWebhookServer, EmbyWebhookService,
+};
 use bigbrother_config::coordinator::ConfigCoordinator;
+use bigbrother_domain::error::{AppError, AppResult};
 
 use crate::console::{app_error_to_response, json_response};
 
@@ -28,6 +32,113 @@ pub struct EmbyWebhookState {
 struct EmbyWebhookAck {
     ok: bool,
     status: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawEmbyWebhookPayload {
+    #[serde(rename = "Event")]
+    event: String,
+    #[serde(default, rename = "Server")]
+    server: Option<RawEmbyWebhookServer>,
+    #[serde(default, rename = "Item")]
+    item: Option<RawEmbyWebhookItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawEmbyWebhookServer {
+    #[serde(default, rename = "Id", deserialize_with = "deserialize_optional_id")]
+    id: Option<String>,
+    #[serde(default, rename = "Name")]
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawEmbyWebhookItem {
+    #[serde(default, rename = "Id", deserialize_with = "deserialize_optional_id")]
+    id: Option<String>,
+    #[serde(default, rename = "Name")]
+    name: Option<String>,
+    #[serde(default, rename = "Type")]
+    item_type: Option<String>,
+    #[serde(default, rename = "ProductionYear")]
+    production_year: Option<i32>,
+    #[serde(default, rename = "CommunityRating")]
+    community_rating: Option<f64>,
+    #[serde(default, rename = "Genres")]
+    genres: Option<Vec<String>>,
+    #[serde(default, rename = "Overview")]
+    overview: Option<String>,
+    #[serde(default, rename = "SeriesName")]
+    series_name: Option<String>,
+    #[serde(
+        default,
+        rename = "SeriesId",
+        deserialize_with = "deserialize_optional_id"
+    )]
+    series_id: Option<String>,
+    #[serde(default, rename = "ParentIndexNumber")]
+    parent_index_number: Option<i32>,
+    #[serde(default, rename = "IndexNumber")]
+    index_number: Option<i32>,
+    #[serde(default, rename = "IndexNumberEnd")]
+    index_number_end: Option<i32>,
+}
+
+fn deserialize_optional_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let raw = match value {
+        serde_json::Value::String(s) => s,
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::Null => return Ok(None),
+        other => {
+            return Err(serde::de::Error::custom(format!(
+                "expected string, number, or null for id, got {other}"
+            )));
+        }
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(trimmed.to_owned()))
+    }
+}
+
+pub(crate) fn parse_emby_webhook_payload(bytes: &[u8]) -> AppResult<EmbyWebhookEvent> {
+    let raw: RawEmbyWebhookPayload = serde_json::from_slice(bytes)
+        .map_err(|err| AppError::InvalidParameter(format!("invalid Emby webhook JSON: {err}")))?;
+    if raw.event.trim().is_empty() {
+        return Err(AppError::InvalidParameter(
+            "Emby webhook payload Event cannot be empty".to_owned(),
+        ));
+    }
+    Ok(EmbyWebhookEvent {
+        event: raw.event,
+        server: raw.server.map(|s| EmbyWebhookServer {
+            id: s.id,
+            name: s.name,
+        }),
+        item: raw.item.map(|i| EmbyWebhookItem {
+            id: i.id,
+            name: i.name,
+            item_type: i.item_type,
+            production_year: i.production_year,
+            community_rating: i.community_rating,
+            genres: i.genres,
+            overview: i.overview,
+            series_name: i.series_name,
+            series_id: i.series_id,
+            season_number: i.parent_index_number,
+            episode_number: i.index_number,
+            episode_number_end: i.index_number_end,
+        }),
+    })
 }
 
 pub fn router(state: EmbyWebhookState) -> Router {
@@ -114,12 +225,12 @@ async fn handle_emby_webhook(
         bytes.to_vec()
     };
 
-    let payload = match parse_emby_webhook_payload(&raw_json) {
-        Ok(payload) => payload,
+    let event = match parse_emby_webhook_payload(&raw_json) {
+        Ok(event) => event,
         Err(err) => return app_error_to_response(err),
     };
 
-    match service.handle_payload(payload).await {
+    match service.handle_event(event).await {
         Ok(outcome) => {
             info!(status = outcome.as_str(), "Processed Emby webhook callback");
             json_response(
@@ -184,20 +295,14 @@ fn extract_webhook_token(uri: &Uri, headers: &HeaderMap) -> Option<String> {
         for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
             if key == "token" {
                 let trimmed = value.trim();
-                if !trimmed.is_empty() {
-                    return Some(trimmed.to_owned());
-                }
+                return (!trimmed.is_empty()).then(|| trimmed.to_owned());
             }
         }
     }
 
-    if let Some(header_val) = headers
-        .get("x-webhook-token")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        return Some(header_val.to_owned());
+    if let Some(raw_header) = headers.get("x-webhook-token") {
+        let trimmed = raw_header.to_str().ok().map(str::trim)?;
+        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
     }
 
     if let Some(auth_val) = headers
@@ -220,12 +325,12 @@ fn extract_webhook_token(uri: &Uri, headers: &HeaderMap) -> Option<String> {
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let max_len = a.len().max(b.len());
-    let mut diff = a.len() ^ b.len();
-    for idx in 0..max_len {
-        let byte_a = if idx < a.len() { a[idx] } else { 0 };
-        let byte_b = if idx < b.len() { b[idx] } else { 0 };
-        diff |= usize::from(byte_a ^ byte_b);
+    // Hash both inputs to fixed-size 32-byte digests so comparison leaks neither length nor byte position.
+    let digest_a = Sha256::digest(a);
+    let digest_b = Sha256::digest(b);
+    let mut diff = 0u8;
+    for (&byte_a, &byte_b) in digest_a.iter().zip(digest_b.iter()) {
+        diff |= byte_a ^ byte_b;
     }
     std::hint::black_box(diff) == 0
 }

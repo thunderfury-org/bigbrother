@@ -257,6 +257,57 @@ media:
     let resp = harness.router.clone().oneshot(wrong_query).await.unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
+    // Blank ?token= or blank X-Webhook-Token must NOT fall through either
+    let blank_query = Request::builder()
+        .method("POST")
+        .uri("/api/webhooks/emby?token=")
+        .header("X-Webhook-Token", "tok+1/2=")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(movie_json("m5", "Movie 5")))
+        .unwrap();
+    assert_eq!(
+        harness
+            .router
+            .clone()
+            .oneshot(blank_query)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let blank_header = Request::builder()
+        .method("POST")
+        .uri("/api/webhooks/emby")
+        .header("X-Webhook-Token", "   ")
+        .header(header::AUTHORIZATION, "Bearer tok+1/2=")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(movie_json("m6", "Movie 6")))
+        .unwrap();
+    assert_eq!(
+        harness
+            .router
+            .clone()
+            .oneshot(blank_header)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Parse helper accepts numeric IDs and rejects blank/missing Event
+    assert!(parse_emby_webhook_payload(br#"{"Item":{"Type":"Movie"}}"#).is_err());
+    assert!(parse_emby_webhook_payload(br#"{"Event":"   "}"#).is_err());
+    let parsed = parse_emby_webhook_payload(
+        br#"{"Event":"library.new","Server":{"Id":42},"Item":{"Id":1001,"SeriesId":900,"Type":"Episode","Genres":null,"ExtraField":true}}"#,
+    )
+    .unwrap();
+    assert_eq!(parsed.server.unwrap().id.as_deref(), Some("42"));
+    let item = parsed.item.unwrap();
+    assert_eq!(item.id.as_deref(), Some("1001"));
+    assert_eq!(item.series_id.as_deref(), Some("900"));
+    assert_eq!(item.genres, None);
+
     assert_eq!(harness.publisher.messages().len(), 3);
     harness.service.shutdown_and_flush().await;
 }

@@ -1,22 +1,21 @@
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::{Arc, Mutex as StdMutex},
+    sync::{Arc, Mutex as StdMutex, MutexGuard},
     time::Duration,
 };
 
-use serde::{Deserialize, Deserializer};
 use tokio::{
     sync::{Mutex as AsyncMutex, mpsc, oneshot},
     task::JoinHandle,
     time::Instant,
 };
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
 use crate::{
     ops::import_summary::format_episodes,
     ports::{EventPublisherHandle, Message, publish_event},
 };
-use bigbrother_domain::error::{AppError, AppResult};
+use bigbrother_domain::error::AppResult;
 
 pub const DEFAULT_EPISODE_DEBOUNCE: Duration = Duration::from_secs(5);
 pub const DEFAULT_EPISODE_MAX_WAIT: Duration = Duration::from_secs(30);
@@ -30,75 +29,33 @@ const EPISODE_TITLE: &str = "Emby 剧集入库";
 const MOVIE_TAGS: [&str; 2] = ["emby", "movie"];
 const EPISODE_TAGS: [&str; 2] = ["emby", "tv"];
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct EmbyWebhookPayload {
-    #[serde(rename = "Event")]
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbyWebhookEvent {
     pub event: String,
-    #[serde(default, rename = "Server")]
     pub server: Option<EmbyWebhookServer>,
-    #[serde(default, rename = "Item")]
     pub item: Option<EmbyWebhookItem>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmbyWebhookServer {
-    #[serde(default, rename = "Id", deserialize_with = "deserialize_optional_id")]
     pub id: Option<String>,
-    #[serde(default, rename = "Name")]
     pub name: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EmbyWebhookItem {
-    #[serde(default, rename = "Id", deserialize_with = "deserialize_optional_id")]
     pub id: Option<String>,
-    #[serde(default, rename = "Name")]
     pub name: Option<String>,
-    #[serde(default, rename = "Type")]
     pub item_type: Option<String>,
-    #[serde(default, rename = "ProductionYear")]
     pub production_year: Option<i32>,
-    #[serde(default, rename = "CommunityRating")]
     pub community_rating: Option<f64>,
-    #[serde(default, rename = "Genres")]
     pub genres: Option<Vec<String>>,
-    #[serde(default, rename = "Overview")]
     pub overview: Option<String>,
-    #[serde(default, rename = "SeriesName")]
     pub series_name: Option<String>,
-    #[serde(
-        default,
-        rename = "SeriesId",
-        deserialize_with = "deserialize_optional_id"
-    )]
     pub series_id: Option<String>,
-    #[serde(default, rename = "ParentIndexNumber")]
-    pub parent_index_number: Option<i32>,
-    #[serde(default, rename = "IndexNumber")]
-    pub index_number: Option<i32>,
-    #[serde(default, rename = "IndexNumberEnd")]
-    pub index_number_end: Option<i32>,
-}
-
-fn deserialize_optional_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let raw = match value {
-        serde_json::Value::String(s) => s,
-        serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::Null => return Ok(None),
-        other => {
-            return Err(serde::de::Error::custom(format!(
-                "expected string, number, or null for id, got {other}"
-            )));
-        }
-    };
-    Ok(trimmed_non_empty(Some(raw.as_str())).map(str::to_owned))
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub episode_number_end: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,22 +77,31 @@ impl EmbyWebhookOutcome {
     }
 }
 
-pub fn parse_emby_webhook_payload(bytes: &[u8]) -> AppResult<EmbyWebhookPayload> {
-    let payload: EmbyWebhookPayload = serde_json::from_slice(bytes)
-        .map_err(|err| AppError::InvalidParameter(format!("invalid Emby webhook JSON: {err}")))?;
-    if payload.event.trim().is_empty() {
-        return Err(AppError::InvalidParameter(
-            "Emby webhook payload Event cannot be empty".to_owned(),
-        ));
-    }
-    Ok(payload)
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct MovieDedupKey {
+    server_id: String,
+    item_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum SeriesKey {
+    Id(String),
+    Name(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct SeasonBatchKey {
     server_id: String,
-    series_key: String,
+    series_key: SeriesKey,
     season_number: u32,
+}
+
+struct EpisodeIngest {
+    key: SeasonBatchKey,
+    series_name: String,
+    episodes: Vec<u32>,
+    episode_name: Option<String>,
+    overview: Option<String>,
 }
 
 struct EpisodeBatch {
@@ -155,11 +121,7 @@ impl EpisodeBatch {
 
 enum AggregatorCommand {
     Ingest {
-        key: SeasonBatchKey,
-        series_name: String,
-        episodes: Vec<u32>,
-        episode_name: Option<String>,
-        overview: Option<String>,
+        ingest: EpisodeIngest,
         ack: oneshot::Sender<()>,
     },
     FlushAndShutdown {
@@ -170,7 +132,7 @@ enum AggregatorCommand {
 #[derive(Clone)]
 pub struct EmbyWebhookService {
     publisher: EventPublisherHandle,
-    movie_dedup: Arc<StdMutex<HashMap<(String, String), Instant>>>,
+    movie_dedup: Arc<StdMutex<HashMap<MovieDedupKey, Instant>>>,
     movie_dedup_ttl: Duration,
     tx: mpsc::UnboundedSender<AggregatorCommand>,
     task: Arc<AsyncMutex<Option<JoinHandle<()>>>>,
@@ -178,39 +140,27 @@ pub struct EmbyWebhookService {
 
 impl EmbyWebhookService {
     pub fn new(publisher: EventPublisherHandle) -> Self {
-        Self::with_timings(
-            publisher,
-            DEFAULT_EPISODE_DEBOUNCE,
-            DEFAULT_EPISODE_MAX_WAIT,
-            DEFAULT_MOVIE_DEDUP_TTL,
-        )
-    }
-
-    pub fn with_timings(
-        publisher: EventPublisherHandle,
-        debounce: Duration,
-        max_wait: Duration,
-        movie_dedup_ttl: Duration,
-    ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let worker_publisher = publisher.clone();
-        let handle = tokio::spawn(run_aggregator(worker_publisher, rx, debounce, max_wait));
+        let handle = tokio::spawn(run_aggregator(
+            worker_publisher,
+            rx,
+            DEFAULT_EPISODE_DEBOUNCE,
+            DEFAULT_EPISODE_MAX_WAIT,
+        ));
         Self {
             publisher,
             movie_dedup: Arc::new(StdMutex::new(HashMap::new())),
-            movie_dedup_ttl,
+            movie_dedup_ttl: DEFAULT_MOVIE_DEDUP_TTL,
             tx,
             task: Arc::new(AsyncMutex::new(Some(handle))),
         }
     }
 
-    pub async fn handle_payload(
-        &self,
-        payload: EmbyWebhookPayload,
-    ) -> AppResult<EmbyWebhookOutcome> {
+    pub async fn handle_event(&self, payload: EmbyWebhookEvent) -> AppResult<EmbyWebhookOutcome> {
         let event_name = payload.event.trim();
         if event_name != "library.new" {
-            debug!(
+            info!(
                 event = event_name,
                 "Ignoring unsupported Emby webhook event"
             );
@@ -218,7 +168,7 @@ impl EmbyWebhookService {
         }
 
         let Some(item) = payload.item.as_ref() else {
-            debug!(
+            info!(
                 event = event_name,
                 "Ignoring Emby library.new webhook without Item"
             );
@@ -236,7 +186,7 @@ impl EmbyWebhookService {
             Some("Movie") => self.handle_movie(&server_id, item).await,
             Some("Episode") => self.handle_episode(&server_id, item).await,
             other => {
-                debug!(
+                info!(
                     event = event_name,
                     item_type = other.unwrap_or(""),
                     "Ignoring unsupported Emby webhook item type"
@@ -265,27 +215,32 @@ impl EmbyWebhookService {
         flushed
     }
 
+    fn lock_movie_dedup(&self) -> MutexGuard<'_, HashMap<MovieDedupKey, Instant>> {
+        self.movie_dedup
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     async fn handle_movie(
         &self,
         server_id: &str,
         item: &EmbyWebhookItem,
     ) -> AppResult<EmbyWebhookOutcome> {
-        let dedup_key = trimmed_non_empty(item.id.as_deref())
-            .map(|item_id| (server_id.to_owned(), item_id.to_owned()));
+        let dedup_key = trimmed_non_empty(item.id.as_deref()).map(|item_id| MovieDedupKey {
+            server_id: server_id.to_owned(),
+            item_id: item_id.to_owned(),
+        });
         let seen_now = Instant::now();
 
         if let Some(key) = dedup_key.as_ref() {
-            let mut cache = self
-                .movie_dedup
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut cache = self.lock_movie_dedup();
             cache.retain(|_, seen_at| {
                 seen_now.saturating_duration_since(*seen_at) < self.movie_dedup_ttl
             });
             if cache.contains_key(key) {
                 info!(
-                    server_id = key.0.as_str(),
-                    item_id = key.1.as_str(),
+                    server_id = key.server_id.as_str(),
+                    item_id = key.item_id.as_str(),
                     "Deduplicated duplicate Emby movie webhook"
                 );
                 return Ok(EmbyWebhookOutcome::Deduplicated);
@@ -296,10 +251,7 @@ impl EmbyWebhookService {
         let msg = format_movie_message(item);
         if let Err(err) = publish_event(self.publisher.as_ref(), &msg).await {
             if let Some(key) = dedup_key.as_ref() {
-                let mut cache = self
-                    .movie_dedup
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut cache = self.lock_movie_dedup();
                 if cache.get(key) == Some(&seen_now) {
                     cache.remove(key);
                 }
@@ -317,8 +269,8 @@ impl EmbyWebhookService {
     ) -> AppResult<EmbyWebhookOutcome> {
         let series_name = trimmed_non_empty(item.series_name.as_deref());
         let series_id = trimmed_non_empty(item.series_id.as_deref());
-        let season_number = item.parent_index_number.and_then(|v| u32::try_from(v).ok());
-        let episodes = expand_episode_numbers(item.index_number, item.index_number_end);
+        let season_number = item.season_number.and_then(|v| u32::try_from(v).ok());
+        let episodes = expand_episode_numbers(item.episode_number, item.episode_number_end);
         let episode_name = trimmed_non_empty(item.name.as_deref()).map(str::to_owned);
         let overview = format_overview(item.overview.as_deref());
 
@@ -347,8 +299,8 @@ impl EmbyWebhookService {
         }
 
         let series_key = match series_id {
-            Some(id) => format!("id:{id}"),
-            None => format!("name:{series_name}"),
+            Some(id) => SeriesKey::Id(id.to_owned()),
+            None => SeriesKey::Name(series_name.to_owned()),
         };
         let key = SeasonBatchKey {
             server_id: server_id.to_owned(),
@@ -356,25 +308,31 @@ impl EmbyWebhookService {
             season_number,
         };
         let (ack_tx, ack_rx) = oneshot::channel();
+        let fallback_series_name = series_name.to_owned();
+        let fallback_episodes = episodes.clone();
+        let fallback_episode_name = episode_name.clone();
+        let fallback_overview = overview.clone();
         let send_res = self.tx.send(AggregatorCommand::Ingest {
-            key: key.clone(),
-            series_name: series_name.to_owned(),
-            episodes: episodes.clone(),
-            episode_name: episode_name.clone(),
-            overview: overview.clone(),
+            ingest: EpisodeIngest {
+                key,
+                series_name: series_name.to_owned(),
+                episodes,
+                episode_name,
+                overview,
+            },
             ack: ack_tx,
         });
         if send_res.is_err() || ack_rx.await.is_err() {
             warn!(
-                series_name,
+                series_name = fallback_series_name.as_str(),
                 season_number, "Emby webhook aggregator is closed; publishing episode immediately"
             );
             let msg = format_episode_batch_message(
-                series_name,
+                &fallback_series_name,
                 season_number,
-                &episodes.into_iter().collect(),
-                episode_name.as_deref(),
-                overview.as_deref(),
+                &fallback_episodes.into_iter().collect(),
+                fallback_episode_name.as_deref(),
+                fallback_overview.as_deref(),
             );
             publish_event(self.publisher.as_ref(), &msg).await?;
             return Ok(EmbyWebhookOutcome::Published);
@@ -401,81 +359,81 @@ async fn run_aggregator(
         match next_deadline {
             Some(deadline) => {
                 tokio::select! {
-                    cmd = rx.recv() => match cmd {
-                        Some(AggregatorCommand::Ingest {
-                            key,
-                            series_name,
-                            episodes,
-                            episode_name,
-                            overview,
-                            ack,
-                        }) => {
-                            ingest_episode(
-                                &mut batches,
-                                key,
-                                series_name,
-                                episodes,
-                                episode_name,
-                                overview,
-                                Instant::now(),
-                            );
-                            let _ = ack.send(());
-                        }
-                        Some(AggregatorCommand::FlushAndShutdown { ack }) => {
-                            let flushed = flush_all_batches(&publisher, &mut batches).await;
-                            let _ = ack.send(flushed);
+                    cmd = rx.recv() => {
+                        if !handle_aggregator_command(
+                            &publisher,
+                            &mut batches,
+                            cmd,
+                            debounce,
+                            max_wait,
+                        ).await {
                             break;
                         }
-                        None => {
-                            let _ = flush_all_batches(&publisher, &mut batches).await;
-                            break;
-                        }
-                    },
+                    }
                     _ = tokio::time::sleep_until(deadline) => {
-                        flush_expired_batches(&publisher, &mut batches, debounce, max_wait, Instant::now()).await;
+                        flush_expired_batches(
+                            &publisher,
+                            &mut batches,
+                            debounce,
+                            max_wait,
+                            Instant::now(),
+                        ).await;
                     }
                 }
             }
-            None => match rx.recv().await {
-                Some(AggregatorCommand::Ingest {
-                    key,
-                    series_name,
-                    episodes,
-                    episode_name,
-                    overview,
-                    ack,
-                }) => {
-                    ingest_episode(
-                        &mut batches,
-                        key,
-                        series_name,
-                        episodes,
-                        episode_name,
-                        overview,
-                        Instant::now(),
-                    );
-                    let _ = ack.send(());
-                }
-                Some(AggregatorCommand::FlushAndShutdown { ack }) => {
-                    let flushed = flush_all_batches(&publisher, &mut batches).await;
-                    let _ = ack.send(flushed);
+            None => {
+                let cmd = rx.recv().await;
+                if !handle_aggregator_command(&publisher, &mut batches, cmd, debounce, max_wait)
+                    .await
+                {
                     break;
                 }
-                None => break,
-            },
+            }
+        }
+    }
+}
+
+async fn handle_aggregator_command(
+    publisher: &EventPublisherHandle,
+    batches: &mut HashMap<SeasonBatchKey, EpisodeBatch>,
+    cmd: Option<AggregatorCommand>,
+    debounce: Duration,
+    max_wait: Duration,
+) -> bool {
+    match cmd {
+        Some(AggregatorCommand::Ingest { ingest, ack }) => {
+            let now = Instant::now();
+            // Flush expired batches before ingesting so a race between `rx.recv()` and
+            // `sleep_until(deadline)` never extends or merges into an expired batch.
+            flush_expired_batches(publisher, batches, debounce, max_wait, now).await;
+            ingest_episode(batches, ingest, now);
+            let _ = ack.send(());
+            true
+        }
+        Some(AggregatorCommand::FlushAndShutdown { ack }) => {
+            let flushed = flush_all_batches(publisher, batches).await;
+            let _ = ack.send(flushed);
+            false
+        }
+        None => {
+            let _ = flush_all_batches(publisher, batches).await;
+            false
         }
     }
 }
 
 fn ingest_episode(
     batches: &mut HashMap<SeasonBatchKey, EpisodeBatch>,
-    key: SeasonBatchKey,
-    series_name: String,
-    episodes: Vec<u32>,
-    episode_name: Option<String>,
-    overview: Option<String>,
+    ingest: EpisodeIngest,
     now: Instant,
 ) {
+    let EpisodeIngest {
+        key,
+        series_name,
+        episodes,
+        episode_name,
+        overview,
+    } = ingest;
     let entry = batches.entry(key).or_insert_with(|| EpisodeBatch {
         series_name: series_name.clone(),
         episodes: BTreeSet::new(),
@@ -631,28 +589,23 @@ fn format_episode_batch_message(
 ) -> Message {
     if episodes.len() == 1 {
         let ep = *episodes.iter().next().expect("checked single episode");
-        let mut header = format!("📺 Emby 新剧集入库：{series_name} S{season_number:02}E{ep:02}");
-        if let Some(ep_name) = trimmed_non_empty(single_episode_name)
-            && !is_redundant_episode_name(ep_name, Some(season_number), Some(ep))
-        {
-            header.push_str(&format!(" - {ep_name}"));
-        }
-        let mut lines = vec![header];
-        if let Some(overview) = single_overview {
-            lines.push(format!("📝 简介：{overview}"));
-        }
-        return Message::new(lines.join("\n"))
-            .with_title(EPISODE_TITLE)
-            .with_tags(EPISODE_TAGS);
+        let label = format!("{series_name} S{season_number:02}E{ep:02}");
+        return build_episode_message(
+            label,
+            Some(season_number),
+            Some(ep),
+            single_episode_name,
+            single_overview,
+        );
     }
 
     let ordered: Vec<u32> = episodes.iter().copied().collect();
-    let range = format_episodes(&ordered);
-    let body = format!(
-        "📺 Emby 新剧集入库：{series_name} S{season_number:02} {range}（共 {} 集）",
+    let label = format!(
+        "{series_name} S{season_number:02} {}（共 {} 集）",
+        format_episodes(&ordered),
         ordered.len()
     );
-    Message::new(body)
+    Message::new(format!("📺 Emby 新剧集入库：{label}"))
         .with_title(EPISODE_TITLE)
         .with_tags(EPISODE_TAGS)
 }
@@ -681,32 +634,37 @@ fn format_incomplete_episode_message(
         header_parts.push(tag);
     }
 
+    if header_parts.is_empty() {
+        let fallback = trimmed_non_empty(episode_name).unwrap_or("未知剧集");
+        return build_episode_message(fallback.to_owned(), None, None, None, overview);
+    }
+
+    let mut label = header_parts.join(" ");
     let single_ep = if episodes.len() == 1 {
         Some(episodes[0])
     } else {
         None
     };
-    let mut header = if header_parts.is_empty() {
-        let fallback = trimmed_non_empty(episode_name).unwrap_or("未知剧集");
-        format!("📺 Emby 新剧集入库：{fallback}")
-    } else {
-        let mut h = format!("📺 Emby 新剧集入库：{}", header_parts.join(" "));
-        if let Some(ep_name) = trimmed_non_empty(episode_name)
-            && !is_redundant_episode_name(ep_name, season_number, single_ep)
-        {
-            h.push_str(&format!(" - {ep_name}"));
-        }
-        h
-    };
-
     if episodes.len() > 1 {
-        let mut unique: Vec<u32> = episodes.to_vec();
-        unique.sort_unstable();
-        unique.dedup();
-        header.push_str(&format!("（共 {} 集）", unique.len()));
+        label.push_str(&format!("（共 {} 集）", episodes.len()));
+    }
+    build_episode_message(label, season_number, single_ep, episode_name, overview)
+}
+
+fn build_episode_message(
+    mut label: String,
+    season_number: Option<u32>,
+    single_episode: Option<u32>,
+    episode_name: Option<&str>,
+    overview: Option<&str>,
+) -> Message {
+    if let Some(ep_name) = trimmed_non_empty(episode_name)
+        && !is_redundant_episode_name(ep_name, season_number, single_episode)
+    {
+        label.push_str(&format!(" - {ep_name}"));
     }
 
-    let mut lines = vec![header];
+    let mut lines = vec![format!("📺 Emby 新剧集入库：{label}")];
     if let Some(overview) = overview {
         lines.push(format!("📝 简介：{overview}"));
     }
@@ -738,11 +696,9 @@ fn is_redundant_episode_name(name: &str, season: Option<u32>, episode: Option<u3
     };
 
     let lower = trimmed.to_ascii_lowercase();
-    let ep_s = ep.to_string();
-    let ep_pad = format!("{ep:02}");
     let candidates_no_season = [
-        ep_s.clone(),
-        ep_pad.clone(),
+        ep.to_string(),
+        format!("{ep:02}"),
         format!("e{ep}"),
         format!("e{ep:02}"),
         format!("ep{ep}"),

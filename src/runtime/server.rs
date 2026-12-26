@@ -440,17 +440,33 @@ async fn run_with_shutdown_ctx(
                     shutdown_signal("console"),
                 ));
             }
-            let res = match tasks.join_next().await {
-                Some(Ok(result)) => {
-                    tasks.abort_all();
-                    result
+            let mut res = Ok(());
+            let mut shutting_down = *shutdown_rx.borrow();
+            while let Some(joined) = tasks.join_next().await {
+                match joined {
+                    Ok(Ok(())) => {
+                        if shutting_down {
+                            continue;
+                        }
+                        if *shutdown_rx.borrow() {
+                            shutting_down = true;
+                            continue;
+                        }
+                        tasks.abort_all();
+                        break;
+                    }
+                    Ok(Err(err)) => {
+                        res = Err(err);
+                        tasks.abort_all();
+                        break;
+                    }
+                    Err(err) => {
+                        res = Err(AppError::Internal(format!("server task failed: {err}")));
+                        tasks.abort_all();
+                        break;
+                    }
                 }
-                Some(Err(err)) => {
-                    tasks.abort_all();
-                    Err(AppError::Internal(format!("server task failed: {err}")))
-                }
-                None => Ok(()),
-            };
+            }
             let _ = shutdown_tx_servers.send(true);
             let _ = http_stopped_tx.send(());
             res
@@ -481,7 +497,14 @@ async fn run_with_shutdown_ctx(
                 .await?;
             info!("Event bus is running");
             let _ = shutdown_rx_event.wait_for(|&s| s).await;
-            let _ = tokio::time::timeout(Duration::from_secs(2), http_stopped_rx).await;
+            if tokio::time::timeout(Duration::from_secs(2), http_stopped_rx)
+                .await
+                .is_err()
+            {
+                warn!(
+                    "Timed out waiting for HTTP servers to stop before flushing Emby webhook batches"
+                );
+            }
             if let Some(webhook_service) = emby_webhook_service {
                 let flushed = webhook_service.shutdown_and_flush().await;
                 if flushed > 0 {

@@ -139,21 +139,13 @@ fn redact_url_query(raw: &str) -> String {
 }
 
 fn is_sensitive_query_key(raw_key: &str) -> bool {
-    if SENSITIVE_QUERY_KEYS
-        .iter()
-        .any(|k| raw_key.eq_ignore_ascii_case(k))
-    {
-        return true;
-    }
     let decoded = url::form_urlencoded::parse(format!("{raw_key}=").as_bytes())
         .next()
         .map(|(k, _)| k.into_owned());
-    match decoded {
-        Some(key) => SENSITIVE_QUERY_KEYS
-            .iter()
-            .any(|k| key.eq_ignore_ascii_case(k)),
-        None => false,
-    }
+    let candidate = decoded.as_deref().unwrap_or(raw_key);
+    SENSITIVE_QUERY_KEYS
+        .iter()
+        .any(|k| raw_key.eq_ignore_ascii_case(k) || candidate.eq_ignore_ascii_case(k))
 }
 
 #[cfg(test)]

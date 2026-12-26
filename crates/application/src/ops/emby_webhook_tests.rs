@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use chrono::{DateTime, Utc};
-use tokio::time::{Duration, advance};
+use tokio::time::{Duration, Instant, advance};
 
 use super::*;
 use crate::ports::{Event, EventPublisher, Message};
@@ -52,28 +52,36 @@ impl EventPublisher for RecordingPublisher {
     }
 }
 
-fn parse(json: serde_json::Value) -> EmbyWebhookPayload {
-    let bytes = serde_json::to_vec(&json).unwrap();
-    parse_emby_webhook_payload(&bytes).unwrap()
+fn event_with_item(
+    event: &str,
+    server_id: Option<&str>,
+    item: EmbyWebhookItem,
+) -> EmbyWebhookEvent {
+    EmbyWebhookEvent {
+        event: event.to_owned(),
+        server: server_id.map(|id| EmbyWebhookServer {
+            id: Some(id.to_owned()),
+            name: Some("客厅 Emby".to_owned()),
+        }),
+        item: Some(item),
+    }
 }
 
-#[test]
-fn parse_rejects_missing_or_blank_event_and_accepts_numeric_ids() {
-    assert!(parse_emby_webhook_payload(br#"{"Item":{"Type":"Movie"}}"#).is_err());
-    assert!(parse_emby_webhook_payload(br#"{"Event":"   "}"#).is_err());
-    assert!(parse_emby_webhook_payload(br#"not json"#).is_err());
-
-    let parsed = parse(serde_json::json!({
-        "Event": "library.new",
-        "Server": { "Id": 42, "Name": "Home Emby" },
-        "Item": { "Id": 1001, "SeriesId": 900, "Type": "Episode", "Genres": null },
-        "ExtraUnknownField": { "nested": true }
-    }));
-    assert_eq!(parsed.server.unwrap().id.as_deref(), Some("42"));
-    let item = parsed.item.unwrap();
-    assert_eq!(item.id.as_deref(), Some("1001"));
-    assert_eq!(item.series_id.as_deref(), Some("900"));
-    assert_eq!(item.genres, None);
+fn blank_item() -> EmbyWebhookItem {
+    EmbyWebhookItem {
+        id: None,
+        name: None,
+        item_type: None,
+        production_year: None,
+        community_rating: None,
+        genres: None,
+        overview: None,
+        series_name: None,
+        series_id: None,
+        season_number: None,
+        episode_number: None,
+        episode_number_end: None,
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -81,21 +89,52 @@ async fn strict_filter_ignores_non_library_new_and_non_movie_episode_types() {
     let publisher = RecordingPublisher::default();
     let svc = EmbyWebhookService::new(Arc::new(publisher.clone()));
 
-    let ignored_cases = [
-        serde_json::json!({ "Event": "system.webhooktest", "Server": { "Id": "s1" } }),
-        serde_json::json!({ "Event": "playback.start", "Item": { "Type": "Movie", "Name": "A" } }),
-        serde_json::json!({ "Event": "library.new" }),
-        serde_json::json!({ "Event": "library.new", "Item": { "Type": "Series", "Name": "Show" } }),
-        serde_json::json!({ "Event": "library.new", "Item": { "Type": "Season", "Name": "S1" } }),
-        serde_json::json!({ "Event": "library.new", "Item": { "Type": "Audio", "Name": "Song" } }),
-        serde_json::json!({ "Event": "library.new", "Item": { "Type": "MusicAlbum", "Name": "Album" } }),
-        serde_json::json!({ "Event": "library.new", "Item": { "Type": "BoxSet", "Name": "Set" } }),
-        serde_json::json!({ "Event": "library.new", "Item": { "Type": "Trailer", "Name": "T" } }),
-        serde_json::json!({ "Event": "library.new", "Item": { "Type": "Video", "Name": "V" } }),
+    let mut ignored_cases = vec![
+        EmbyWebhookEvent {
+            event: "system.webhooktest".to_owned(),
+            server: Some(EmbyWebhookServer {
+                id: Some("s1".to_owned()),
+                name: None,
+            }),
+            item: None,
+        },
+        EmbyWebhookEvent {
+            event: "library.new".to_owned(),
+            server: None,
+            item: None,
+        },
+        event_with_item(
+            "playback.start",
+            None,
+            EmbyWebhookItem {
+                item_type: Some("Movie".to_owned()),
+                name: Some("A".to_owned()),
+                ..blank_item()
+            },
+        ),
     ];
+    for item_type in [
+        "Series",
+        "Season",
+        "Audio",
+        "MusicAlbum",
+        "BoxSet",
+        "Trailer",
+        "Video",
+    ] {
+        ignored_cases.push(event_with_item(
+            "library.new",
+            None,
+            EmbyWebhookItem {
+                item_type: Some(item_type.to_owned()),
+                name: Some("Ignored".to_owned()),
+                ..blank_item()
+            },
+        ));
+    }
 
     for case in ignored_cases {
-        let outcome = svc.handle_payload(parse(case)).await.unwrap();
+        let outcome = svc.handle_event(case).await.unwrap();
         assert_eq!(outcome, EmbyWebhookOutcome::Ignored);
     }
 
@@ -111,37 +150,44 @@ async fn movie_formats_full_and_minimal_fields_and_truncates_overview() {
     let long_overview = "一".repeat(125);
     let expected_overview = format!("{}…", "一".repeat(120));
 
-    let full = parse(serde_json::json!({
-        "Event": "library.new",
-        "Server": { "Id": "srv-1", "Name": "客厅 Emby" },
-        "Item": {
-            "Id": "m-1",
-            "Name": "沙丘2",
-            "Type": "Movie",
-            "ProductionYear": 2024,
-            "CommunityRating": 8.64,
-            "Genres": ["科幻", " 冒险 ", "", "剧情"],
-            "Overview": format!("  {long_overview}  ")
-        }
-    }));
+    let full = event_with_item(
+        "library.new",
+        Some("srv-1"),
+        EmbyWebhookItem {
+            id: Some("m-1".to_owned()),
+            name: Some("沙丘2".to_owned()),
+            item_type: Some("Movie".to_owned()),
+            production_year: Some(2024),
+            community_rating: Some(8.64),
+            genres: Some(vec![
+                "科幻".to_owned(),
+                " 冒险 ".to_owned(),
+                "".to_owned(),
+                "剧情".to_owned(),
+            ]),
+            overview: Some(format!("  {long_overview}  ")),
+            ..blank_item()
+        },
+    );
     assert_eq!(
-        svc.handle_payload(full).await.unwrap(),
+        svc.handle_event(full).await.unwrap(),
         EmbyWebhookOutcome::Published
     );
 
-    let minimal = parse(serde_json::json!({
-        "Event": "library.new",
-        "Server": { "Id": "srv-1", "Name": "客厅 Emby" },
-        "Item": {
-            "Id": "m-2",
-            "Name": "无年份电影",
-            "Type": "Movie",
-            "Genres": ["   "],
-            "Overview": "   "
-        }
-    }));
+    let minimal = event_with_item(
+        "library.new",
+        Some("srv-1"),
+        EmbyWebhookItem {
+            id: Some("m-2".to_owned()),
+            name: Some("无年份电影".to_owned()),
+            item_type: Some("Movie".to_owned()),
+            genres: Some(vec!["   ".to_owned()]),
+            overview: Some("   ".to_owned()),
+            ..blank_item()
+        },
+    );
     assert_eq!(
-        svc.handle_payload(minimal).await.unwrap(),
+        svc.handle_event(minimal).await.unwrap(),
         EmbyWebhookOutcome::Published
     );
 
@@ -171,72 +217,72 @@ async fn movie_deduplicates_within_60s_per_server_and_recovers_after_publish_err
     let svc = EmbyWebhookService::new(Arc::new(publisher.clone()));
 
     let make_movie = |server_id: &str, item_id: Option<&str>, name: &str| {
-        parse(serde_json::json!({
-            "Event": "library.new",
-            "Server": { "Id": server_id },
-            "Item": { "Id": item_id, "Name": name, "Type": "Movie" }
-        }))
+        event_with_item(
+            "library.new",
+            Some(server_id),
+            EmbyWebhookItem {
+                id: item_id.map(str::to_owned),
+                name: Some(name.to_owned()),
+                item_type: Some("Movie".to_owned()),
+                ..blank_item()
+            },
+        )
     };
 
     assert_eq!(
-        svc.handle_payload(make_movie("s1", Some("m1"), "Dune"))
+        svc.handle_event(make_movie("s1", Some("m1"), "Dune"))
             .await
             .unwrap(),
         EmbyWebhookOutcome::Published
     );
-    // Duplicate within 59s is deduplicated
     advance(Duration::from_secs(59)).await;
     assert_eq!(
-        svc.handle_payload(make_movie("s1", Some("m1"), "Dune"))
+        svc.handle_event(make_movie("s1", Some("m1"), "Dune"))
             .await
             .unwrap(),
         EmbyWebhookOutcome::Deduplicated
     );
-    // Different server_id or item_id is not deduplicated
     assert_eq!(
-        svc.handle_payload(make_movie("s2", Some("m1"), "Dune"))
+        svc.handle_event(make_movie("s2", Some("m1"), "Dune"))
             .await
             .unwrap(),
         EmbyWebhookOutcome::Published
     );
     assert_eq!(
-        svc.handle_payload(make_movie("s1", Some("m2"), "Arrival"))
-            .await
-            .unwrap(),
-        EmbyWebhookOutcome::Published
-    );
-    // Missing item_id is never deduplicated
-    assert_eq!(
-        svc.handle_payload(make_movie("s1", None, "NoId"))
+        svc.handle_event(make_movie("s1", Some("m2"), "Arrival"))
             .await
             .unwrap(),
         EmbyWebhookOutcome::Published
     );
     assert_eq!(
-        svc.handle_payload(make_movie("s1", None, "NoId"))
+        svc.handle_event(make_movie("s1", None, "NoId"))
+            .await
+            .unwrap(),
+        EmbyWebhookOutcome::Published
+    );
+    assert_eq!(
+        svc.handle_event(make_movie("s1", None, "NoId"))
             .await
             .unwrap(),
         EmbyWebhookOutcome::Published
     );
 
-    // At t = 60s, s1/m1 is accepted again
     advance(Duration::from_secs(1)).await;
     assert_eq!(
-        svc.handle_payload(make_movie("s1", Some("m1"), "Dune"))
+        svc.handle_event(make_movie("s1", Some("m1"), "Dune"))
             .await
             .unwrap(),
         EmbyWebhookOutcome::Published
     );
 
-    // Publish failure must not poison dedup cache
     publisher.fail_next_publish();
     assert!(
-        svc.handle_payload(make_movie("s1", Some("m-fail"), "RetryMe"))
+        svc.handle_event(make_movie("s1", Some("m-fail"), "RetryMe"))
             .await
             .is_err()
     );
     assert_eq!(
-        svc.handle_payload(make_movie("s1", Some("m-fail"), "RetryMe"))
+        svc.handle_event(make_movie("s1", Some("m-fail"), "RetryMe"))
             .await
             .unwrap(),
         EmbyWebhookOutcome::Published
@@ -251,21 +297,22 @@ async fn single_episode_formats_cleanly_and_omits_redundant_titles() {
     let publisher = RecordingPublisher::default();
     let svc = EmbyWebhookService::new(Arc::new(publisher.clone()));
 
-    let with_name = parse(serde_json::json!({
-        "Event": "library.new",
-        "Server": { "Id": "s1" },
-        "Item": {
-            "Type": "Episode",
-            "SeriesId": "ser-1",
-            "SeriesName": "人生切割术",
-            "ParentIndexNumber": 1,
-            "IndexNumber": 5,
-            "Name": "冷港",
-            "Overview": "第一行\n  第二行  "
-        }
-    }));
+    let with_name = event_with_item(
+        "library.new",
+        Some("s1"),
+        EmbyWebhookItem {
+            item_type: Some("Episode".to_owned()),
+            series_id: Some("ser-1".to_owned()),
+            series_name: Some("人生切割术".to_owned()),
+            season_number: Some(1),
+            episode_number: Some(5),
+            name: Some("冷港".to_owned()),
+            overview: Some("第一行\n  第二行  ".to_owned()),
+            ..blank_item()
+        },
+    );
     assert_eq!(
-        svc.handle_payload(with_name).await.unwrap(),
+        svc.handle_event(with_name).await.unwrap(),
         EmbyWebhookOutcome::QueuedForAggregation
     );
     advance(Duration::from_secs(5)).await;
@@ -293,18 +340,19 @@ async fn single_episode_formats_cleanly_and_omits_redundant_titles() {
         "第 5 集",
         "S01E05",
     ] {
-        svc.handle_payload(parse(serde_json::json!({
-            "Event": "library.new",
-            "Server": { "Id": "s1" },
-            "Item": {
-                "Type": "Episode",
-                "SeriesId": "ser-red",
-                "SeriesName": "测试剧",
-                "ParentIndexNumber": 1,
-                "IndexNumber": 5,
-                "Name": redundant
-            }
-        })))
+        svc.handle_event(event_with_item(
+            "library.new",
+            Some("s1"),
+            EmbyWebhookItem {
+                item_type: Some("Episode".to_owned()),
+                series_id: Some("ser-red".to_owned()),
+                series_name: Some("测试剧".to_owned()),
+                season_number: Some(1),
+                episode_number: Some(5),
+                name: Some(redundant.to_owned()),
+                ..blank_item()
+            },
+        ))
         .await
         .unwrap();
         advance(Duration::from_secs(5)).await;
@@ -327,26 +375,26 @@ async fn episode_aggregation_respects_5s_debounce_and_30s_max_wait() {
     let svc = EmbyWebhookService::new(Arc::new(publisher.clone()));
 
     let make_ep = |ep: i32| {
-        parse(serde_json::json!({
-            "Event": "library.new",
-            "Server": { "Id": "s1" },
-            "Item": {
-                "Type": "Episode",
-                "SeriesId": "ser-debounce",
-                "SeriesName": "安多",
-                "ParentIndexNumber": 1,
-                "IndexNumber": ep,
-                "Name": format!("Ep {ep}")
-            }
-        }))
+        event_with_item(
+            "library.new",
+            Some("s1"),
+            EmbyWebhookItem {
+                item_type: Some("Episode".to_owned()),
+                series_id: Some("ser-debounce".to_owned()),
+                series_name: Some("安多".to_owned()),
+                season_number: Some(1),
+                episode_number: Some(ep),
+                name: Some(format!("Ep {ep}")),
+                ..blank_item()
+            },
+        )
     };
 
-    // Debounce: t = 0s, 3s, 6s -> must NOT flush at 10s, flushes at 11s
-    svc.handle_payload(make_ep(1)).await.unwrap();
+    svc.handle_event(make_ep(1)).await.unwrap();
     advance(Duration::from_secs(3)).await;
-    svc.handle_payload(make_ep(2)).await.unwrap();
+    svc.handle_event(make_ep(2)).await.unwrap();
     advance(Duration::from_secs(3)).await;
-    svc.handle_payload(make_ep(3)).await.unwrap();
+    svc.handle_event(make_ep(3)).await.unwrap();
     advance(Duration::from_secs(4)).await;
     tokio::task::yield_now().await;
     assert!(publisher.messages().is_empty());
@@ -360,15 +408,13 @@ async fn episode_aggregation_respects_5s_debounce_and_30s_max_wait() {
         "📺 Emby 新剧集入库：安多 S01 E01-E03（共 3 集）"
     );
 
-    // Max wait: events every 4s (t=0,4,8,12,16,20,24,28) flush at t=30s
     publisher.clear();
     for ep in 1..=8 {
-        svc.handle_payload(make_ep(ep)).await.unwrap();
+        svc.handle_event(make_ep(ep)).await.unwrap();
         if ep < 8 {
             advance(Duration::from_secs(4)).await;
         }
     }
-    // Currently at t = 28s
     advance(Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
     assert!(publisher.messages().is_empty());
@@ -382,10 +428,9 @@ async fn episode_aggregation_respects_5s_debounce_and_30s_max_wait() {
         "📺 Emby 新剧集入库：安多 S01 E01-E08（共 8 集）"
     );
 
-    // Next episode at t = 32s starts a fresh batch and flushes at t = 37s
     publisher.clear();
     advance(Duration::from_secs(2)).await;
-    svc.handle_payload(make_ep(9)).await.unwrap();
+    svc.handle_event(make_ep(9)).await.unwrap();
     advance(Duration::from_secs(5)).await;
     tokio::task::yield_now().await;
     let msgs = publisher.messages();
@@ -396,94 +441,98 @@ async fn episode_aggregation_respects_5s_debounce_and_30s_max_wait() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn episode_ingest_after_deadline_flushes_expired_batch_before_starting_new_one() {
+    let publisher = RecordingPublisher::default();
+    let publisher_handle: EventPublisherHandle = Arc::new(publisher.clone());
+    let mut batches: HashMap<SeasonBatchKey, EpisodeBatch> = HashMap::new();
+    let (ack1_tx, ack1_rx) = oneshot::channel();
+    let (ack2_tx, ack2_rx) = oneshot::channel();
+
+    let key = SeasonBatchKey {
+        server_id: "s1".to_owned(),
+        series_key: SeriesKey::Id("ser-race".to_owned()),
+        season_number: 1,
+    };
+    let make_cmd = |ep: u32, ack| {
+        Some(AggregatorCommand::Ingest {
+            ingest: EpisodeIngest {
+                key: key.clone(),
+                series_name: "辐射".to_owned(),
+                episodes: vec![ep],
+                episode_name: None,
+                overview: None,
+            },
+            ack,
+        })
+    };
+
+    assert!(
+        handle_aggregator_command(
+            &publisher_handle,
+            &mut batches,
+            make_cmd(1, ack1_tx),
+            DEFAULT_EPISODE_DEBOUNCE,
+            DEFAULT_EPISODE_MAX_WAIT,
+        )
+        .await
+    );
+    ack1_rx.await.unwrap();
+
+    // Simulate rx.recv() winning the select race after deadline has elapsed
+    advance(DEFAULT_EPISODE_DEBOUNCE).await;
+    assert!(
+        handle_aggregator_command(
+            &publisher_handle,
+            &mut batches,
+            make_cmd(2, ack2_tx),
+            DEFAULT_EPISODE_DEBOUNCE,
+            DEFAULT_EPISODE_MAX_WAIT,
+        )
+        .await
+    );
+    ack2_rx.await.unwrap();
+
+    let msgs = publisher.messages();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].message, "📺 Emby 新剧集入库：辐射 S01E01");
+
+    // Second episode stays in a brand-new batch starting at `now`
+    assert_eq!(batches.len(), 1);
+    let batch = batches.get(&key).unwrap();
+    assert_eq!(batch.first_seen, Instant::now());
+    assert_eq!(batch.episodes.iter().copied().collect::<Vec<_>>(), vec![2]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn episode_aggregation_expands_ranges_dedups_and_isolates_keys() {
     let publisher = RecordingPublisher::default();
     let svc = EmbyWebhookService::new(Arc::new(publisher.clone()));
 
-    // Multi-episode range + duplicate + gap
-    svc.handle_payload(parse(serde_json::json!({
-        "Event": "library.new",
-        "Server": { "Id": "s1" },
-        "Item": {
-            "Type": "Episode",
-            "SeriesId": "ser-1",
-            "SeriesName": "辐射",
-            "ParentIndexNumber": 1,
-            "IndexNumber": 1,
-            "IndexNumberEnd": 3
-        }
-    })))
-    .await
-    .unwrap();
-    svc.handle_payload(parse(serde_json::json!({
-        "Event": "library.new",
-        "Server": { "Id": "s1" },
-        "Item": {
-            "Type": "Episode",
-            "SeriesId": "ser-1",
-            "SeriesName": "辐射",
-            "ParentIndexNumber": 1,
-            "IndexNumber": 2
-        }
-    })))
-    .await
-    .unwrap();
-    svc.handle_payload(parse(serde_json::json!({
-        "Event": "library.new",
-        "Server": { "Id": "s1" },
-        "Item": {
-            "Type": "Episode",
-            "SeriesId": "ser-1",
-            "SeriesName": "辐射",
-            "ParentIndexNumber": 1,
-            "IndexNumber": 5
-        }
-    })))
-    .await
-    .unwrap();
-
-    // Different season (S00 special) and different server_id stay separate
-    svc.handle_payload(parse(serde_json::json!({
-        "Event": "library.new",
-        "Server": { "Id": "s1" },
-        "Item": {
-            "Type": "Episode",
-            "SeriesId": "ser-1",
-            "SeriesName": "辐射",
-            "ParentIndexNumber": 0,
-            "IndexNumber": 1
-        }
-    })))
-    .await
-    .unwrap();
-    svc.handle_payload(parse(serde_json::json!({
-        "Event": "library.new",
-        "Server": { "Id": "s2" },
-        "Item": {
-            "Type": "Episode",
-            "SeriesName": "辐射",
-            "ParentIndexNumber": 1,
-            "IndexNumber": 1
-        }
-    })))
-    .await
-    .unwrap();
-
-    // Huge IndexNumberEnd is safely capped to MAX_MULTI_EPISODE_SPAN (100)
-    svc.handle_payload(parse(serde_json::json!({
-        "Event": "library.new",
-        "Server": { "Id": "s3" },
-        "Item": {
-            "Type": "Episode",
-            "SeriesId": "ser-cap",
-            "SeriesName": "长番",
-            "ParentIndexNumber": 1,
-            "IndexNumber": 1,
-            "IndexNumberEnd": 999999
-        }
-    })))
-    .await
-    .unwrap();
+    for item in [
+        ("s1", Some("ser-1"), 1, 1, Some(3)),
+        ("s1", Some("ser-1"), 1, 2, None),
+        ("s1", Some("ser-1"), 1, 5, None),
+        ("s1", Some("ser-1"), 0, 1, None),
+        ("s2", None, 1, 1, None),
+        ("s3", Some("ser-cap"), 1, 1, Some(999_999)),
+    ] {
+        let series_name = if item.0 == "s3" { "长番" } else { "辐射" };
+        svc.handle_event(event_with_item(
+            "library.new",
+            Some(item.0),
+            EmbyWebhookItem {
+                item_type: Some("Episode".to_owned()),
+                series_id: item.1.map(str::to_owned),
+                series_name: Some(series_name.to_owned()),
+                season_number: Some(item.2),
+                episode_number: Some(item.3),
+                episode_number_end: item.4,
+                ..blank_item()
+            },
+        ))
+        .await
+        .unwrap();
+    }
 
     advance(Duration::from_secs(5)).await;
     tokio::task::yield_now().await;
@@ -508,19 +557,20 @@ async fn duplicate_single_episode_keeps_single_episode_format() {
     let svc = EmbyWebhookService::new(Arc::new(publisher.clone()));
 
     for _ in 0..2 {
-        svc.handle_payload(parse(serde_json::json!({
-            "Event": "library.new",
-            "Server": { "Id": "s1" },
-            "Item": {
-                "Type": "Episode",
-                "SeriesId": "ser-dup",
-                "SeriesName": "黑袍纠察队",
-                "ParentIndexNumber": 4,
-                "IndexNumber": 1,
-                "Name": "百货大楼",
-                "Overview": "开篇简介"
-            }
-        })))
+        svc.handle_event(event_with_item(
+            "library.new",
+            Some("s1"),
+            EmbyWebhookItem {
+                item_type: Some("Episode".to_owned()),
+                series_id: Some("ser-dup".to_owned()),
+                series_name: Some("黑袍纠察队".to_owned()),
+                season_number: Some(4),
+                episode_number: Some(1),
+                name: Some("百货大楼".to_owned()),
+                overview: Some("开篇简介".to_owned()),
+                ..blank_item()
+            },
+        ))
         .await
         .unwrap();
     }
@@ -541,29 +591,49 @@ async fn incomplete_episode_bypasses_aggregation_and_publishes_immediately() {
     let publisher = RecordingPublisher::default();
     let svc = EmbyWebhookService::new(Arc::new(publisher.clone()));
 
-    let missing_series = parse(serde_json::json!({
-        "Event": "library.new",
-        "Item": { "Type": "Episode", "ParentIndexNumber": 1, "IndexNumber": 2, "Name": "迷失" }
-    }));
-    let missing_season = parse(serde_json::json!({
-        "Event": "library.new",
-        "Item": { "Type": "Episode", "SeriesName": "某剧", "IndexNumber": 3, "Name": "特殊集" }
-    }));
-    let missing_ep = parse(serde_json::json!({
-        "Event": "library.new",
-        "Item": { "Type": "Episode", "SeriesName": "另一剧", "ParentIndexNumber": 2 }
-    }));
+    let missing_series = event_with_item(
+        "library.new",
+        None,
+        EmbyWebhookItem {
+            item_type: Some("Episode".to_owned()),
+            season_number: Some(1),
+            episode_number: Some(2),
+            name: Some("迷失".to_owned()),
+            ..blank_item()
+        },
+    );
+    let missing_season = event_with_item(
+        "library.new",
+        None,
+        EmbyWebhookItem {
+            item_type: Some("Episode".to_owned()),
+            series_name: Some("某剧".to_owned()),
+            episode_number: Some(3),
+            name: Some("特殊集".to_owned()),
+            ..blank_item()
+        },
+    );
+    let missing_ep = event_with_item(
+        "library.new",
+        None,
+        EmbyWebhookItem {
+            item_type: Some("Episode".to_owned()),
+            series_name: Some("另一剧".to_owned()),
+            season_number: Some(2),
+            ..blank_item()
+        },
+    );
 
     assert_eq!(
-        svc.handle_payload(missing_series).await.unwrap(),
+        svc.handle_event(missing_series).await.unwrap(),
         EmbyWebhookOutcome::Published
     );
     assert_eq!(
-        svc.handle_payload(missing_season).await.unwrap(),
+        svc.handle_event(missing_season).await.unwrap(),
         EmbyWebhookOutcome::Published
     );
     assert_eq!(
-        svc.handle_payload(missing_ep).await.unwrap(),
+        svc.handle_event(missing_ep).await.unwrap(),
         EmbyWebhookOutcome::Published
     );
 
@@ -588,32 +658,22 @@ async fn shutdown_and_flush_persists_pending_batches_before_debounce_elapses() {
     let publisher = RecordingPublisher::default();
     let svc = EmbyWebhookService::new(Arc::new(publisher.clone()));
 
-    svc.handle_payload(parse(serde_json::json!({
-        "Event": "library.new",
-        "Server": { "Id": "s1" },
-        "Item": {
-            "Type": "Episode",
-            "SeriesId": "ser-flush",
-            "SeriesName": "幕府将军",
-            "ParentIndexNumber": 1,
-            "IndexNumber": 1
-        }
-    })))
-    .await
-    .unwrap();
-    svc.handle_payload(parse(serde_json::json!({
-        "Event": "library.new",
-        "Server": { "Id": "s1" },
-        "Item": {
-            "Type": "Episode",
-            "SeriesId": "ser-flush",
-            "SeriesName": "幕府将军",
-            "ParentIndexNumber": 1,
-            "IndexNumber": 2
-        }
-    })))
-    .await
-    .unwrap();
+    for ep in [1, 2] {
+        svc.handle_event(event_with_item(
+            "library.new",
+            Some("s1"),
+            EmbyWebhookItem {
+                item_type: Some("Episode".to_owned()),
+                series_id: Some("ser-flush".to_owned()),
+                series_name: Some("幕府将军".to_owned()),
+                season_number: Some(1),
+                episode_number: Some(ep),
+                ..blank_item()
+            },
+        ))
+        .await
+        .unwrap();
+    }
 
     assert!(publisher.messages().is_empty());
     let flushed = svc.shutdown_and_flush().await;
