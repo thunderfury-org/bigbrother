@@ -246,3 +246,64 @@ async fn migrations_create_media_library_tables_and_preserve_existing_tables() {
         );
     }
 }
+
+#[tokio::test]
+async fn rename_pending_notification_event_migration_is_idempotent_and_preserves_acked_rows() {
+    use bigbrother_application::ports::{Event, Message};
+    use sea_orm_migration::{MigratorTrait, SchemaManager};
+
+    use crate::{
+        migration::Migrator,
+        test_support::{db_before_migration, insert_raw_event, run_latest_migrations},
+    };
+
+    const TARGET_MIGRATION: &str = "m20261226_000000_rename_pending_notification_event_name";
+    let db = db_before_migration(TARGET_MIGRATION).await;
+
+    insert_raw_event(
+        &db,
+        "SendTelegramMessage",
+        r#"{"message":"legacy pending","reply_to":null}"#,
+        false,
+    )
+    .await;
+    insert_raw_event(
+        &db,
+        "SendTelegramMessage",
+        r#"{"message":"legacy acked","reply_to":null}"#,
+        true,
+    )
+    .await;
+
+    run_latest_migrations(&db).await;
+
+    // Running the target migration again must remain idempotent.
+    let target_migration = Migrator::migrations()
+        .into_iter()
+        .find(|m| m.name() == TARGET_MIGRATION)
+        .expect("target migration present");
+    let manager = SchemaManager::new(&db);
+    target_migration.up(&manager).await.unwrap();
+
+    let rows = db
+        .query_all_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT name, payload, ack FROM event ORDER BY id ASC",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+
+    let pending_name: String = rows[0].try_get_by_index(0).unwrap();
+    let pending_payload: String = rows[0].try_get_by_index(1).unwrap();
+    let pending_ack: bool = rows[0].try_get_by_index(2).unwrap();
+    assert_eq!(pending_name, Message::NAME);
+    assert!(!pending_ack);
+    let parsed: Message = serde_json::from_str(&pending_payload).unwrap();
+    assert_eq!(parsed, Message::new("legacy pending", None));
+
+    let acked_name: String = rows[1].try_get_by_index(0).unwrap();
+    let acked_ack: bool = rows[1].try_get_by_index(2).unwrap();
+    assert_eq!(acked_name, "SendTelegramMessage");
+    assert!(acked_ack);
+}

@@ -36,12 +36,12 @@ import { createDrivesController } from './drivesController.svelte';
 import { createIntegrationTestsController } from './integrationTestsController.svelte';
 import { createNotificationsController } from './notificationsController.svelte';
 import {
-  parseIntegerValue,
   readInitialUrlParams,
   resolveDriveModalFromConfig,
   writeUrlState,
 } from './settingsUrl';
 import { createSourceSitesController } from './sourceSitesController.svelte';
+import { parseIntegerValue } from './validation';
 
 export function createSettingsController() {
   const initialParams = readInitialUrlParams();

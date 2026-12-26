@@ -30,7 +30,8 @@ import {
   type SettingsGroupId,
 } from '../settingsState';
 import { toasts } from '../toast.svelte';
-import { parseIntegerValue, writeUrlState } from './settingsUrl';
+import { writeUrlState } from './settingsUrl';
+import { parseIntegerValue } from './validation';
 
 export interface DrivesControllerDeps {
   getConfig: () => ConfigResponse | null;

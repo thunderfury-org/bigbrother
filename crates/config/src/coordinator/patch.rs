@@ -12,8 +12,8 @@ use bigbrother_domain::{
     drive::DriveProviderKind,
     ntfy::{
         DEFAULT_NTFY_PRIORITY, DEFAULT_NTFY_SERVER_URL, DEFAULT_NTFY_TITLE, MAX_NTFY_PRIORITY,
-        MIN_NTFY_PRIORITY, NtfyAuthConfigError, is_valid_ntfy_topic, normalize_ntfy_tags,
-        resolve_ntfy_auth,
+        MIN_NTFY_PRIORITY, NtfyAuthConfigError, NtfyConfigError, NtfyConfigInput,
+        NtfyServerUrlError, NtfyValidationOptions, normalize_ntfy_tags, validate_ntfy_config,
     },
 };
 
@@ -777,37 +777,15 @@ pub(super) fn build_notification_from_patch(
         NotificationProviderKind::Ntfy => {
             let prev = existing.and_then(|c| c.ntfy());
             let server_url_field = format!("{field_prefix}server_url");
-            let server_url = match patch.server_url {
-                Some(raw) => match validate_http_url(&raw, &server_url_field, true, true) {
-                    Ok(Some(url)) => url,
-                    Ok(None) => DEFAULT_NTFY_SERVER_URL.to_owned(),
-                    Err(err) => {
-                        errors.push(err);
-                        String::new()
-                    }
-                },
-                None => prev
-                    .map(|p| p.server_url.clone())
-                    .unwrap_or_else(|| DEFAULT_NTFY_SERVER_URL.to_owned()),
-            };
             let topic_field = format!("{field_prefix}topic");
-            let topic = patch
+            let server_url_raw = patch.server_url.as_deref().unwrap_or_else(|| {
+                prev.map(|p| p.server_url.as_str())
+                    .unwrap_or(DEFAULT_NTFY_SERVER_URL)
+            });
+            let topic_raw = patch
                 .topic
                 .as_deref()
-                .map(str::trim)
-                .map(str::to_owned)
-                .unwrap_or_else(|| prev.map(|p| p.topic.clone()).unwrap_or_default());
-            if enabled && topic.is_empty() {
-                errors.push(FieldValidationError {
-                    field: topic_field,
-                    message: "启用 ntfy 通知渠道时目标主题不能为空".to_owned(),
-                });
-            } else if !topic.is_empty() && !is_valid_ntfy_topic(&topic) {
-                errors.push(FieldValidationError {
-                    field: topic_field,
-                    message: "目标主题不能包含空白字符或 /、?、# 分隔符".to_owned(),
-                });
-            }
+                .unwrap_or_else(|| prev.map(|p| p.topic.as_str()).unwrap_or(""));
             let mut token = prev.map(|p| p.token.clone()).unwrap_or_default();
             let token_ok = apply_secret_update(
                 &mut token,
@@ -828,65 +806,113 @@ pub(super) fn build_notification_from_patch(
                 false,
                 errors,
             );
-            if token_ok && password_ok {
-                match resolve_ntfy_auth(&token, &username, &password) {
-                    Ok(_) => {}
-                    Err(NtfyAuthConfigError::Conflict) => {
-                        errors.push(FieldValidationError {
-                            field: format!("{field_prefix}token"),
-                            message:
-                                "Access Token 与用户名密码不能同时配置，请先清除另一种鉴权凭据"
-                                    .to_owned(),
-                        });
-                    }
-                    Err(NtfyAuthConfigError::MissingPassword) => {
-                        errors.push(FieldValidationError {
-                            field: format!("{field_prefix}password"),
-                            message: "使用用户名密码鉴权时密码不能为空".to_owned(),
-                        });
-                    }
-                    Err(NtfyAuthConfigError::MissingUsername) => {
-                        errors.push(FieldValidationError {
-                            field: format!("{field_prefix}username"),
-                            message: "使用用户名密码鉴权时用户名不能为空".to_owned(),
-                        });
-                    }
-                }
-            }
-            let title = match patch.title {
-                Some(raw) => {
-                    let trimmed = raw.trim();
-                    if trimmed.is_empty() {
-                        DEFAULT_NTFY_TITLE.to_owned()
-                    } else {
-                        trimmed.to_owned()
-                    }
-                }
-                None => prev
-                    .map(|p| p.effective_title().to_owned())
-                    .unwrap_or_else(|| DEFAULT_NTFY_TITLE.to_owned()),
-            };
-            let priority = match patch.priority {
-                Some(val)
-                    if (i64::from(MIN_NTFY_PRIORITY)..=i64::from(MAX_NTFY_PRIORITY))
-                        .contains(&val) =>
-                {
-                    val as u8
-                }
-                Some(_) => {
-                    errors.push(FieldValidationError {
-                        field: format!("{field_prefix}priority"),
-                        message: format!(
-                            "推送优先级必须在 {MIN_NTFY_PRIORITY} 到 {MAX_NTFY_PRIORITY} 之间"
-                        ),
-                    });
-                    DEFAULT_NTFY_PRIORITY
-                }
-                None => prev.map(|p| p.priority).unwrap_or(DEFAULT_NTFY_PRIORITY),
-            };
+            let title_raw = patch.title.as_deref().unwrap_or_else(|| {
+                prev.map(|p| p.effective_title())
+                    .unwrap_or(DEFAULT_NTFY_TITLE)
+            });
+            let priority_raw = patch.priority.unwrap_or_else(|| {
+                prev.map(|p| i64::from(p.priority))
+                    .unwrap_or(i64::from(DEFAULT_NTFY_PRIORITY))
+            });
             let tags = match patch.tags {
                 Some(raw) => normalize_ntfy_tags(raw),
                 None => prev.map(|p| p.tags.clone()).unwrap_or_default(),
+            };
+
+            let input = NtfyConfigInput {
+                server_url: server_url_raw,
+                topic: topic_raw,
+                token: &token,
+                username: &username,
+                password: &password,
+                title: Some(title_raw),
+                priority: Some(priority_raw),
+            };
+            let options = NtfyValidationOptions {
+                default_empty_server_url: true,
+                require_topic: enabled,
+                validate_auth: token_ok && password_ok,
+            };
+
+            let (server_url, topic, title, priority) = match validate_ntfy_config(&input, options) {
+                Ok(validated) => (
+                    validated.server_url,
+                    validated.topic,
+                    validated.title,
+                    validated.priority.unwrap_or(DEFAULT_NTFY_PRIORITY),
+                ),
+                Err(validation_errors) => {
+                    for err in validation_errors {
+                        match err {
+                            NtfyConfigError::InvalidServerUrl(url_err) => {
+                                let message = match url_err {
+                                    NtfyServerUrlError::Empty => {
+                                        format!("{server_url_field} 不能为空")
+                                    }
+                                    NtfyServerUrlError::Malformed(detail) => {
+                                        format!("{server_url_field} 不是合法 URL: {detail}")
+                                    }
+                                    NtfyServerUrlError::UnsupportedScheme => {
+                                        format!("{server_url_field} 仅支持 http 或 https 协议")
+                                    }
+                                    NtfyServerUrlError::MissingHost => {
+                                        format!("{server_url_field} 必须包含有效主机名")
+                                    }
+                                };
+                                errors.push(FieldValidationError {
+                                    field: server_url_field.clone(),
+                                    message,
+                                });
+                            }
+                            NtfyConfigError::EmptyTopic => {
+                                errors.push(FieldValidationError {
+                                    field: topic_field.clone(),
+                                    message: "启用 ntfy 通知渠道时目标主题不能为空".to_owned(),
+                                });
+                            }
+                            NtfyConfigError::InvalidTopic(_) => {
+                                errors.push(FieldValidationError {
+                                    field: topic_field.clone(),
+                                    message: "目标主题不能包含空白字符或 /、?、# 分隔符".to_owned(),
+                                });
+                            }
+                            NtfyConfigError::Auth(NtfyAuthConfigError::Conflict) => {
+                                errors.push(FieldValidationError {
+                                    field: format!("{field_prefix}token"),
+                                    message:
+                                        "Access Token 与用户名密码不能同时配置，请先清除另一种鉴权凭据"
+                                            .to_owned(),
+                                });
+                            }
+                            NtfyConfigError::Auth(NtfyAuthConfigError::MissingPassword) => {
+                                errors.push(FieldValidationError {
+                                    field: format!("{field_prefix}password"),
+                                    message: "使用用户名密码鉴权时密码不能为空".to_owned(),
+                                });
+                            }
+                            NtfyConfigError::Auth(NtfyAuthConfigError::MissingUsername) => {
+                                errors.push(FieldValidationError {
+                                    field: format!("{field_prefix}username"),
+                                    message: "使用用户名密码鉴权时用户名不能为空".to_owned(),
+                                });
+                            }
+                            NtfyConfigError::PriorityOutOfRange(_) => {
+                                errors.push(FieldValidationError {
+                                    field: format!("{field_prefix}priority"),
+                                    message: format!(
+                                        "推送优先级必须在 {MIN_NTFY_PRIORITY} 到 {MAX_NTFY_PRIORITY} 之间"
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                    (
+                        String::new(),
+                        topic_raw.trim().to_owned(),
+                        DEFAULT_NTFY_TITLE.to_owned(),
+                        DEFAULT_NTFY_PRIORITY,
+                    )
+                }
             };
             NotificationProviderSettings::Ntfy(NtfyNotificationConfig {
                 server_url,

@@ -4,7 +4,7 @@ use tracing::{error, info};
 
 use crate::runtime::{
     MediaDownloadUrlService, ObservationProcessor,
-    notifications::{NotificationDeliveryContext, on_send_telegram_message},
+    notifications::{NotificationDeliveryContext, on_deliver_notification},
     signal::shutdown_signal,
 };
 use bigbrother_application::{
@@ -298,31 +298,14 @@ async fn run_with_shutdown_ctx(
                     .iter()
                     .map(|channel| match &channel.settings {
                         NotificationProviderSettings::Telegram(tg) => {
-                            let (bot_token, api_url, chat_id) = if tg.use_source_bot {
-                                let chat_id = if tg.chat_id != 0 {
-                                    tg.chat_id
-                                } else {
-                                    cfg.sources.telegram.user_id
-                                };
-                                (
-                                    cfg.sources.telegram.bot_token.clone(),
-                                    cfg.sources.telegram.get_api_url().map(str::to_owned),
-                                    chat_id,
-                                )
-                            } else {
-                                (
-                                    tg.bot_token.clone(),
-                                    tg.get_api_url().map(str::to_owned),
-                                    tg.chat_id,
-                                )
-                            };
+                            let resolved = tg.resolve_target(&cfg.sources.telegram);
                             (
                                 channel.id.clone(),
                                 NotificationProbeConfig::Telegram(
                                     NotificationTelegramProbeConfig {
-                                        bot_token,
-                                        api_url,
-                                        chat_id,
+                                        bot_token: resolved.bot_token,
+                                        api_url: resolved.api_url,
+                                        chat_id: resolved.chat_id,
                                     },
                                 ),
                             )
@@ -462,7 +445,7 @@ async fn run_with_shutdown_ctx(
         // Event delivery
         async move {
             event_bus_for_delivery
-                .subscribe(notification_delivery, on_send_telegram_message)
+                .subscribe(notification_delivery, on_deliver_notification)
                 .await?;
             event_bus_for_delivery
                 .subscribe(event_delivery_media_handler, on_process_media_sources)

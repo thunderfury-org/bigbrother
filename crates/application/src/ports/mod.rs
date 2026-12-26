@@ -55,7 +55,7 @@ pub use media_library::{
     MediaSeasonTree, OrphanMediaItemLink, PersistedAnomalyCounts, PersistedDriveSyncStatus,
     ReconcileInventoryResult, ShadowedDriveFileLink, ShadowedDriveFileWithWinner,
 };
-pub use notify::{Message, MessageSender};
+pub use notify::{Message, MessageSender, NotificationPriority};
 pub use playback::{
     DownloadUrlCache, DownloadUrlCacheHandle, DownloadUrlRequest, DownloadUrlSource,
     DownloadUrlSourceHandle,

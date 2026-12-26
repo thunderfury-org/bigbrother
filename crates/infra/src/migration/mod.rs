@@ -16,6 +16,7 @@ mod m20260824_120000_create_file_location_fts;
 mod m20261215_000000_create_table_media_library;
 mod m20261217_000000_create_table_drive_sync_state;
 mod m20261219_000000_add_drive_file_anomaly_fields_and_indexes;
+mod m20261226_000000_rename_pending_notification_event_name;
 
 pub struct Migrator;
 
@@ -39,6 +40,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261215_000000_create_table_media_library::Migration),
             Box::new(m20261217_000000_create_table_drive_sync_state::Migration),
             Box::new(m20261219_000000_add_drive_file_anomaly_fields_and_indexes::Migration),
+            Box::new(m20261226_000000_rename_pending_notification_event_name::Migration),
         ]
     }
 }

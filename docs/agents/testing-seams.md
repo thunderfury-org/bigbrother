@@ -24,4 +24,4 @@ Non-obvious test constraints and third-party wire behaviors to know before writi
 
 ## `EventBus` Event Names
 
-- Always reference `<T as Event>::NAME` (defined in `crates/application/src/ports/event_bus.rs` and `crates/telegram/src/file_index.rs`) when querying `SeaOrmEventStore` rather than hardcoding event strings (e.g., `Message::NAME` is `"SendTelegramMessage"`).
+- Always reference `<T as Event>::NAME` (defined in `crates/application/src/ports/event_bus.rs` and `crates/telegram/src/file_index.rs`) when querying `SeaOrmEventStore` rather than hardcoding event strings (e.g., `Message::NAME` is `"SendNotification"`).

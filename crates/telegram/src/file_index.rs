@@ -7,7 +7,9 @@ use url::Url;
 
 use bigbrother_application::import::ImportedMedia;
 use bigbrother_application::ops::import_summary::{NO_NEW_MEDIA_MESSAGE, format_imported_media};
-use bigbrother_application::ports::{Event, Message as OutboundMessage, MessageSender};
+use bigbrother_application::ports::{
+    Event, Message as OutboundMessage, MessageSender, NotificationPriority,
+};
 use bigbrother_domain::{
     error::AppError,
     share::{ShareFileParser, is_supported_share_url},
@@ -272,6 +274,51 @@ fn extract_urls_from_text(text: &str, urls: &mut Vec<Url>) {
 
 // --- Notification helpers ---
 
+#[derive(Debug, Clone, Copy, Default)]
+struct NotificationMetadata<'a> {
+    title: Option<&'a str>,
+    priority: Option<NotificationPriority>,
+    tags: &'a [&'a str],
+}
+
+fn imported_media_notification_metadata(media: &ImportedMedia) -> NotificationMetadata<'static> {
+    match media {
+        ImportedMedia::Movie {
+            has_failed: false, ..
+        } => NotificationMetadata {
+            title: Some("电影入库完成"),
+            priority: None,
+            tags: &["import", "movie"],
+        },
+        ImportedMedia::Movie {
+            has_failed: true, ..
+        } => NotificationMetadata {
+            title: Some("电影入库失败"),
+            priority: Some(NotificationPriority::High),
+            tags: &["import", "error"],
+        },
+        ImportedMedia::Tv {
+            has_failed: false, ..
+        } => NotificationMetadata {
+            title: Some("剧集入库完成"),
+            priority: None,
+            tags: &["import", "tv"],
+        },
+        ImportedMedia::Tv {
+            has_failed: true, ..
+        } => NotificationMetadata {
+            title: Some("剧集入库失败"),
+            priority: Some(NotificationPriority::High),
+            tags: &["import", "error"],
+        },
+        ImportedMedia::Skipped { .. } => NotificationMetadata {
+            title: Some("部分文件未识别"),
+            priority: None,
+            tags: &["import", "skipped"],
+        },
+    }
+}
+
 pub async fn send_import_results(
     notify_service: &impl MessageSender,
     source_context: Option<&SourceContext>,
@@ -287,6 +334,7 @@ pub async fn send_import_results(
                 reply_to,
                 "import_result",
                 &summary,
+                imported_media_notification_metadata(media),
             )
             .await;
             msg_sent = true;
@@ -299,6 +347,11 @@ pub async fn send_import_results(
             reply_to,
             "no_new_media",
             NO_NEW_MEDIA_MESSAGE,
+            NotificationMetadata {
+                title: Some("无新媒体入库"),
+                priority: Some(NotificationPriority::Low),
+                tags: &["import"],
+            },
         )
         .await;
     }
@@ -330,6 +383,11 @@ pub async fn send_import_error(
         reply_to,
         "import_error",
         format!("{prefix}: {suffix}"),
+        NotificationMetadata {
+            title: Some(prefix),
+            priority: Some(NotificationPriority::High),
+            tags: &["import", "error"],
+        },
     )
     .await;
 }
@@ -347,6 +405,7 @@ pub(crate) async fn send_observation_notification(
         reply_to,
         notification_kind,
         text,
+        NotificationMetadata::default(),
     )
     .await;
 }
@@ -357,33 +416,36 @@ async fn send_notify(
     reply_to: Option<i32>,
     notification_kind: &'static str,
     text: impl Into<String>,
+    metadata: NotificationMetadata<'_>,
 ) {
-    let text = format_source_notification_text(text, source_context);
-    let has_source_message_link = source_context
-        .and_then(SourceContext::source_message_link)
-        .is_some();
+    let source_message_link = source_context.and_then(SourceContext::source_message_link);
+    let text = append_source_message_link_suffix(text, source_message_link);
+    let has_source_message_link = source_message_link.is_some();
     info!(
         notification_kind,
         reply_to = ?reply_to,
         channel_post = source_context.is_some_and(SourceContext::channel_post),
         source_chat_id = ?source_context.map(SourceContext::source_chat_id),
         source_message_id = ?source_context.map(SourceContext::source_message_id),
-        source_message_link = ?source_context.and_then(SourceContext::source_message_link),
+        source_message_link = ?source_message_link,
         has_source_message_link,
-        "Sending Telegram observation notification"
+        "Sending observation notification"
     );
-    if let Err(e) = notify_service
-        .send(&OutboundMessage::new(text, reply_to))
-        .await
-    {
+    let payload = OutboundMessage::new(text, reply_to)
+        .with_optional_title(metadata.title)
+        .with_optional_priority(metadata.priority)
+        .with_tags(metadata.tags.iter().copied())
+        .with_optional_click_url(source_message_link);
+    if let Err(e) = notify_service.send(&payload).await {
         tracing::error!(
             notification_kind,
             reply_to = ?reply_to,
-            "Failed publish send telegram message event: {e}"
+            "Failed to publish notification event: {e}"
         );
     }
 }
 
+#[cfg(test)]
 pub(crate) fn format_source_notification_text(
     text: impl Into<String>,
     source_context: Option<&SourceContext>,

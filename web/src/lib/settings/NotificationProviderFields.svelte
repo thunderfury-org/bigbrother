@@ -81,51 +81,54 @@
   </div>
 {/if}
 
+{#snippet telegramNameField()}
+  <div class="s-field">
+    <label class="s-label" for={`${idPrefix}-name`}>渠道名称</label>
+    <input
+      id={`${idPrefix}-name`}
+      type="text"
+      class={['s-input', { 'is-invalid': Boolean(fieldErrors.name) }]}
+      bind:value={draft.name}
+      {disabled}
+      placeholder="Telegram 通知"
+      oninput={() => onNameInput?.()}
+    />
+    {#if fieldErrors.name}
+      <p class="s-error">{fieldErrors.name}</p>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet telegramChatIdField()}
+  <div class="s-field">
+    <label class="s-label" for={`${idPrefix}-chat-id`}>目标 Chat ID</label>
+    <input
+      id={`${idPrefix}-chat-id`}
+      type="number"
+      step="1"
+      class={['s-input mono tabular-nums', { 'is-invalid': Boolean(fieldErrors.chat_id) }]}
+      bind:value={draft.chat_id}
+      {disabled}
+    />
+    {#if fieldErrors.chat_id}
+      <p class="s-error">{fieldErrors.chat_id}</p>
+    {:else}
+      <p class="s-hint">
+        {draft.use_source_bot
+          ? '填 0 将默认发送给消息源中的操作者 User ID；也可填写群组或频道负数 ID。'
+          : '填写接收通知的用户 ID，或群组、频道的负数 ID。'}
+      </p>
+    {/if}
+  </div>
+{/snippet}
+
 {#if draft.provider === 'telegram'}
   {#if isCreate}
-    <div class="s-field">
-      <label class="s-label" for={`${idPrefix}-name`}>渠道名称</label>
-      <input
-        id={`${idPrefix}-name`}
-        type="text"
-        class="s-input"
-        bind:value={draft.name}
-        {disabled}
-        placeholder="Telegram 通知"
-        oninput={() => onNameInput?.()}
-      />
-    </div>
+    {@render telegramNameField()}
   {:else}
     <div class="s-row-2">
-      <div class="s-field">
-        <label class="s-label" for={`${idPrefix}-name`}>渠道名称</label>
-        <input
-          id={`${idPrefix}-name`}
-          type="text"
-          class={['s-input', { 'is-invalid': Boolean(fieldErrors.name) }]}
-          bind:value={draft.name}
-          {disabled}
-          placeholder="Telegram 通知"
-          oninput={() => onNameInput?.()}
-        />
-      </div>
-
-      <div class="s-field">
-        <label class="s-label" for={`${idPrefix}-chat-id`}>目标 Chat ID</label>
-        <input
-          id={`${idPrefix}-chat-id`}
-          type="number"
-          step="1"
-          class={['s-input mono tabular-nums', { 'is-invalid': Boolean(fieldErrors.chat_id) }]}
-          bind:value={draft.chat_id}
-          {disabled}
-        />
-        {#if fieldErrors.chat_id}
-          <p class="s-error">{fieldErrors.chat_id}</p>
-        {:else}
-          <p class="s-hint">支持个人用户 ID 或群组、频道负数 ID。</p>
-        {/if}
-      </div>
+      {@render telegramNameField()}
+      {@render telegramChatIdField()}
     </div>
   {/if}
 
@@ -160,26 +163,7 @@
   </div>
 
   {#if isCreate}
-    <div class="s-field">
-      <label class="s-label" for={`${idPrefix}-chat-id`}>目标 Chat ID</label>
-      <input
-        id={`${idPrefix}-chat-id`}
-        type="number"
-        step="1"
-        class={['s-input mono tabular-nums', { 'is-invalid': Boolean(fieldErrors.chat_id) }]}
-        bind:value={draft.chat_id}
-        {disabled}
-      />
-      {#if fieldErrors.chat_id}
-        <p class="s-error">{fieldErrors.chat_id}</p>
-      {:else}
-        <p class="s-hint">
-          {draft.use_source_bot
-            ? '填 0 将默认发送给消息源中的操作者 User ID；也可填写群组或频道负数 ID。'
-            : '填写接收通知的用户 ID，或群组、频道的负数 ID。'}
-        </p>
-      {/if}
-    </div>
+    {@render telegramChatIdField()}
   {/if}
 
   {#if !draft.use_source_bot}

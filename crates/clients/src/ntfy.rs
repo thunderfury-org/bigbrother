@@ -64,6 +64,7 @@ pub struct NtfyPublishRequest {
     pub title: Option<String>,
     pub priority: Option<u8>,
     pub tags: Vec<String>,
+    pub click: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -84,6 +85,8 @@ struct PublishJsonPayload<'a> {
     priority: Option<u8>,
     #[serde(skip_serializing_if = "is_empty_slice")]
     tags: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    click: Option<&'a str>,
 }
 
 fn is_empty_slice(slice: &[String]) -> bool {
@@ -195,6 +198,11 @@ impl Client {
             title: req.title.as_deref(),
             priority: req.priority,
             tags: &req.tags,
+            click: req
+                .click
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty()),
         };
         let body = serde_json::to_vec(&payload).map_err(|err| {
             RequestError::Other(sanitize_error_message(

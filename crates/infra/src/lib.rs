@@ -11,10 +11,9 @@ pub mod import;
 pub mod integration_check;
 pub mod library_update;
 pub mod migration;
-pub mod ntfy;
+pub mod notifications;
 pub mod repo;
 pub mod share;
-pub mod telegram;
 pub mod title_extractor;
 
 pub use db::DatabaseConnection;

@@ -7,7 +7,10 @@ use bigbrother_application::ports::{
 use bigbrother_clients::{self as client, RequestError, ntfy::NtfyPublishRequest};
 use bigbrother_domain::{
     error::{AppError, AppResult},
-    ntfy::{NtfyAuthConfigError, is_valid_ntfy_topic, resolve_ntfy_auth, validate_ntfy_server_url},
+    ntfy::{
+        NtfyAuthConfigError, NtfyConfigError, NtfyConfigInput, NtfyValidationOptions,
+        validate_ntfy_config,
+    },
 };
 
 #[derive(Debug, Clone, Default)]
@@ -388,47 +391,60 @@ async fn probe_notification_telegram(
 async fn probe_notification_ntfy(
     cfg: NotificationNtfyProbeConfig,
 ) -> AppResult<IntegrationProbeSuccess> {
-    let server_url = validate_ntfy_server_url(&cfg.server_url).map_err(|err| {
-        AppError::InvalidParameter(format!(
-            "ntfy 服务地址配置无效（{err}），请先修正并保存配置"
-        ))
-    })?;
-    let topic = cfg.topic.trim();
-    if topic.is_empty() {
-        return Err(AppError::InvalidParameter(
-            "未完整配置 ntfy 通知渠道（缺少：目标主题），请先配置并保存".to_owned(),
-        ));
-    }
-    if !is_valid_ntfy_topic(topic) {
-        return Err(AppError::InvalidParameter(
-            "ntfy 目标主题格式非法，不能包含空白字符或 /、?、# 分隔符".to_owned(),
-        ));
-    }
-
-    let auth = match resolve_ntfy_auth(&cfg.token, &cfg.username, &cfg.password) {
-        Ok(auth) => auth,
-        Err(NtfyAuthConfigError::Conflict) => {
-            return Err(AppError::InvalidParameter(
-                "ntfy 鉴权配置冲突：Access Token 与用户名密码不能同时配置".to_owned(),
-            ));
-        }
-        Err(NtfyAuthConfigError::MissingUsername | NtfyAuthConfigError::MissingPassword) => {
-            return Err(AppError::InvalidParameter(
-                "ntfy 用户名密码鉴权配置不完整：请同时填写用户名和密码".to_owned(),
-            ));
-        }
+    let input = NtfyConfigInput {
+        server_url: &cfg.server_url,
+        topic: &cfg.topic,
+        token: &cfg.token,
+        username: &cfg.username,
+        password: &cfg.password,
+        title: None,
+        priority: None,
     };
+    let validated = validate_ntfy_config(
+        &input,
+        NtfyValidationOptions {
+            default_empty_server_url: false,
+            require_topic: true,
+            validate_auth: true,
+        },
+    )
+    .map_err(|errs| {
+        let first = errs.into_iter().next().expect("non-empty ntfy errors");
+        match first {
+            NtfyConfigError::InvalidServerUrl(err) => AppError::InvalidParameter(format!(
+                "ntfy 服务地址配置无效（{err}），请先修正并保存配置"
+            )),
+            NtfyConfigError::EmptyTopic => AppError::InvalidParameter(
+                "未完整配置 ntfy 通知渠道（缺少：目标主题），请先配置并保存".to_owned(),
+            ),
+            NtfyConfigError::InvalidTopic(_) => AppError::InvalidParameter(
+                "ntfy 目标主题格式非法，不能包含空白字符或 /、?、# 分隔符".to_owned(),
+            ),
+            NtfyConfigError::Auth(NtfyAuthConfigError::Conflict) => AppError::InvalidParameter(
+                "ntfy 鉴权配置冲突：Access Token 与用户名密码不能同时配置".to_owned(),
+            ),
+            NtfyConfigError::Auth(
+                NtfyAuthConfigError::MissingUsername | NtfyAuthConfigError::MissingPassword,
+            ) => AppError::InvalidParameter(
+                "ntfy 用户名密码鉴权配置不完整：请同时填写用户名和密码".to_owned(),
+            ),
+            NtfyConfigError::PriorityOutOfRange(priority) => {
+                AppError::InvalidParameter(format!("ntfy 推送优先级超出范围（{priority}）"))
+            }
+        }
+    })?;
 
-    let client_auth = crate::ntfy::sender::to_client_auth(&auth);
+    let client_auth = crate::notifications::ntfy::to_client_auth(&validated.auth);
     let response = client::ntfy::probe_publish(
-        &server_url,
+        &validated.server_url,
         &client_auth,
         &NtfyPublishRequest {
-            topic: topic.to_owned(),
+            topic: validated.topic.clone(),
             message: "BigBrother ntfy 通知渠道连通性测试成功".to_owned(),
             title: Some("BigBrother 测试通知".to_owned()),
             priority: Some(2),
             tags: Vec::new(),
+            click: None,
         },
     )
     .await
@@ -443,15 +459,18 @@ async fn probe_notification_ntfy(
 
     let message_id = clean_opt(response.id);
     let message = match message_id.as_deref() {
-        Some(id) => format!("ntfy 测试推送已发送至主题「{topic}」（消息 ID: {id}）"),
-        None => format!("ntfy 测试推送已发送至主题「{topic}」"),
+        Some(id) => format!(
+            "ntfy 测试推送已发送至主题「{}」（消息 ID: {id}）",
+            validated.topic
+        ),
+        None => format!("ntfy 测试推送已发送至主题「{}」", validated.topic),
     };
 
     Ok(IntegrationProbeSuccess {
         message,
         details: Some(IntegrationProbeDetails::Ntfy {
-            server_url,
-            topic: topic.to_owned(),
+            server_url: validated.server_url,
+            topic: validated.topic,
             message_id,
         }),
     })

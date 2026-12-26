@@ -289,3 +289,61 @@ async fn ntfy_channel_crud_applies_tristate_secrets_and_auth_switch_without_rest
 
     let _ = fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn ntfy_patch_collects_all_field_errors_and_defaults_empty_server_url() {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "bigbrother-coordinator-ntfy-multierr-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(dir.join("config")).unwrap();
+    let config_path = dir.join("config/config.yaml");
+    fs::write(&config_path, "").unwrap();
+
+    let coordinator = ConfigCoordinator::new(config_path, AppConfig::default());
+
+    let err = coordinator
+        .create_notification(serde_json::json!({
+            "id": "ntfy-bad",
+            "name": "Bad ntfy",
+            "provider": "ntfy",
+            "enabled": true,
+            "server_url": "ftp://invalid.example",
+            "topic": "bad/topic",
+            "token": { "action": "set", "value": "tk_1" },
+            "username": "alice",
+            "password": { "action": "set", "value": "pw" },
+            "priority": 9
+        }))
+        .await
+        .unwrap_err();
+
+    match err {
+        ConfigUpdateError::Validation(errs) => {
+            let fields: Vec<&str> = errs.iter().map(|e| e.field.as_str()).collect();
+            assert_eq!(fields, vec!["server_url", "topic", "token", "priority"]);
+        }
+        other => panic!("expected Validation error, got {other:?}"),
+    }
+
+    let ok = coordinator
+        .create_notification(serde_json::json!({
+            "id": "ntfy-default-url",
+            "name": "Default URL",
+            "provider": "ntfy",
+            "enabled": true,
+            "server_url": "   ",
+            "topic": "alerts-ok"
+        }))
+        .await
+        .unwrap();
+    let ok_json = serde_json::to_value(&ok).unwrap();
+    assert_eq!(
+        ok_json["sections"]["notifications"][0]["server_url"],
+        "https://ntfy.sh"
+    );
+
+    let _ = fs::remove_dir_all(dir);
+}

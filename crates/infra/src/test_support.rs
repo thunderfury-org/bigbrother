@@ -1,9 +1,57 @@
 use chrono::{DateTime, Utc};
-use sea_orm::{ActiveValue::Set, EntityTrait};
+use sea_orm::{
+    ActiveValue::Set, ConnectOptions, ConnectionTrait, Database, DbBackend, EntityTrait, Statement,
+};
+use sea_orm_migration::MigratorTrait;
 
-use crate::{DatabaseConnection, entity::model::import_record as import_record_model};
+use crate::{
+    DatabaseConnection, entity::model::import_record as import_record_model, migration::Migrator,
+};
 
 pub use crate::db::connect_in_memory_test_db as fresh_db;
+
+pub async fn db_before_migration(target_name: &str) -> DatabaseConnection {
+    let mut options = ConnectOptions::new("sqlite::memory:");
+    options.sqlx_logging(false);
+    let db = Database::connect(options).await.unwrap();
+    let migrations = Migrator::migrations();
+    let idx = migrations
+        .iter()
+        .position(|m| m.name() == target_name)
+        .unwrap_or_else(|| panic!("migration `{target_name}` not found"));
+    Migrator::up(&db, Some(idx as u32)).await.unwrap();
+    db
+}
+
+pub async fn run_latest_migrations(db: &DatabaseConnection) {
+    Migrator::up(db, None).await.unwrap();
+}
+
+pub async fn insert_raw_event(db: &DatabaseConnection, name: &str, payload: &str, ack: bool) {
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Sqlite,
+        "INSERT INTO event (name, payload, ack, create_time, update_time) VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+        [name.into(), payload.into(), i64::from(ack).into()],
+    );
+    db.execute_raw(stmt).await.unwrap();
+}
+
+pub async fn list_all_event_states(db: &DatabaseConnection) -> Vec<(String, bool)> {
+    db.query_all_raw(Statement::from_string(
+        DbBackend::Sqlite,
+        "SELECT name, ack FROM event ORDER BY id ASC",
+    ))
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| {
+        (
+            row.try_get_by_index::<String>(0).unwrap(),
+            row.try_get_by_index::<bool>(1).unwrap(),
+        )
+    })
+    .collect()
+}
 
 pub struct RawImportRecordInsert {
     pub source_kind: String,

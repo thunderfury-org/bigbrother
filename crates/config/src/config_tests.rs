@@ -695,3 +695,53 @@ notifications:
         );
     }
 }
+
+#[test]
+fn telegram_notification_resolve_target_handles_source_bot_reuse_and_redacts_debug() {
+    let source = TelegramSourceConfig {
+        enabled: false,
+        bot_token: " 111:source_secret ".to_owned(),
+        user_id: 1001,
+        api_url: Some(" https://tg.source.example/ ".to_owned()),
+    };
+
+    // Reuse source bot with chat_id == 0 falls back to source user_id
+    let reuse_fallback = TelegramNotificationConfig {
+        use_source_bot: true,
+        bot_token: "222:ignored".to_owned(),
+        chat_id: 0,
+        api_url: Some("https://ignored.example".to_owned()),
+    }
+    .resolve_target(&source);
+    assert_eq!(reuse_fallback.bot_token, "111:source_secret");
+    assert_eq!(
+        reuse_fallback.api_url.as_deref(),
+        Some("https://tg.source.example/")
+    );
+    assert_eq!(reuse_fallback.chat_id, 1001);
+    assert!(!format!("{reuse_fallback:?}").contains("111:source_secret"));
+    assert!(format!("{reuse_fallback:?}").contains("[REDACTED]"));
+
+    // Reuse source bot with explicit chat_id preserves override chat_id
+    let reuse_explicit_chat = TelegramNotificationConfig {
+        use_source_bot: true,
+        bot_token: String::new(),
+        chat_id: -100999,
+        api_url: None,
+    }
+    .resolve_target(&source);
+    assert_eq!(reuse_explicit_chat.bot_token, "111:source_secret");
+    assert_eq!(reuse_explicit_chat.chat_id, -100999);
+
+    // Standalone bot never falls back to source user_id and trims empty api_url to None
+    let standalone = TelegramNotificationConfig {
+        use_source_bot: false,
+        bot_token: " 333:standalone ".to_owned(),
+        chat_id: 0,
+        api_url: Some("   ".to_owned()),
+    }
+    .resolve_target(&source);
+    assert_eq!(standalone.bot_token, "333:standalone");
+    assert_eq!(standalone.api_url, None);
+    assert_eq!(standalone.chat_id, 0);
+}

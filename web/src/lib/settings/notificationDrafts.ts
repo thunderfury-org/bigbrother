@@ -11,6 +11,7 @@ import {
   toSecretUpdate,
   type SecretFieldState,
 } from './secrets';
+import { parseIntegerValue } from './validation';
 
 export const DEFAULT_NTFY_SERVER_URL = 'https://ntfy.sh';
 export const DEFAULT_NTFY_TITLE = 'BigBrother';
@@ -234,17 +235,12 @@ export function validateNotificationDraftClient(
 ): NotificationDraftValidation {
   const fieldErrors: Record<string, string> = {};
   if (draft.provider === 'telegram') {
-    const trimmed = String(draft.chat_id).trim();
-    if (!/^-?\d+$/.test(trimmed)) {
-      fieldErrors.chat_id = 'Chat ID 必须是整数';
+    const parsedChatId = parseIntegerValue(draft.chat_id, 'Chat ID');
+    if ('error' in parsedChatId) {
+      fieldErrors.chat_id = parsedChatId.error;
       return { fieldErrors };
     }
-    const parsed = Number(trimmed);
-    if (!Number.isSafeInteger(parsed)) {
-      fieldErrors.chat_id = 'Chat ID 数值超出安全整数范围';
-      return { fieldErrors };
-    }
-    return { fieldErrors, parsedChatId: parsed };
+    return { fieldErrors, parsedChatId: parsedChatId.value };
   }
 
   const topic = draft.topic.trim();
@@ -254,17 +250,14 @@ export function validateNotificationDraftClient(
     fieldErrors.topic = '目标主题不能包含空白字符或 /、?、# 分隔符';
   }
 
-  const prioRaw = String(draft.priority).trim();
+  const parsedPrioRes = parseIntegerValue(draft.priority, '推送优先级');
   let parsedPriority: number | undefined;
-  if (!/^\d+$/.test(prioRaw)) {
+  if ('error' in parsedPrioRes) {
     fieldErrors.priority = '推送优先级必须是 1 到 5 之间的整数';
+  } else if (parsedPrioRes.value < 1 || parsedPrioRes.value > 5) {
+    fieldErrors.priority = '推送优先级必须在 1 到 5 之间';
   } else {
-    const value = Number(prioRaw);
-    if (!Number.isSafeInteger(value) || value < 1 || value > 5) {
-      fieldErrors.priority = '推送优先级必须在 1 到 5 之间';
-    } else {
-      parsedPriority = value;
-    }
+    parsedPriority = parsedPrioRes.value;
   }
 
   if (draft.auth_mode === 'token') {
