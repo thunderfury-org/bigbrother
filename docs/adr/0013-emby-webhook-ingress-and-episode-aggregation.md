@@ -21,7 +21,7 @@ Issue #240 adds inbound **Emby Webhook** handling so BigBrother can forward Emby
    - *Rejected — Mount on `media.server` (`:3100`)*: Always on even when `console.enable: false`, but mixes playback 302 redirects and inbound control callbacks on one listener.
    - *Rejected — Dedicated 4th HTTP listener*: Unnecessary port and firewall overhead for a single endpoint.
 2. **Episode burst aggregation vs timeliness**
-   - *Selected — Built-in in-memory `5s` sliding debounce + `30s` max-wait per `(server_id, series_key, season_number)`, flushed on graceful shutdown*: Keeps weekly single-episode notifications nearly immediate (`5s`), collapses double-episode and whole-season scans into concise per-season summaries (`S01 E01-E24`), and avoids SQLite debounce staging tables or extra `config.yaml` tuning knobs.
+   - *Selected — Built-in in-memory `5s` sliding debounce + `30s` max-wait per `(server_id, series_key, season_number)`, flushed on graceful shutdown*: Keeps weekly single-episode notifications nearly immediate (`5s`), collapses bursty double-episode and season scans into concise per-season summaries (`S01 E01-E24`) while intentionally splitting slow scans (>5s gap or >30s total span) into a small number of bounded batch summaries rather than delaying indefinitely, and avoids SQLite debounce staging tables or extra `config.yaml` tuning knobs.
    - *Rejected — Longer `15s` / `60s` window*: Adds noticeable latency to single-episode drops.
    - *Rejected — Leading-edge immediate + trailing summary*: Zero delay for single episodes, but awkwardly splits double-episode and whole-season drops into two notifications (`E01` + `E02-E24`).
    - *Rejected — 1:1 immediate passthrough*: Zero delay and stateless, but spams channels during whole-season scans.
@@ -52,7 +52,7 @@ Issue #240 adds inbound **Emby Webhook** handling so BigBrother can forward Emby
 ### 3. In-Memory Episode Aggregation, Movie Dedup, and Graceful Shutdown
 
 - **Movies**: Publish immediately to `EventBus` (`SendNotification`) with a built-in **60-second** in-memory `(server_id, item_id)` deduplication window to suppress duplicate callbacks from rapid Emby refresh triggers.
-- **Episodes**: Aggregate in memory by `(server_id, series_key, season_number)` using built-in defaults (**5-second** sliding debounce, **30-second** max-wait cap from first episode in the batch). Expand `IndexNumber..=IndexNumberEnd` ranges, deduplicate episode numbers, and format ranges with `format_episodes`. If `SeriesId`/`SeriesName`, season number, or episode number is missing, bypass aggregation and publish immediately so no episode is silently dropped.
+- **Episodes**: Aggregate in memory by `(server_id, series_key, season_number)` using built-in defaults (**5-second** sliding debounce, **30-second** max-wait cap from first episode in the batch). When either the quiet gap or the 30-second cap elapses, flush the current batch and let later episodes start a new batch (so slow multi-minute season scans emit a small number of bounded batch summaries rather than blocking indefinitely). Expand `IndexNumber..=IndexNumberEnd` ranges, deduplicate episode numbers, and format ranges with `format_episodes`. If `SeriesId`/`SeriesName`, season number, or episode number is missing, bypass aggregation and publish immediately so no episode is silently dropped.
 - **Shutdown boundary**: On graceful shutdown (`shutdown_rx`), flush all pending in-memory episode batches into the durable SQLite `EventBus` before stopping `EventBus` workers. Loss of ≤30 seconds of buffered episodes on hard `SIGKILL` is an accepted trade-off.
 
 ### 4. Structured Notification Contract
@@ -68,3 +68,4 @@ Issue #240 adds inbound **Emby Webhook** handling so BigBrother can forward Emby
 - Deployments exposing `media.server` (`:3100`) publicly for remote players keep their webhook ingress isolated on `console` (`:3200`).
 - HTTP access logs across all `bigbrother-http` servers benefit from query-token redaction.
 - Future enhancements (optional Emby deep-link `click_url` with an external base URL, poster attachments, or non-`library.new` events) can be added additively without breaking `media.emby.webhook` or `POST /api/webhooks/emby`.
+- Slow whole-season scans that span more than 30 seconds or pause over 5 seconds between episodes intentionally split into multiple bounded per-season batch summaries rather than waiting unboundedly for one combined message.
