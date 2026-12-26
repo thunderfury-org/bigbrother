@@ -12,15 +12,17 @@ pub enum NotificationPriority {
     Urgent,
 }
 
-/// Outbound notification payload carried on the durable event bus.
+/// Outbound asynchronous notification payload carried on the durable event bus.
 ///
 /// `message` must always remain a self-contained plain-text body readable by channels
 /// that ignore structured metadata; `title`, `priority`, `tags`, and `click_url` are
 /// optional hints consumed by richer channels or gracefully degraded.
+///
+/// Interactive replies bound to an inbound message source conversation use a separate
+/// event rather than this struct.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub message: String,
-    pub reply_to: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,10 +36,9 @@ pub struct Message {
 }
 
 impl Message {
-    pub fn new<T: Into<String>>(text: T, reply_to: Option<i32>) -> Self {
+    pub fn new<T: Into<String>>(text: T) -> Self {
         Self {
             message: text.into(),
-            reply_to,
             channel_id: None,
             title: None,
             priority: None,
@@ -49,7 +50,6 @@ impl Message {
     pub fn for_channel<T: Into<String>>(text: T, channel_id: impl Into<String>) -> Self {
         Self {
             message: text.into(),
-            reply_to: None,
             channel_id: Some(channel_id.into()),
             title: None,
             priority: None,
@@ -61,7 +61,6 @@ impl Message {
     pub fn for_channel_retry(&self, channel_id: impl Into<String>) -> Self {
         Self {
             message: self.message.clone(),
-            reply_to: None,
             channel_id: Some(channel_id.into()),
             title: self.title.clone(),
             priority: self.priority,
@@ -141,14 +140,13 @@ mod tests {
     #[tokio::test]
     async fn sender_receives_payload() {
         let sender = FakeSender::default();
-        let payload = Message::new("hello", Some(1));
+        let payload = Message::new("hello");
 
         sender.send(&payload).await.unwrap();
 
         let payloads = sender.payloads.lock().unwrap();
         assert_eq!(payloads.len(), 1);
         assert_eq!(payloads[0].message, "hello");
-        assert_eq!(payloads[0].reply_to, Some(1));
     }
 
     #[tokio::test]
@@ -157,7 +155,7 @@ mod tests {
             payloads: Arc::new(Mutex::new(Vec::new())),
             fail: true,
         };
-        let payload = Message::new("hi", None);
+        let payload = Message::new("hi");
 
         let error = sender.send(&payload).await.unwrap_err();
 
@@ -166,10 +164,9 @@ mod tests {
 
     #[test]
     fn message_constructor_sets_fields() {
-        let payload = Message::new("hi", None);
+        let payload = Message::new("hi");
 
         assert_eq!(payload.message, "hi");
-        assert_eq!(payload.reply_to, None);
         assert_eq!(payload.channel_id, None);
         assert_eq!(payload.title, None);
         assert_eq!(payload.priority, None);
@@ -179,17 +176,21 @@ mod tests {
 
     #[test]
     fn message_serializes_stably_and_reads_legacy_json() {
-        let payload = Message::new("hi", None);
+        let payload = Message::new("hi");
 
         let json = serde_json::to_string(&payload).unwrap();
-        assert_eq!(json, r#"{"message":"hi","reply_to":null}"#);
+        assert_eq!(json, r#"{"message":"hi"}"#);
 
         let restored: Message = serde_json::from_str(&json).unwrap();
         assert_eq!(restored, payload);
 
+        let legacy_null: Message =
+            serde_json::from_str(r#"{"message":"legacy","reply_to":null}"#).unwrap();
+        assert_eq!(legacy_null, Message::new("legacy"));
+
         let legacy_reply: Message =
             serde_json::from_str(r#"{"message":"legacy","reply_to":7}"#).unwrap();
-        assert_eq!(legacy_reply, Message::new("legacy", Some(7)));
+        assert_eq!(legacy_reply, Message::new("legacy"));
     }
 
     #[test]
@@ -203,7 +204,7 @@ mod tests {
             assert_eq!(serde_json::to_string(&priority).unwrap(), expected_json);
         }
 
-        let payload = Message::new("body", None)
+        let payload = Message::new("body")
             .with_title("电影入库完成")
             .with_priority(NotificationPriority::High)
             .with_tags(["import", "movie"])
@@ -215,8 +216,8 @@ mod tests {
     }
 
     #[test]
-    fn for_channel_retry_clears_reply_to_and_preserves_metadata() {
-        let original = Message::new("body", Some(11))
+    fn for_channel_retry_preserves_metadata() {
+        let original = Message::new("body")
             .with_title("电影入库失败")
             .with_priority(NotificationPriority::Urgent)
             .with_tags(["import", "error"])
@@ -224,7 +225,6 @@ mod tests {
 
         let retry = original.for_channel_retry("ntfy-main");
         assert_eq!(retry.message, "body");
-        assert_eq!(retry.reply_to, None);
         assert_eq!(retry.channel_id.as_deref(), Some("ntfy-main"));
         assert_eq!(retry.title.as_deref(), Some("电影入库失败"));
         assert_eq!(retry.priority, Some(NotificationPriority::Urgent));

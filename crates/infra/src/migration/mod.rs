@@ -17,6 +17,7 @@ mod m20261215_000000_create_table_media_library;
 mod m20261217_000000_create_table_drive_sync_state;
 mod m20261219_000000_add_drive_file_anomaly_fields_and_indexes;
 mod m20261226_000000_rename_pending_notification_event_name;
+mod m20261226_120000_upgrade_event_table_for_bounded_retry_and_reply_split;
 
 pub struct Migrator;
 
@@ -41,6 +42,9 @@ impl MigratorTrait for Migrator {
             Box::new(m20261217_000000_create_table_drive_sync_state::Migration),
             Box::new(m20261219_000000_add_drive_file_anomaly_fields_and_indexes::Migration),
             Box::new(m20261226_000000_rename_pending_notification_event_name::Migration),
+            Box::new(
+                m20261226_120000_upgrade_event_table_for_bounded_retry_and_reply_split::Migration,
+            ),
         ]
     }
 }

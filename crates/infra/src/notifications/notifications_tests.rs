@@ -237,7 +237,7 @@ async fn ntfy_sender_overrides_title_priority_merges_tags_and_filters_click_url(
     .unwrap();
     override_sender
         .send(
-            &Message::new("body", None)
+            &Message::new("body")
                 .with_title("  电影入库完成  ")
                 .with_priority(NotificationPriority::High)
                 .with_tags(["ops", "import", " ", "movie", "import"])
@@ -258,7 +258,7 @@ async fn ntfy_sender_overrides_title_priority_merges_tags_and_filters_click_url(
     .unwrap();
     fallback_sender
         .send(
-            &Message::new("body", None)
+            &Message::new("body")
                 .with_title("   ")
                 .with_click_url("javascript:alert(1)"),
         )
@@ -295,7 +295,7 @@ async fn ntfy_sender_overrides_title_priority_merges_tags_and_filters_click_url(
             Vec::new(),
         )
         .unwrap()
-        .send(&Message::new("ping", None).with_priority(prio))
+        .send(&Message::new("ping").with_priority(prio))
         .await
         .unwrap();
     }
@@ -305,27 +305,27 @@ async fn ntfy_sender_overrides_title_priority_merges_tags_and_filters_click_url(
 
 #[test]
 fn render_telegram_message_text_appends_click_url_only_when_missing() {
-    let without_url = Message::new("plain body", None)
+    let without_url = Message::new("plain body")
         .with_title("Ignored Title")
         .with_priority(NotificationPriority::Urgent)
         .with_tags(["import", "movie"]);
     assert_eq!(render_telegram_message_text(&without_url), "plain body");
 
     let with_missing_url =
-        Message::new("plain body", None).with_click_url("https://t.me/test_channel/77");
+        Message::new("plain body").with_click_url("https://t.me/test_channel/77");
     assert_eq!(
         render_telegram_message_text(&with_missing_url),
         "plain body\n\n🔗 https://t.me/test_channel/77"
     );
 
-    let already_included = Message::new("导入完成\n\n源消息: https://t.me/test_channel/77", None)
+    let already_included = Message::new("导入完成\n\n源消息: https://t.me/test_channel/77")
         .with_click_url("https://t.me/test_channel/77");
     assert_eq!(
         render_telegram_message_text(&already_included),
         "导入完成\n\n源消息: https://t.me/test_channel/77"
     );
 
-    let empty_body = Message::new("", None).with_click_url("https://t.me/test_channel/77");
+    let empty_body = Message::new("").with_click_url("https://t.me/test_channel/77");
     assert_eq!(
         render_telegram_message_text(&empty_body),
         "🔗 https://t.me/test_channel/77"
@@ -333,14 +333,13 @@ fn render_telegram_message_text_appends_click_url_only_when_missing() {
 }
 
 #[tokio::test]
-async fn telegram_sender_preserves_reply_to_and_appends_missing_click_url() {
+async fn telegram_sender_appends_missing_click_url() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/bot111:tok/SendMessage"))
         .and(body_partial_json(json!({
             "chat_id": 1001,
-            "text": "导入完成\n\n🔗 https://t.me/test_channel/55",
-            "reply_parameters": { "message_id": 9 }
+            "text": "导入完成\n\n🔗 https://t.me/test_channel/55"
         })))
         .respond_with(ok_telegram_response(
             1001,
@@ -354,7 +353,7 @@ async fn telegram_sender_preserves_reply_to_and_appends_missing_click_url() {
     let sender = TelegramBotSender::new(bot, 1001);
     sender
         .send(
-            &Message::new("导入完成", Some(9))
+            &Message::new("导入完成")
                 .with_title("Should Not Duplicate")
                 .with_priority(NotificationPriority::High)
                 .with_tags(["import"])

@@ -39,6 +39,10 @@ impl InMemoryEventPublisher {
             .cloned()
             .collect()
     }
+
+    pub(crate) fn recorded_events(&self) -> Vec<RecordedEvent> {
+        self.events.lock().unwrap().clone()
+    }
 }
 
 #[async_trait::async_trait]
@@ -49,6 +53,15 @@ impl EventPublisher for InMemoryEventPublisher {
             payload: payload_json,
         });
         Ok(())
+    }
+
+    async fn publish_raw_at(
+        &self,
+        event_name: &'static str,
+        payload_json: String,
+        _next_attempt_at: chrono::DateTime<Utc>,
+    ) -> AppResult<()> {
+        self.publish_raw(event_name, payload_json).await
     }
 }
 

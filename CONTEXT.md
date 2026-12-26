@@ -113,6 +113,10 @@ _Avoid_: drive adapter, pan115 library drive
 An external messaging intake channel (such as Telegram Bot polling) that receives user-submitted **Media Sources**, historical exports, and operator commands, and emits interactive replies within that conversation.
 _Avoid_: notification channel, outbound alert
 
+**Interactive Reply**:
+An in-band response bound to an **Inbound Message Source** conversation (such as replying to an operator's Telegram direct message), delivered independently of **Notification Channels**.
+_Avoid_: outbound notification, broadcast alert
+
 **Notification Channel**:
 A configured outbound delivery target (such as a Telegram channel or ntfy topic) that broadcasts asynchronous import and system results, independent of **Inbound Message Sources** and Emby library refresh hooks.
 _Avoid_: inbound bot, emby refresh notification
@@ -150,6 +154,7 @@ _Avoid_: inbound bot, emby refresh notification
 - A **Community Source** may yield one or more **Supported Share Links** after unlocking a thread, and multiple **Community Source** sites may coexist, none of which is a **Library Drive** or share-link provider
 - A **Share Link Parser** configures how **Supported Share Links** are anonymously resolved and rate-limited, independently of any **Library Drive** or **Community Source**
 - An **Inbound Message Source** handles interactive command/session replies in-band, whereas asynchronous system results are broadcast to enabled **Notification Channels**; one Telegram Bot credential may optionally serve both or be configured independently
+- An **Interactive Reply** belongs strictly to its originating **Inbound Message Source** conversation and is isolated from asynchronous **Notification Channel** broadcasts and delivery failures
 
 ## Example dialogue
 
@@ -171,6 +176,9 @@ _Avoid_: inbound bot, emby refresh notification
 > **Dev:** "Should we store organized movie and episode entries inside the **File Index** tables?"
 > **Domain expert:** "No. The **File Index** only stores raw **File Fingerprints** observed in upstream shares and exports. Organized movies, episodes, **Library Files**, and **Drive Files** belong to the **Media Library**."
 
+> **Dev:** "A self-hosted `ntfy` channel is down and timing out. Should a user's Telegram DM confirmation wait behind `ntfy` retries because both use the notification queue?"
+> **Domain expert:** "No. The DM confirmation is an **Interactive Reply** belonging to the **Inbound Message Source**, not an outbound **Notification Channel** broadcast. It must be delivered on an isolated path unaffected by outbound channel outages."
+
 ## Flagged ambiguities
 
 - "无效链接" was ambiguous between **Unsupported Link** and **Import Failure** — resolved: unsupported provider URLs are ignored during source extraction, while failures on supported sources remain visible to the user.
@@ -190,3 +198,4 @@ _Avoid_: inbound bot, emby refresh notification
 - "孤儿文件" vs "跨网盘重复冲突" — resolved: an **Orphaned Drive File** is an unbound leftover whose remote deletion failed during replacement, whereas a **Shadowed Drive File** is an active manual/multi-drive duplicate that lost the 1:1 winner selection.
 - "单盘同步后其他盘消失" / "同步统计口径混淆" — resolved: each **Library Drive** owns a persisted **Drive Sync Record** separating local `.strm` deltas from remote **Drive File** inventory counts.
 - "无有效哈希的夸克分享条目能否写入文件索引" — resolved: a **Supported Share Link** without a verifiable **File Fingerprint** (such as Quark share entries lacking a real MD5) still supports same-provider import into a **Library Drive**, but skips **File Index** recording so **File Fingerprint** invariants remain intact (see `docs/adr/0009-quark-hybrid-cookie-tv-auth-and-hashless-share-boundary.md`).
+- "交互回复与异步通知共用 `SendNotification` 队列" — resolved: separate **Interactive Replies** bound to an **Inbound Message Source** from asynchronous **Notification Channel** broadcasts into isolated durable queues, while keeping outbound multi-channel retries bounded and non-blocking (see `docs/adr/0012-event-bus-delivery-isolation-and-bounded-retry.md`).

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use serde::{Serialize, de::DeserializeOwned};
 
 use bigbrother_domain::error::AppResult;
@@ -18,6 +19,13 @@ impl Event for Message {
 #[async_trait::async_trait]
 pub trait EventPublisher: Send + Sync {
     async fn publish_raw(&self, event_name: &'static str, payload_json: String) -> AppResult<()>;
+
+    async fn publish_raw_at(
+        &self,
+        event_name: &'static str,
+        payload_json: String,
+        next_attempt_at: DateTime<Utc>,
+    ) -> AppResult<()>;
 }
 
 pub type EventPublisherHandle = Arc<dyn EventPublisher>;
@@ -25,4 +33,15 @@ pub type EventPublisherHandle = Arc<dyn EventPublisher>;
 pub async fn publish_event<E: Event>(publisher: &dyn EventPublisher, payload: &E) -> AppResult<()> {
     let payload_json = serde_json::to_string(payload)?;
     publisher.publish_raw(E::NAME, payload_json).await
+}
+
+pub async fn publish_event_at<E: Event>(
+    publisher: &dyn EventPublisher,
+    payload: &E,
+    next_attempt_at: DateTime<Utc>,
+) -> AppResult<()> {
+    let payload_json = serde_json::to_string(payload)?;
+    publisher
+        .publish_raw_at(E::NAME, payload_json, next_attempt_at)
+        .await
 }

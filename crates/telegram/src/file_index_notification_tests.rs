@@ -1,31 +1,15 @@
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::time::Duration;
 
 use bigbrother_application::import::ImportedMedia;
-use bigbrother_application::ports::{
-    Message as OutboundMessage, MessageSender, NotificationPriority,
-};
-use bigbrother_domain::error::{AppError, AppResult};
+use bigbrother_application::ports::{Event, Message as OutboundMessage, NotificationPriority};
+use bigbrother_domain::error::AppError;
 
 use super::{
     SourceContext, TelegramSourceContext, append_source_message_link_suffix,
     format_source_notification_text, send_import_error, send_import_results,
-    send_observation_notification,
+    send_observation_feedback,
 };
-
-#[derive(Clone, Default)]
-struct RecordingSender {
-    payloads: Arc<Mutex<Vec<OutboundMessage>>>,
-}
-
-impl MessageSender for RecordingSender {
-    async fn send(&self, payload: &OutboundMessage) -> AppResult<()> {
-        self.payloads.lock().unwrap().push(payload.clone());
-        Ok(())
-    }
-}
+use crate::{reply::TelegramReply, test_support::InMemoryEventPublisher};
 
 fn channel_context(link: &str) -> SourceContext {
     SourceContext::Telegram(TelegramSourceContext {
@@ -84,8 +68,8 @@ fn appends_source_message_link_suffix_for_channel_notification_formatting() {
 }
 
 #[tokio::test]
-async fn import_and_observation_notifications_populate_structured_metadata() {
-    let sender = RecordingSender::default();
+async fn import_and_observation_notifications_route_replies_and_structured_broadcasts() {
+    let bus = InMemoryEventPublisher::default();
     let ch_ctx = channel_context("https://t.me/c/1234567890/321");
     let dm_ctx = dm_context(9);
 
@@ -135,85 +119,115 @@ async fn import_and_observation_notifications_populate_structured_metadata() {
     };
 
     send_import_results(
-        &sender,
+        &bus,
         Some(&ch_ctx),
         None,
         &[movie_ok.clone(), movie_fail, tv_ok, tv_fail, skipped],
     )
     .await;
-    send_import_results(&sender, Some(&dm_ctx), Some(9), &[movie_ok]).await;
-    send_import_results(&sender, Some(&ch_ctx), None, &[]).await;
+    send_import_results(&bus, Some(&dm_ctx), Some(9), &[movie_ok]).await;
+    send_import_results(&bus, Some(&ch_ctx), None, &[]).await;
     send_import_error(
-        &sender,
+        &bus,
         Some(&ch_ctx),
         None,
         "分享处理失败",
         &AppError::InvalidParameter("bad link".to_owned()),
     )
     .await;
-    send_observation_notification(&sender, Some(&dm_ctx), Some(9), "import_start", "开始处理")
-        .await;
+    let group_ctx = SourceContext::Telegram(TelegramSourceContext {
+        channel_post: false,
+        reply_to_message_id: Some(12),
+        source_chat_id: -100555,
+        source_message_id: 12,
+        source_message_link: None,
+    });
+    send_observation_feedback(&bus, Some(&dm_ctx), Some(9), "import_start", "开始处理").await;
+    send_observation_feedback(
+        &bus,
+        Some(&group_ctx),
+        Some(12),
+        "import_start",
+        "群组开始处理",
+    )
+    .await;
 
-    let payloads = sender.payloads.lock().unwrap();
-    assert_eq!(payloads.len(), 9);
+    let events = bus.recorded_events();
+    assert_eq!(events.len(), 10);
 
-    assert_eq!(payloads[0].title.as_deref(), Some("电影入库完成"));
-    assert_eq!(payloads[0].priority, None);
-    assert_eq!(payloads[0].tags, vec!["import", "movie"]);
+    let parse_notif = |idx: usize| -> OutboundMessage {
+        assert_eq!(events[idx].event_name, OutboundMessage::NAME);
+        serde_json::from_str(&events[idx].payload).unwrap()
+    };
+    let parse_reply = |idx: usize| -> TelegramReply {
+        assert_eq!(events[idx].event_name, TelegramReply::NAME);
+        serde_json::from_str(&events[idx].payload).unwrap()
+    };
+
+    let n0 = parse_notif(0);
+    assert_eq!(n0.title.as_deref(), Some("电影入库完成"));
+    assert_eq!(n0.priority, None);
+    assert_eq!(n0.tags, vec!["import", "movie"]);
     assert_eq!(
-        payloads[0].click_url.as_deref(),
+        n0.click_url.as_deref(),
         Some("https://t.me/c/1234567890/321")
     );
-    assert!(
-        payloads[0]
-            .message
-            .contains("源消息: https://t.me/c/1234567890/321")
-    );
+    assert!(n0.message.contains("源消息: https://t.me/c/1234567890/321"));
 
-    assert_eq!(payloads[1].title.as_deref(), Some("电影入库失败"));
-    assert_eq!(payloads[1].priority, Some(NotificationPriority::High));
-    assert_eq!(payloads[1].tags, vec!["import", "error"]);
+    let n1 = parse_notif(1);
+    assert_eq!(n1.title.as_deref(), Some("电影入库失败"));
+    assert_eq!(n1.priority, Some(NotificationPriority::High));
+    assert_eq!(n1.tags, vec!["import", "error"]);
 
-    assert_eq!(payloads[2].title.as_deref(), Some("剧集入库完成"));
-    assert_eq!(payloads[2].priority, None);
-    assert_eq!(payloads[2].tags, vec!["import", "tv"]);
+    let n2 = parse_notif(2);
+    assert_eq!(n2.title.as_deref(), Some("剧集入库完成"));
+    assert_eq!(n2.priority, None);
+    assert_eq!(n2.tags, vec!["import", "tv"]);
 
-    assert_eq!(payloads[3].title.as_deref(), Some("剧集入库失败"));
-    assert_eq!(payloads[3].priority, Some(NotificationPriority::High));
-    assert_eq!(payloads[3].tags, vec!["import", "error"]);
+    let n3 = parse_notif(3);
+    assert_eq!(n3.title.as_deref(), Some("剧集入库失败"));
+    assert_eq!(n3.priority, Some(NotificationPriority::High));
+    assert_eq!(n3.tags, vec!["import", "error"]);
 
-    assert_eq!(payloads[4].title.as_deref(), Some("部分文件未识别"));
-    assert_eq!(payloads[4].priority, None);
-    assert_eq!(payloads[4].tags, vec!["import", "skipped"]);
+    let n4 = parse_notif(4);
+    assert_eq!(n4.title.as_deref(), Some("部分文件未识别"));
+    assert_eq!(n4.priority, None);
+    assert_eq!(n4.tags, vec!["import", "skipped"]);
 
-    // DM import keeps reply_to and omits click_url & suffix.
-    assert_eq!(payloads[5].title.as_deref(), Some("电影入库完成"));
-    assert_eq!(payloads[5].reply_to, Some(9));
-    assert_eq!(payloads[5].click_url, None);
-    assert!(!payloads[5].message.contains("源消息:"));
+    // DM import routes to SendTelegramReply without source link suffix and leaves chat_id unset so it follows sources.telegram.user_id.
+    let r5 = parse_reply(5);
+    assert_eq!(r5.reply_to, 9);
+    assert_eq!(r5.chat_id, None);
+    assert!(!r5.message.contains("源消息:"));
 
     // No new media.
-    assert_eq!(payloads[6].title.as_deref(), Some("无新媒体入库"));
-    assert_eq!(payloads[6].priority, Some(NotificationPriority::Low));
-    assert_eq!(payloads[6].tags, vec!["import"]);
+    let n6 = parse_notif(6);
+    assert_eq!(n6.title.as_deref(), Some("无新媒体入库"));
+    assert_eq!(n6.priority, Some(NotificationPriority::Low));
+    assert_eq!(n6.tags, vec!["import"]);
     assert_eq!(
-        payloads[6].click_url.as_deref(),
+        n6.click_url.as_deref(),
         Some("https://t.me/c/1234567890/321")
     );
 
     // Import error.
-    assert_eq!(payloads[7].title.as_deref(), Some("分享处理失败"));
-    assert_eq!(payloads[7].priority, Some(NotificationPriority::High));
-    assert_eq!(payloads[7].tags, vec!["import", "error"]);
+    let n7 = parse_notif(7);
+    assert_eq!(n7.title.as_deref(), Some("分享处理失败"));
+    assert_eq!(n7.priority, Some(NotificationPriority::High));
+    assert_eq!(n7.tags, vec!["import", "error"]);
     assert_eq!(
-        payloads[7].click_url.as_deref(),
+        n7.click_url.as_deref(),
         Some("https://t.me/c/1234567890/321")
     );
 
-    // Observation notification leaves optional metadata empty while keeping reply_to.
-    assert_eq!(payloads[8].title, None);
-    assert_eq!(payloads[8].priority, None);
-    assert!(payloads[8].tags.is_empty());
-    assert_eq!(payloads[8].click_url, None);
-    assert_eq!(payloads[8].reply_to, Some(9));
+    // Interactive feedback routes to SendTelegramReply; DM leaves chat_id unset while groups preserve chat_id.
+    let r8 = parse_reply(8);
+    assert_eq!(r8.reply_to, 9);
+    assert_eq!(r8.chat_id, None);
+    assert_eq!(r8.message, "开始处理");
+
+    let r9 = parse_reply(9);
+    assert_eq!(r9.reply_to, 12);
+    assert_eq!(r9.chat_id, Some(-100555));
+    assert_eq!(r9.message, "群组开始处理");
 }

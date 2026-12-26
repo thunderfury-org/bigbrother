@@ -1155,9 +1155,9 @@ async fn ingress_stages_private_and_channel_documents_before_publishing() {
         );
     }
 
-    let notices = store.list_pending(bigbrother_application::ports::Message::NAME, 10);
-    assert_eq!(notices.len(), 1);
-    assert!(notices[0].payload.contains("开始处理文件: staged.json"));
+    let replies = store.list_pending(crate::reply::TelegramReply::NAME, 10);
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].payload.contains("开始处理文件: staged.json"));
 }
 
 #[tokio::test]
@@ -1205,12 +1205,14 @@ async fn ingress_skips_publishing_and_notifies_on_permanent_tg_document_error() 
     mock.verify().await;
 
     assert!(store.list_pending(ProcessMediaSources::NAME, 10).is_empty());
+    let replies = store.list_pending(crate::reply::TelegramReply::NAME, 10);
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].payload.contains("JSON/CAS 文件处理失败"));
+    assert!(!replies[0].payload.contains("开始处理文件"));
     let notices = store.list_pending(bigbrother_application::ports::Message::NAME, 10);
-    assert_eq!(notices.len(), 2);
+    assert_eq!(notices.len(), 1);
     assert!(notices[0].payload.contains("JSON/CAS 文件处理失败"));
-    assert!(!notices[0].payload.contains("开始处理文件"));
-    assert!(notices[1].payload.contains("JSON/CAS 文件处理失败"));
-    assert!(notices[1].payload.contains("https://t.me/test_channel/321"));
+    assert!(notices[0].payload.contains("https://t.me/test_channel/321"));
 }
 
 #[tokio::test]
@@ -1266,8 +1268,8 @@ async fn ingress_falls_back_to_deferred_fetch_when_retryable_download_exhausts_r
         super::telegram_bot_key(bot.token())
     );
 
-    let notices = store.list_pending(bigbrother_application::ports::Message::NAME, 10);
-    assert_eq!(notices.len(), 1);
-    assert!(notices[0].payload.contains("开始处理文件: flaky.json"));
+    let replies = store.list_pending(crate::reply::TelegramReply::NAME, 10);
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].payload.contains("开始处理文件: flaky.json"));
     assert!(!root.path().join("telegram_documents").exists());
 }
