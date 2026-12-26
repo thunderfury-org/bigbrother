@@ -30,7 +30,7 @@ use bigbrother_http::{
 };
 use bigbrother_infra::{
     cache::Cache,
-    event_bus::EventBus,
+    event_bus::{EventBus, RetryPolicy},
     integration_check::{
         EmbyProbeConfig, IntegrationProbeSnapshot, LlmProbeConfig, NotificationNtfyProbeConfig,
         NotificationProbeConfig, NotificationTelegramProbeConfig, RuntimeIntegrationProbe,
@@ -184,11 +184,9 @@ async fn run_with_shutdown_ctx(
     });
 
     // Event delivery
-    let notification_delivery = NotificationDeliveryContext::new(
-        telegram_runtime.clone(),
-        Arc::new(event_bus.clone()),
-        config.app_config(),
-    );
+    let notification_delivery =
+        NotificationDeliveryContext::new(Arc::new(event_bus.clone()), config.app_config());
+    let telegram_runtime_for_replies = telegram_runtime.clone();
     let subscription_repo = ctx.subscription_repo().await?;
     let telegram_db = ctx.db().await?.clone();
     let telegram_file_index = ctx.file_index_service().await?;
@@ -398,6 +396,7 @@ async fn run_with_shutdown_ctx(
     let mut shutdown_rx_cache = shutdown_rx.clone();
 
     let event_bus_for_delivery = event_bus.clone();
+    let event_bus_for_cleanup = event_bus.clone();
     let shutdown_tx_servers = shutdown_tx.clone();
     let (server_result, event_result, telegram_result, _) = tokio::join!(
         // Server: HTTP servers (Media server + optional Emby proxy + optional Console)
@@ -445,10 +444,26 @@ async fn run_with_shutdown_ctx(
         // Event delivery
         async move {
             event_bus_for_delivery
-                .subscribe(notification_delivery, on_deliver_notification)
+                .subscribe_with_policy(
+                    notification_delivery,
+                    RetryPolicy::for_notifications(),
+                    on_deliver_notification,
+                )
                 .await?;
             event_bus_for_delivery
-                .subscribe(event_delivery_media_handler, on_process_media_sources)
+                .subscribe_with_policy(
+                    telegram_runtime_for_replies,
+                    RetryPolicy::for_interactive_replies(),
+                    telegram::on_send_telegram_reply,
+                )
+                .await?;
+            event_bus_for_delivery
+                .subscribe_with_exhausted_hook(
+                    event_delivery_media_handler,
+                    RetryPolicy::for_media_sources(),
+                    on_process_media_sources,
+                    telegram::handler::on_process_media_sources_exhausted,
+                )
                 .await?;
             info!("Event bus is running");
             let _ = shutdown_rx_event.wait_for(|&s| s).await;
@@ -481,6 +496,21 @@ async fn run_with_shutdown_ctx(
                             ),
                             Ok(_) => {}
                             Err(e) => error!("Telegram document stage temp cleanup failed: {}", e),
+                        }
+                        match event_bus_for_cleanup
+                            .prune_terminal_events(
+                                Duration::from_hours(24 * 7),
+                                Duration::from_hours(24 * 30),
+                            )
+                            .await
+                        {
+                            Ok(counts) if counts.total() > 0 => info!(
+                                succeeded_deleted = counts.succeeded_deleted,
+                                dead_letter_deleted = counts.dead_letter_deleted,
+                                "Event bus cleanup removed expired terminal events"
+                            ),
+                            Ok(_) => {}
+                            Err(e) => error!("Event bus cleanup failed: {}", e),
                         }
                     }
                     _ = async { let _ = shutdown_rx_cache.wait_for(|&s| s).await; } => {

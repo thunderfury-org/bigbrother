@@ -11,7 +11,11 @@ pub struct Model {
     pub name: String,
     #[sea_orm(column_type = "Text")]
     pub payload: String,
-    pub ack: bool,
+    pub status: String,
+    pub attempts: i32,
+    pub next_attempt_at: DateTimeUtc,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub last_error: Option<String>,
     pub create_time: DateTimeUtc,
     pub update_time: DateTimeUtc,
 }

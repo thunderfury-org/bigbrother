@@ -1,7 +1,7 @@
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::{
-    EventPublisherSender, TelegramDocumentStage, TelegramRuntimeHandle,
+    TelegramDocumentStage, TelegramRuntimeHandle,
     document_stage::download_tg_document_bytes,
     file_index::{MediaSource, ProcessMediaSources, send_import_error, send_import_results},
 };
@@ -11,7 +11,7 @@ use bigbrother_application::import::media_source_observation::{
 use bigbrother_application::ops::import_summary::{
     source_for_fslink, source_for_share_url, source_for_telegram_document,
 };
-use bigbrother_application::ports::{EventPublisherHandle, MessageSender, ShareResolverHandle};
+use bigbrother_application::ports::{EventPublisher, EventPublisherHandle, ShareResolverHandle};
 use bigbrother_domain::{
     error::{AppError, AppResult},
     import_record::ImportSource,
@@ -65,7 +65,7 @@ pub async fn on_process_media_sources(
             warn!(error = %err, "skipping permanent error");
             cleanup_staged_document(&handler.document_stage, staged_document_key).await;
             send_import_error(
-                &EventPublisherSender(handler.event_bus.clone()),
+                handler.event_bus.as_ref(),
                 source_context.as_ref(),
                 reply_to,
                 error_prefix,
@@ -96,7 +96,7 @@ pub async fn on_process_media_sources(
     };
     cleanup_staged_document(&handler.document_stage, staged_document_key).await;
     deliver_observation_notice(
-        &EventPublisherSender(handler.event_bus.clone()),
+        handler.event_bus.as_ref(),
         source_context.as_ref(),
         reply_to,
         error_prefix,
@@ -104,6 +104,34 @@ pub async fn on_process_media_sources(
     )
     .await;
     Ok(())
+}
+
+pub async fn on_process_media_sources_exhausted(
+    handler: ProcessMediaSourcesHandler,
+    payload: ProcessMediaSources,
+    error: AppError,
+    attempts: u32,
+) {
+    let reply_to = payload.source_reply_to_message_id();
+    let staged_document_key = payload.staged_document_key.as_deref();
+    error!(
+        source_kind = payload.source.kind(),
+        attempts,
+        reply_to = ?reply_to,
+        staged_document = staged_document_key.is_some(),
+        error = %error,
+        "Media source processing exhausted retry limit; cleaning up staged document and notifying source"
+    );
+    cleanup_staged_document(&handler.document_stage, staged_document_key).await;
+    let prefix = format!("{}（已达重试上限）", error_prefix(&payload.source));
+    send_import_error(
+        handler.event_bus.as_ref(),
+        payload.source_context(),
+        reply_to,
+        &prefix,
+        &error,
+    )
+    .await;
 }
 
 fn observation_from_payload(
@@ -203,7 +231,7 @@ async fn cleanup_staged_document(stage: &TelegramDocumentStage, staged_document_
 }
 
 async fn deliver_observation_notice(
-    notify_service: &impl MessageSender,
+    event_bus: &dyn EventPublisher,
     source_context: Option<&crate::file_index::SourceContext>,
     reply_to: Option<i32>,
     error_prefix: &str,
@@ -211,17 +239,10 @@ async fn deliver_observation_notice(
 ) {
     match notice {
         Some(ObservationNotice::ImportResults(imported)) => {
-            send_import_results(notify_service, source_context, reply_to, &imported).await;
+            send_import_results(event_bus, source_context, reply_to, &imported).await;
         }
         Some(ObservationNotice::PermanentError { error }) => {
-            send_import_error(
-                notify_service,
-                source_context,
-                reply_to,
-                error_prefix,
-                &error,
-            )
-            .await;
+            send_import_error(event_bus, source_context, reply_to, error_prefix, &error).await;
         }
         None => {}
     }

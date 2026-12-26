@@ -1,10 +1,6 @@
 use std::borrow::Cow;
 
-use teloxide::{
-    prelude::Requester,
-    sugar::request::RequestReplyExt,
-    types::{ChatId, MessageId},
-};
+use teloxide::{prelude::Requester, types::ChatId};
 
 use super::NotificationChannelBuildError;
 use crate::error_conversions::map_teloxide_request_err;
@@ -86,21 +82,10 @@ pub(crate) fn render_telegram_message_text(payload: &Message) -> Cow<'_, str> {
 impl MessageSender for TelegramBotSender {
     async fn send(&self, payload: &Message) -> AppResult<()> {
         let text = render_telegram_message_text(payload);
-        match payload.reply_to {
-            Some(reply_to) => {
-                self.bot
-                    .send_message(self.chat_id, text.as_ref())
-                    .reply_to(MessageId(reply_to))
-                    .await
-                    .map_err(map_teloxide_request_err)?;
-            }
-            None => {
-                self.bot
-                    .send_message(self.chat_id, text.as_ref())
-                    .await
-                    .map_err(map_teloxide_request_err)?;
-            }
-        };
+        self.bot
+            .send_message(self.chat_id, text.as_ref())
+            .await
+            .map_err(map_teloxide_request_err)?;
         Ok(())
     }
 }

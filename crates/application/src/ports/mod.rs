@@ -23,7 +23,7 @@ pub use drive_auth::{
     DriveAuthSession, DriveAuthSessionHandle, DriveAuthTokenSnapshot, DriveAuthVerifyOutput,
     DriveAuthorizationState, DriveQrAuthMode, DriveQrPollOutcome, DriveQrSessionStart,
 };
-pub use event_bus::{Event, EventPublisher, EventPublisherHandle, publish_event};
+pub use event_bus::{Event, EventPublisher, EventPublisherHandle, publish_event, publish_event_at};
 pub use file_index::{
     FileIndexRecordInput, FileIndexRepo, FileIndexRepository, FileLocationRecord, FileSearchRecord,
     TelegramExportStateRecord, TelegramExportStateRepo, TelegramExportStateRepository,

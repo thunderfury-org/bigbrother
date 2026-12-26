@@ -1,122 +1,246 @@
 use std::{future::Future, time::Duration};
 
+use chrono::{DateTime, Utc};
 use tokio::time::sleep;
-use tracing::error;
+use tracing::{error, warn};
 
+use super::policy::{EventOutcome, IntoEventOutcome, RetryPolicy};
 use crate::event::store::SeaOrmEventStore;
 use bigbrother_application::ports::Event;
-use bigbrother_domain::error::AppResult;
+use bigbrother_domain::error::{AppError, AppResult};
 
 #[derive(Clone)]
 pub struct EventWorker {
     store: SeaOrmEventStore,
     event_name: &'static str,
     batch_size: u64,
-    retry_delay: Duration,
+    policy: RetryPolicy,
+    db_retry_base_delay: Duration,
 }
 
 impl EventWorker {
-    pub fn new(store: SeaOrmEventStore, event_name: &'static str) -> Self {
+    pub fn new(store: SeaOrmEventStore, event_name: &'static str, policy: RetryPolicy) -> Self {
         Self {
             store,
             event_name,
             batch_size: 10,
-            retry_delay: Duration::from_secs(5),
+            policy,
+            db_retry_base_delay: Duration::from_millis(100),
         }
     }
 
     #[cfg(test)]
-    fn with_retry_delay(mut self, retry_delay: Duration) -> Self {
-        self.retry_delay = retry_delay;
+    pub(crate) fn with_db_retry_base_delay(mut self, delay: Duration) -> Self {
+        self.db_retry_base_delay = delay;
         self
     }
 
-    pub async fn drain_with_handler<S, E, Func, Fut>(
+    #[cfg(test)]
+    pub(crate) async fn drain_due_with_handler<S, E, Func, Fut, Res>(
         &self,
         state: S,
         handler: &Func,
-    ) -> AppResult<()>
+    ) -> AppResult<Option<DateTime<Utc>>>
     where
         S: Clone + Send + Sync + 'static,
         E: Event,
         Func: Fn(S, E) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = AppResult<()>> + Send + 'static,
+        Fut: Future<Output = Res> + Send + 'static,
+        Res: IntoEventOutcome + Send + 'static,
     {
+        self.drain_due_with_handler_and_exhausted(
+            state,
+            handler,
+            &|_state, _event, _err, _n| async {},
+        )
+        .await
+    }
+
+    pub async fn drain_due_with_handler_and_exhausted<S, E, Func, Fut, Res, Exh, ExhFut>(
+        &self,
+        state: S,
+        handler: &Func,
+        on_exhausted: &Exh,
+    ) -> AppResult<Option<DateTime<Utc>>>
+    where
+        S: Clone + Send + Sync + 'static,
+        E: Event,
+        Func: Fn(S, E) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Res> + Send + 'static,
+        Res: IntoEventOutcome + Send + 'static,
+        Exh: Fn(S, E, AppError, u32) -> ExhFut + Send + Sync + 'static,
+        ExhFut: Future<Output = ()> + Send + 'static,
+    {
+        let max_attempts = self.policy.max_attempts.max(1);
+
         loop {
+            let now = Utc::now();
             let records = self
                 .store
-                .list_pending(self.event_name, self.batch_size)
+                .list_due(self.event_name, now, self.batch_size)
                 .await?;
             if records.is_empty() {
                 break;
             }
 
             for record in records {
-                loop {
-                    let payload: E = match serde_json::from_str(&record.payload) {
-                        Ok(payload) => payload,
-                        Err(err) => {
-                            error!(
-                                "Failed to deserialize event '{}' payload `{}`: {}",
-                                self.event_name, record.payload, err
-                            );
-                            self.ack_with_retry(record.id).await?;
-                            break;
-                        }
-                    };
+                let payload: E = match serde_json::from_str(&record.payload) {
+                    Ok(payload) => payload,
+                    Err(err) => {
+                        let attempts = record.attempts.saturating_add(1);
+                        let reason = format!("malformed payload: {err}");
+                        error!(
+                            event_name = self.event_name,
+                            event_id = record.id,
+                            attempts,
+                            error = %err,
+                            "Failed to deserialize event payload; moving to dead_letter"
+                        );
+                        self.mark_dead_letter_with_retry(record.id, attempts, &reason)
+                            .await?;
+                        continue;
+                    }
+                };
 
-                    match handler(state.clone(), payload).await {
-                        Ok(_) => {
-                            self.ack_with_retry(record.id).await?;
-                            break;
-                        }
-                        Err(err) if err.is_retryable() => {
+                match handler(state.clone(), payload).await.into_event_outcome() {
+                    EventOutcome::Ack => {
+                        self.mark_succeeded_with_retry(record.id).await?;
+                    }
+                    EventOutcome::DeadLetter(err) => {
+                        let attempts = record.attempts.saturating_add(1);
+                        let err_msg = err.to_string();
+                        error!(
+                            event_name = self.event_name,
+                            event_id = record.id,
+                            attempts,
+                            error = %err_msg,
+                            "Non-retryable error processing event; moving to dead_letter"
+                        );
+                        self.mark_dead_letter_with_retry(record.id, attempts, &err_msg)
+                            .await?;
+                    }
+                    EventOutcome::Retry {
+                        error: err,
+                        min_retry_at,
+                    } => {
+                        let attempts = record.attempts.saturating_add(1);
+                        let err_msg = err.to_string();
+                        if attempts >= max_attempts {
                             error!(
-                                "Error processing event '{}', id {}, will retry after 5 seconds, {}",
-                                self.event_name, record.id, err
+                                event_name = self.event_name,
+                                event_id = record.id,
+                                attempts,
+                                max_attempts,
+                                error = %err_msg,
+                                "Event reached max retry attempts; moving to dead_letter"
                             );
-                            sleep(self.retry_delay).await;
-                        }
-                        Err(err) => {
-                            error!(
-                                "Non-retryable error processing event '{}', id {}, acking: {}",
-                                self.event_name, record.id, err
+                            self.mark_dead_letter_with_retry(record.id, attempts, &err_msg)
+                                .await?;
+                            if let Ok(exhausted_payload) =
+                                serde_json::from_str::<E>(&record.payload)
+                            {
+                                on_exhausted(state.clone(), exhausted_payload, err, attempts).await;
+                            }
+                        } else {
+                            let backoff = self.policy.backoff_for_attempt(attempts, record.id);
+                            let mut next_attempt_at = Utc::now()
+                                + chrono::Duration::from_std(backoff)
+                                    .unwrap_or_else(|_| chrono::Duration::zero());
+                            if let Some(floor) = min_retry_at
+                                && floor > next_attempt_at
+                            {
+                                next_attempt_at = floor;
+                            }
+                            warn!(
+                                event_name = self.event_name,
+                                event_id = record.id,
+                                attempts,
+                                max_attempts,
+                                next_attempt_at = %next_attempt_at,
+                                error = %err_msg,
+                                "Retryable error processing event; rescheduled for backoff"
                             );
-                            self.ack_with_retry(record.id).await?;
-                            break;
+                            self.reschedule_with_retry(
+                                record.id,
+                                attempts,
+                                next_attempt_at,
+                                &err_msg,
+                            )
+                            .await?;
                         }
                     }
                 }
             }
         }
 
-        Ok(())
+        self.store.next_pending_attempt_at(self.event_name).await
     }
 
-    async fn ack_with_retry(&self, id: i64) -> AppResult<()> {
-        let mut retries = 0;
+    async fn mark_succeeded_with_retry(&self, id: i64) -> AppResult<()> {
+        self.retry_db_write("mark_succeeded", id, || self.store.mark_succeeded(id))
+            .await
+    }
+
+    async fn reschedule_with_retry(
+        &self,
+        id: i64,
+        attempts: u32,
+        next_attempt_at: DateTime<Utc>,
+        last_error: &str,
+    ) -> AppResult<()> {
+        self.retry_db_write("reschedule", id, || {
+            self.store
+                .reschedule(id, attempts, next_attempt_at, last_error)
+        })
+        .await
+    }
+
+    async fn mark_dead_letter_with_retry(
+        &self,
+        id: i64,
+        attempts: u32,
+        last_error: &str,
+    ) -> AppResult<()> {
+        self.retry_db_write("mark_dead_letter", id, || {
+            self.store.mark_dead_letter(id, attempts, last_error)
+        })
+        .await
+    }
+
+    async fn retry_db_write<F, Fut>(&self, op: &str, id: i64, mut f: F) -> AppResult<()>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = AppResult<()>>,
+    {
+        let mut retries = 0u32;
         loop {
-            match self.store.ack(id).await {
+            match f().await {
                 Ok(()) => return Ok(()),
                 Err(err) => {
                     if retries >= 3 {
                         error!(
-                            "Failed to ack event '{}', id {} after {} retries: {}",
-                            self.event_name, id, retries, err
+                            event_name = self.event_name,
+                            event_id = id,
+                            op,
+                            retries,
+                            error = %err,
+                            "Failed to persist event state after retries"
                         );
                         return Err(err);
                     }
                     retries += 1;
                     error!(
-                        "Failed to ack event '{}', id {}, retrying ({}/3): {}",
-                        self.event_name, id, retries, err
+                        event_name = self.event_name,
+                        event_id = id,
+                        op,
+                        retry = retries,
+                        error = %err,
+                        "Failed to persist event state; retrying"
                     );
-                    let backoff = if self.retry_delay.is_zero() {
-                        Duration::ZERO
-                    } else {
-                        Duration::from_millis(100 * (1 << (retries - 1)))
-                    };
-                    sleep(backoff).await;
+                    if !self.db_retry_base_delay.is_zero() {
+                        let backoff = self.db_retry_base_delay.saturating_mul(1 << (retries - 1));
+                        sleep(backoff).await;
+                    }
                 }
             }
         }
@@ -124,197 +248,5 @@ impl EventWorker {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
-    use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
-    use serde::{Deserialize, Serialize};
-
-    use super::*;
-    use crate::event::store::SeaOrmEventStore;
-    use crate::migration::{Migrator, MigratorTrait};
-    use bigbrother_domain::error::AppError;
-
-    #[derive(Clone, Serialize, Deserialize)]
-    struct SampleEvent {
-        value: u32,
-    }
-
-    impl Event for SampleEvent {
-        const NAME: &'static str = "SampleEventWorker";
-    }
-
-    async fn test_store() -> SeaOrmEventStore {
-        let mut options = ConnectOptions::new("sqlite::memory:");
-        options.sqlx_logging(false);
-        let db = Database::connect(options).await.unwrap();
-        Migrator::up(&db, None).await.unwrap();
-        SeaOrmEventStore::new(db)
-    }
-
-    #[tokio::test]
-    async fn drain_retries_failed_handler_until_success_and_acks() {
-        let store = test_store().await;
-        let payload = serde_json::to_string(&SampleEvent { value: 7 }).unwrap();
-        store.append(SampleEvent::NAME, &payload).await.unwrap();
-
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let worker =
-            EventWorker::new(store.clone(), SampleEvent::NAME).with_retry_delay(Duration::ZERO);
-
-        worker
-            .drain_with_handler::<Arc<AtomicUsize>, SampleEvent, _, _>(
-                attempts.clone(),
-                &|attempts, _event| async move {
-                    let current = attempts.fetch_add(1, Ordering::SeqCst);
-                    if current == 0 {
-                        Err(AppError::Network("retry once".into(), true))
-                    } else {
-                        Ok(())
-                    }
-                },
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(attempts.load(Ordering::SeqCst), 2);
-        assert!(
-            store
-                .list_pending(SampleEvent::NAME, 10)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[tokio::test]
-    async fn drain_acks_malformed_events_without_calling_handler() {
-        let store = test_store().await;
-        store.append(SampleEvent::NAME, "{not-json").await.unwrap();
-
-        let calls = Arc::new(AtomicUsize::new(0));
-        let worker =
-            EventWorker::new(store.clone(), SampleEvent::NAME).with_retry_delay(Duration::ZERO);
-
-        worker
-            .drain_with_handler::<Arc<AtomicUsize>, SampleEvent, _, _>(
-                calls.clone(),
-                &|calls, _event| async move {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                },
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert!(
-            store
-                .list_pending(SampleEvent::NAME, 10)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[tokio::test]
-    async fn drain_acks_non_retryable_error_without_retry() {
-        let store = test_store().await;
-        let payload = serde_json::to_string(&SampleEvent { value: 42 }).unwrap();
-        store.append(SampleEvent::NAME, &payload).await.unwrap();
-
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let worker =
-            EventWorker::new(store.clone(), SampleEvent::NAME).with_retry_delay(Duration::ZERO);
-
-        worker
-            .drain_with_handler::<Arc<AtomicUsize>, SampleEvent, _, _>(
-                attempts.clone(),
-                &|attempts, _event| async move {
-                    attempts.fetch_add(1, Ordering::SeqCst);
-                    Err(AppError::InvalidParameter("bad input".into()))
-                },
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(attempts.load(Ordering::SeqCst), 1);
-        assert!(
-            store
-                .list_pending(SampleEvent::NAME, 10)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[tokio::test]
-    async fn drain_continues_until_pending_events_are_empty() {
-        let store = test_store().await;
-        for value in 0..25 {
-            let payload = serde_json::to_string(&SampleEvent { value }).unwrap();
-            store.append(SampleEvent::NAME, &payload).await.unwrap();
-        }
-
-        let calls = Arc::new(AtomicUsize::new(0));
-        let worker =
-            EventWorker::new(store.clone(), SampleEvent::NAME).with_retry_delay(Duration::ZERO);
-
-        worker
-            .drain_with_handler::<Arc<AtomicUsize>, SampleEvent, _, _>(
-                calls.clone(),
-                &|calls, _event| async move {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                },
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(calls.load(Ordering::SeqCst), 25);
-        assert!(
-            store
-                .list_pending(SampleEvent::NAME, 10)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[tokio::test]
-    async fn drain_stops_and_returns_error_when_ack_fails() {
-        let mut options = ConnectOptions::new("sqlite::memory:");
-        options.sqlx_logging(false);
-        let db = Database::connect(options).await.unwrap();
-        Migrator::up(&db, None).await.unwrap();
-        let store = SeaOrmEventStore::new(db.clone());
-
-        let payload = serde_json::to_string(&SampleEvent { value: 77 }).unwrap();
-        store.append(SampleEvent::NAME, &payload).await.unwrap();
-
-        let calls = Arc::new(AtomicUsize::new(0));
-        let worker =
-            EventWorker::new(store.clone(), SampleEvent::NAME).with_retry_delay(Duration::ZERO);
-
-        let calls_clone = calls.clone();
-        let result = worker
-            .drain_with_handler::<DatabaseConnection, SampleEvent, _, _>(
-                db.clone(),
-                &move |db: DatabaseConnection, _event: SampleEvent| {
-                    let calls = calls_clone.clone();
-                    async move {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        db.execute_unprepared("DROP TABLE event").await.unwrap();
-                        Ok(())
-                    }
-                },
-            )
-            .await;
-
-        assert!(result.is_err());
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
-}
+#[path = "worker_tests.rs"]
+mod tests;

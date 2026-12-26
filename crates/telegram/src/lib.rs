@@ -5,10 +5,7 @@ use tracing::{error, info, warn};
 
 use bigbrother_application::{
     library::delete_media::DeleteMediaService,
-    ports::{
-        EventPublisher, EventPublisherHandle, Message as OutboundMessage, MessageSender,
-        publish_event,
-    },
+    ports::{EventPublisher, EventPublisherHandle, Message as OutboundMessage, publish_event},
 };
 use bigbrother_config::{
     config::{AppConfig, TelegramSourceConfig},
@@ -20,20 +17,13 @@ pub mod document_stage;
 pub mod export;
 pub mod file_index;
 pub mod handler;
+pub mod reply;
 
 #[cfg(test)]
 pub(crate) mod test_support;
 
 pub use document_stage::TelegramDocumentStage;
-
-#[derive(Clone)]
-pub(crate) struct EventPublisherSender(pub(crate) EventPublisherHandle);
-
-impl MessageSender for EventPublisherSender {
-    async fn send(&self, payload: &OutboundMessage) -> AppResult<()> {
-        publish_event(self.0.as_ref(), payload).await
-    }
-}
+pub use reply::{TelegramReply, on_send_telegram_reply};
 
 const NO_VALID_MEDIA_SOURCE_MESSAGE: &str =
     "未发现有效分享链接，仅支持 Pan123、115 分享链接，或 fslink、.json/.cas 文件";
@@ -305,7 +295,6 @@ pub type DeleteMediaServiceFactory = Arc<dyn Fn() -> DeleteMediaService + Send +
 #[derive(Clone)]
 pub struct BotRuntime {
     pub telegram: TelegramRuntimeHandle,
-    notify: EventPublisherSender,
     event_bus: EventPublisherHandle,
     document_stage: TelegramDocumentStage,
     delete_media_factory: Option<DeleteMediaServiceFactory>,
@@ -320,10 +309,8 @@ pub struct BotRuntimeArgs {
 
 impl BotRuntime {
     pub fn new(args: BotRuntimeArgs) -> Self {
-        let notify = EventPublisherSender(args.event_bus.clone());
         Self {
             telegram: args.telegram,
-            notify,
             event_bus: args.event_bus,
             document_stage: args.document_stage,
             delete_media_factory: args.delete_media_factory,
@@ -332,10 +319,6 @@ impl BotRuntime {
 
     fn user_id(&self) -> UserId {
         self.telegram.authorized_user_id()
-    }
-
-    fn notify_service(&self) -> &EventPublisherSender {
-        &self.notify
     }
 
     fn event_bus(&self) -> &dyn EventPublisher {
@@ -655,14 +638,20 @@ async fn handle_message(
     let confirm = match handling {
         SourceHandling::Ignore => return Ok(()),
         SourceHandling::NotifyNoValidMediaSource => {
-            if let Err(err) = runtime
-                .notify_service()
-                .send(&OutboundMessage::new(
-                    NO_VALID_MEDIA_SOURCE_MESSAGE,
-                    reply_to,
-                ))
+            let publish_res = if let Some(reply_to_id) = reply_to {
+                publish_event(
+                    runtime.event_bus(),
+                    &TelegramReply::new(NO_VALID_MEDIA_SOURCE_MESSAGE, reply_to_id),
+                )
                 .await
-            {
+            } else {
+                publish_event(
+                    runtime.event_bus(),
+                    &OutboundMessage::new(NO_VALID_MEDIA_SOURCE_MESSAGE),
+                )
+                .await
+            };
+            if let Err(err) = publish_res {
                 error!("Failed to send no-valid-media-source message: {err}");
             }
             return Ok(());
@@ -689,7 +678,7 @@ async fn handle_message(
             import_start_message(&published_sources)
         };
         file_index::send_observation_notification(
-            runtime.notify_service(),
+            runtime.event_bus(),
             Some(&source_context),
             reply_to,
             "import_start",
@@ -742,7 +731,7 @@ async fn stage_and_publish_sources(
                             "Skipping permanent Telegram document error at ingress"
                         );
                         file_index::send_import_error(
-                            runtime.notify_service(),
+                            runtime.event_bus(),
                             Some(source_context),
                             reply_to_message_id,
                             "JSON/CAS 文件处理失败",

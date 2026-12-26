@@ -1,7 +1,8 @@
 use super::{
     ProcessMediaSourcesHandler, deliver_observation_notice, error_prefix, observation_from_payload,
-    on_process_media_sources, resolve_share_url_raw_files,
+    on_process_media_sources, on_process_media_sources_exhausted, resolve_share_url_raw_files,
 };
+use crate::reply::TelegramReply;
 use crate::test_support::{
     InMemoryEventPublisher, InMemoryFileIndexRepository, InMemoryImportRecordRepository,
     InMemorySubscriptionRepository,
@@ -19,7 +20,7 @@ use bigbrother_application::{
         ImportedMedia, MediaIdentifier, MediaImporter,
         identify::{IdentifyOutcome, UnmatchedFile},
     },
-    ports::{Message, MessageSender, ShareResolver},
+    ports::{Event, EventPublisher, Message, ShareResolver},
 };
 use bigbrother_config::config::TelegramSourceConfig;
 use bigbrother_domain::{
@@ -82,13 +83,14 @@ impl ShareResolver for FakeShareResolver {
 }
 
 #[derive(Clone, Default)]
-struct FakeSender {
-    payloads: Arc<Mutex<Vec<Message>>>,
+struct RecordingBus {
+    events: Arc<Mutex<Vec<(&'static str, String)>>>,
 }
 
-impl MessageSender for FakeSender {
-    async fn send(&self, payload: &Message) -> AppResult<()> {
-        self.payloads.lock().unwrap().push(payload.clone());
+#[async_trait::async_trait]
+impl EventPublisher for RecordingBus {
+    async fn publish_raw(&self, event_name: &'static str, payload_json: String) -> AppResult<()> {
+        self.events.lock().unwrap().push((event_name, payload_json));
         Ok(())
     }
 }
@@ -236,12 +238,12 @@ async fn resolve_share_url_raw_files_keeps_supported_provider_failures_visible()
 }
 
 #[tokio::test]
-async fn deliver_import_results_keeps_reply_to_and_source_link() {
-    let sender = FakeSender::default();
-    let payloads = sender.payloads.clone();
+async fn deliver_import_results_routes_reply_to_telegram_reply() {
+    let bus = RecordingBus::default();
+    let events = bus.events.clone();
 
     deliver_observation_notice(
-        &sender,
+        &bus,
         Some(&telegram_context(true, Some(7))),
         Some(7),
         "分享处理失败",
@@ -257,12 +259,14 @@ async fn deliver_import_results_keeps_reply_to_and_source_link() {
     )
     .await;
 
-    let payloads = payloads.lock().unwrap();
-    assert_eq!(payloads.len(), 1);
-    assert_eq!(payloads[0].reply_to, Some(7));
-    assert!(payloads[0].message.contains("Inception"));
+    let events = events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, TelegramReply::NAME);
+    let reply: TelegramReply = serde_json::from_str(&events[0].1).unwrap();
+    assert_eq!(reply.reply_to, 7);
+    assert!(reply.message.contains("Inception"));
     assert!(
-        payloads[0]
+        reply
             .message
             .contains("源消息: https://t.me/c/1234567890/321")
     );
@@ -270,11 +274,11 @@ async fn deliver_import_results_keeps_reply_to_and_source_link() {
 
 #[tokio::test]
 async fn deliver_permanent_error_uses_source_prefix_and_transport_context() {
-    let sender = FakeSender::default();
-    let payloads = sender.payloads.clone();
+    let bus = RecordingBus::default();
+    let events = bus.events.clone();
 
     deliver_observation_notice(
-        &sender,
+        &bus,
         Some(&telegram_context(true, None)),
         None,
         "秒传处理失败",
@@ -284,13 +288,14 @@ async fn deliver_permanent_error_uses_source_prefix_and_transport_context() {
     )
     .await;
 
-    let payloads = payloads.lock().unwrap();
-    assert_eq!(payloads.len(), 1);
-    assert_eq!(payloads[0].reply_to, None);
-    assert!(payloads[0].message.starts_with("秒传处理失败: 参数错误："));
-    assert!(payloads[0].message.contains("bad fslink"));
+    let events = events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, Message::NAME);
+    let payload: Message = serde_json::from_str(&events[0].1).unwrap();
+    assert!(payload.message.starts_with("秒传处理失败: 参数错误："));
+    assert!(payload.message.contains("bad fslink"));
     assert!(
-        payloads[0]
+        payload
             .message
             .contains("源消息: https://t.me/c/1234567890/321")
     );
@@ -298,11 +303,11 @@ async fn deliver_permanent_error_uses_source_prefix_and_transport_context() {
 
 #[tokio::test]
 async fn deliver_skips_notification_when_outcome_has_no_notice() {
-    let sender = FakeSender::default();
-    let payloads = sender.payloads.clone();
+    let bus = RecordingBus::default();
+    let events = bus.events.clone();
 
     deliver_observation_notice(
-        &sender,
+        &bus,
         Some(&telegram_context(true, Some(7))),
         Some(7),
         "分享处理失败",
@@ -310,7 +315,7 @@ async fn deliver_skips_notification_when_outcome_has_no_notice() {
     )
     .await;
 
-    assert!(payloads.lock().unwrap().is_empty());
+    assert!(events.lock().unwrap().is_empty());
 }
 
 async fn build_test_handler(
@@ -714,8 +719,7 @@ async fn on_process_media_sources_uses_originating_bot_for_queued_tg_document_af
     mock_a.verify().await;
     mock_b.verify().await;
 
-    let pending =
-        event_bus.list_pending(<Message as bigbrother_application::ports::Event>::NAME, 10);
+    let pending = event_bus.list_pending(TelegramReply::NAME, 10);
     assert_eq!(pending.len(), 3);
     assert!(pending[2].payload.contains("JSON/CAS 文件处理失败"));
 }
@@ -772,8 +776,7 @@ async fn on_process_media_sources_skips_tg_document_when_bot_token_is_cleared() 
     .unwrap();
 
     mock_b.verify().await;
-    let pending =
-        event_bus.list_pending(<Message as bigbrother_application::ports::Event>::NAME, 10);
+    let pending = event_bus.list_pending(TelegramReply::NAME, 10);
     assert_eq!(pending.len(), 1);
     assert!(pending[0].payload.contains("JSON/CAS 文件处理失败"));
 }
@@ -856,8 +859,7 @@ async fn on_process_media_sources_uses_staged_document_after_restart_without_bot
     mock_a.verify().await;
     mock_b.verify().await;
 
-    let pending =
-        event_bus.list_pending(<Message as bigbrother_application::ports::Event>::NAME, 10);
+    let pending = event_bus.list_pending(TelegramReply::NAME, 10);
     assert_eq!(pending.len(), 1);
     assert!(pending[0].payload.contains("没有新入库的媒体"));
 }
@@ -915,8 +917,7 @@ async fn on_process_media_sources_removes_staged_file_on_invalid_json_error() {
     assert_eq!(stage.read_bytes(&stage_key).await.unwrap(), None);
     mock_b.verify().await;
 
-    let pending =
-        event_bus.list_pending(<Message as bigbrother_application::ports::Event>::NAME, 10);
+    let pending = event_bus.list_pending(TelegramReply::NAME, 10);
     assert_eq!(pending.len(), 1);
     assert!(pending[0].payload.contains("JSON/CAS 文件处理失败"));
 }
@@ -985,8 +986,7 @@ async fn on_process_media_sources_preserves_staged_file_on_retryable_process_err
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     assert_eq!(stage.read_bytes(&stage_key).await.unwrap(), None);
 
-    let pending =
-        event_bus.list_pending(<Message as bigbrother_application::ports::Event>::NAME, 10);
+    let pending = event_bus.list_pending(TelegramReply::NAME, 10);
     assert_eq!(pending.len(), 1);
     assert!(pending[0].payload.contains("没有新入库的媒体"));
 }
@@ -1035,8 +1035,7 @@ async fn on_process_media_sources_rejects_invalid_staged_key_without_calling_bot
     .unwrap();
 
     mock_b.verify().await;
-    let pending =
-        event_bus.list_pending(<Message as bigbrother_application::ports::Event>::NAME, 10);
+    let pending = event_bus.list_pending(TelegramReply::NAME, 10);
     assert_eq!(pending.len(), 1);
     assert!(pending[0].payload.contains("JSON/CAS 文件处理失败"));
 }
@@ -1156,8 +1155,79 @@ async fn on_process_media_sources_missing_staged_file_falls_back_to_origin_bot_o
 
     mock_a.verify().await;
     mock_b.verify().await;
-    let pending2 =
-        event_bus2.list_pending(<Message as bigbrother_application::ports::Event>::NAME, 10);
+    let pending2 = event_bus2.list_pending(TelegramReply::NAME, 10);
     assert_eq!(pending2.len(), 1);
     assert!(pending2[0].payload.contains("JSON/CAS 文件处理失败"));
+}
+
+#[tokio::test]
+async fn on_process_media_sources_exhausted_cleans_staged_file_and_notifies_origin() {
+    let stage_root = TempStageRoot::new();
+    let stage = TelegramDocumentStage::new(stage_root.path());
+    let dm_key = stage.write_bytes(b"dm").await.unwrap();
+    let ch_key = stage.write_bytes(b"ch").await.unwrap();
+
+    let telegram = TelegramRuntimeHandle::from_config(&TelegramSourceConfig::default()).unwrap();
+    let (event_bus, handler) = build_test_handler_with_custom_importer(
+        telegram,
+        Arc::new(EmptyShareResolver),
+        stage.clone(),
+        || VersionedImporter {
+            version: 1,
+            recorded: Arc::new(Mutex::new(Vec::new())),
+        },
+    )
+    .await;
+
+    on_process_media_sources_exhausted(
+        handler.clone(),
+        ProcessMediaSources {
+            source: MediaSource::TgDocument {
+                file_id: "doc-dm".into(),
+                file_name: "dm.json".into(),
+            },
+            description: None,
+            source_context: None,
+            channel_post: false,
+            reply_to_message_id: Some(77),
+            telegram_bot_key: None,
+            staged_document_key: Some(dm_key.clone()),
+        },
+        AppError::Network("timeout".into(), true),
+        6,
+    )
+    .await;
+
+    assert_eq!(stage.read_bytes(&dm_key).await.unwrap(), None);
+    let replies = event_bus.list_pending(TelegramReply::NAME, 10);
+    assert_eq!(replies.len(), 1);
+    let reply: TelegramReply = serde_json::from_str(&replies[0].payload).unwrap();
+    assert_eq!(reply.reply_to, 77);
+    assert!(reply.message.contains("已达重试上限"));
+
+    on_process_media_sources_exhausted(
+        handler,
+        ProcessMediaSources {
+            source: MediaSource::TgDocument {
+                file_id: "doc-ch".into(),
+                file_name: "ch.json".into(),
+            },
+            description: None,
+            source_context: Some(telegram_context(true, None)),
+            channel_post: true,
+            reply_to_message_id: None,
+            telegram_bot_key: None,
+            staged_document_key: Some(ch_key.clone()),
+        },
+        AppError::ExternalService("upstream 503".into(), true),
+        6,
+    )
+    .await;
+
+    assert_eq!(stage.read_bytes(&ch_key).await.unwrap(), None);
+    let notifs = event_bus.list_pending(Message::NAME, 10);
+    assert_eq!(notifs.len(), 1);
+    let notif: Message = serde_json::from_str(&notifs[0].payload).unwrap();
+    assert!(notif.message.contains("已达重试上限"));
+    assert!(notif.message.contains("https://t.me/c/1234567890/321"));
 }

@@ -23,10 +23,24 @@ pub async fn db_before_migration(target_name: &str) -> DatabaseConnection {
     db
 }
 
+pub async fn run_migrations_through(db: &DatabaseConnection, target_name: &str) {
+    let migrations = Migrator::migrations();
+    let target_idx = migrations
+        .iter()
+        .position(|m| m.name() == target_name)
+        .unwrap_or_else(|| panic!("migration `{target_name}` not found"));
+    let applied = Migrator::get_applied_migrations(db).await.unwrap().len();
+    if target_idx + 1 > applied {
+        let steps = (target_idx + 1 - applied) as u32;
+        Migrator::up(db, Some(steps)).await.unwrap();
+    }
+}
+
 pub async fn run_latest_migrations(db: &DatabaseConnection) {
     Migrator::up(db, None).await.unwrap();
 }
 
+/// Inserts a row using the legacy pre-`m20261226_120000` `event` schema (`ack` column).
 pub async fn insert_raw_event(db: &DatabaseConnection, name: &str, payload: &str, ack: bool) {
     let stmt = Statement::from_sql_and_values(
         DbBackend::Sqlite,
@@ -36,19 +50,27 @@ pub async fn insert_raw_event(db: &DatabaseConnection, name: &str, payload: &str
     db.execute_raw(stmt).await.unwrap();
 }
 
-pub async fn list_all_event_states(db: &DatabaseConnection) -> Vec<(String, bool)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventRowState {
+    pub name: String,
+    pub status: String,
+    pub attempts: i32,
+    pub last_error: Option<String>,
+}
+
+pub async fn list_all_event_states(db: &DatabaseConnection) -> Vec<EventRowState> {
     db.query_all_raw(Statement::from_string(
         DbBackend::Sqlite,
-        "SELECT name, ack FROM event ORDER BY id ASC",
+        "SELECT name, status, attempts, last_error FROM event ORDER BY id ASC",
     ))
     .await
     .unwrap()
     .into_iter()
-    .map(|row| {
-        (
-            row.try_get_by_index::<String>(0).unwrap(),
-            row.try_get_by_index::<bool>(1).unwrap(),
-        )
+    .map(|row| EventRowState {
+        name: row.try_get_by_index::<String>(0).unwrap(),
+        status: row.try_get_by_index::<String>(1).unwrap(),
+        attempts: row.try_get_by_index::<i32>(2).unwrap(),
+        last_error: row.try_get_by_index::<Option<String>>(3).unwrap(),
     })
     .collect()
 }

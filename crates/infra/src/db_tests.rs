@@ -254,7 +254,7 @@ async fn rename_pending_notification_event_migration_is_idempotent_and_preserves
 
     use crate::{
         migration::Migrator,
-        test_support::{db_before_migration, insert_raw_event, run_latest_migrations},
+        test_support::{db_before_migration, insert_raw_event, run_migrations_through},
     };
 
     const TARGET_MIGRATION: &str = "m20261226_000000_rename_pending_notification_event_name";
@@ -275,7 +275,7 @@ async fn rename_pending_notification_event_migration_is_idempotent_and_preserves
     )
     .await;
 
-    run_latest_migrations(&db).await;
+    run_migrations_through(&db, TARGET_MIGRATION).await;
 
     // Running the target migration again must remain idempotent.
     let target_migration = Migrator::migrations()
@@ -299,11 +299,152 @@ async fn rename_pending_notification_event_migration_is_idempotent_and_preserves
     let pending_ack: bool = rows[0].try_get_by_index(2).unwrap();
     assert_eq!(pending_name, Message::NAME);
     assert!(!pending_ack);
-    let parsed: Message = serde_json::from_str(&pending_payload).unwrap();
-    assert_eq!(parsed, Message::new("legacy pending", None));
+    let parsed: serde_json::Value = serde_json::from_str(&pending_payload).unwrap();
+    assert_eq!(parsed["message"], "legacy pending");
+    assert!(parsed["reply_to"].is_null());
 
     let acked_name: String = rows[1].try_get_by_index(0).unwrap();
     let acked_ack: bool = rows[1].try_get_by_index(2).unwrap();
     assert_eq!(acked_name, "SendTelegramMessage");
     assert!(acked_ack);
+}
+
+#[tokio::test]
+async fn upgrade_event_table_migration_backfills_status_splits_pending_replies_and_is_idempotent() {
+    use sea_orm_migration::{MigratorTrait, SchemaManager};
+
+    use crate::{
+        migration::Migrator,
+        test_support::{
+            EventRowState, db_before_migration, insert_raw_event, list_all_event_states,
+            run_latest_migrations,
+        },
+    };
+
+    const TARGET_MIGRATION: &str =
+        "m20261226_120000_upgrade_event_table_for_bounded_retry_and_reply_split";
+    let db = db_before_migration("m20261226_000000_rename_pending_notification_event_name").await;
+
+    insert_raw_event(
+        &db,
+        "SendTelegramMessage",
+        r#"{"message":"legacy broadcast","reply_to":null}"#,
+        false,
+    )
+    .await;
+    insert_raw_event(
+        &db,
+        "SendTelegramMessage",
+        r#"{"message":"legacy reply","reply_to":42}"#,
+        false,
+    )
+    .await;
+    insert_raw_event(
+        &db,
+        "SendTelegramMessage",
+        r#"{"message":"legacy acked","reply_to":null}"#,
+        true,
+    )
+    .await;
+    insert_raw_event(
+        &db,
+        "SendNotification",
+        r#"{"message":"pending reply","reply_to":99}"#,
+        false,
+    )
+    .await;
+    insert_raw_event(
+        &db,
+        "SendNotification",
+        r#"{"message":"acked reply","reply_to":99}"#,
+        true,
+    )
+    .await;
+    insert_raw_event(&db, "SendNotification", "{not-json", false).await;
+
+    run_latest_migrations(&db).await;
+
+    // Re-running the migration must stay idempotent.
+    let target_migration = Migrator::migrations()
+        .into_iter()
+        .find(|m| m.name() == TARGET_MIGRATION)
+        .expect("target migration present");
+    let manager = SchemaManager::new(&db);
+    target_migration.up(&manager).await.unwrap();
+
+    let states = list_all_event_states(&db).await;
+    assert_eq!(
+        states,
+        vec![
+            EventRowState {
+                name: "SendNotification".to_owned(),
+                status: "pending".to_owned(),
+                attempts: 0,
+                last_error: None,
+            },
+            EventRowState {
+                name: "SendTelegramReply".to_owned(),
+                status: "pending".to_owned(),
+                attempts: 0,
+                last_error: None,
+            },
+            EventRowState {
+                name: "SendTelegramMessage".to_owned(),
+                status: "succeeded".to_owned(),
+                attempts: 0,
+                last_error: None,
+            },
+            EventRowState {
+                name: "SendTelegramReply".to_owned(),
+                status: "pending".to_owned(),
+                attempts: 0,
+                last_error: None,
+            },
+            EventRowState {
+                name: "SendNotification".to_owned(),
+                status: "succeeded".to_owned(),
+                attempts: 0,
+                last_error: None,
+            },
+            EventRowState {
+                name: "SendNotification".to_owned(),
+                status: "pending".to_owned(),
+                attempts: 0,
+                last_error: None,
+            },
+        ]
+    );
+
+    let columns: Vec<String> = db
+        .query_all_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "PRAGMA table_info('event')",
+        ))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.try_get_by_index::<String>(1).unwrap())
+        .collect();
+    assert!(!columns.iter().any(|c| c == "ack"));
+    assert!(columns.iter().any(|c| c == "status"));
+    assert!(columns.iter().any(|c| c == "attempts"));
+    assert!(columns.iter().any(|c| c == "next_attempt_at"));
+    assert!(columns.iter().any(|c| c == "last_error"));
+
+    let indexes: Vec<String> = db
+        .query_all_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "PRAGMA index_list('event')",
+        ))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.try_get_by_index::<String>(1).unwrap())
+        .collect();
+    assert!(!indexes.iter().any(|i| i == "idx-name-ack"));
+    assert!(
+        indexes
+            .iter()
+            .any(|i| i == "idx-event-name-status-next-attempt")
+    );
 }

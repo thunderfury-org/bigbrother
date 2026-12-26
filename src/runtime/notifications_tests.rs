@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::json;
@@ -20,14 +20,29 @@ use bigbrother_config::{
     coordinator::{ConfigReloadHandler, EditableSection},
 };
 use bigbrother_infra::{
-    event::store::SeaOrmEventStore, event_bus::EventBus, test_support::fresh_db,
+    event::store::{EventStatus, SeaOrmEventStore},
+    event_bus::{EventBus, EventOutcome, RetryPolicy},
+    test_support::{EventRowState, fresh_db, list_all_event_states},
 };
-use bigbrother_telegram::TelegramRuntimeHandle;
+use bigbrother_telegram::{TelegramReply, TelegramRuntimeHandle, on_send_telegram_reply};
 
-async fn test_bus() -> (EventBus, SeaOrmEventStore) {
+async fn test_bus() -> (
+    bigbrother_infra::DatabaseConnection,
+    EventBus,
+    SeaOrmEventStore,
+) {
     let db = fresh_db().await;
     let store = SeaOrmEventStore::new(db.clone());
-    (EventBus::new(db), store)
+    (db.clone(), EventBus::new(db), store)
+}
+
+fn fast_retry_policy(max_attempts: u32) -> RetryPolicy {
+    RetryPolicy {
+        max_attempts,
+        base_delay: Duration::from_millis(20),
+        max_delay: Duration::from_millis(60),
+        jitter_percent: 0,
+    }
 }
 
 fn ok_message_response(chat_id: i64, text: &str) -> ResponseTemplate {
@@ -56,24 +71,48 @@ fn retry_after_response(seconds: u64) -> ResponseTemplate {
     }))
 }
 
+fn tg_channel(id: &str, token: &str, chat_id: i64, api_url: String) -> NotificationChannelConfig {
+    NotificationChannelConfig {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        provider: NotificationProviderKind::Telegram,
+        enabled: true,
+        settings: NotificationProviderSettings::Telegram(TelegramNotificationConfig {
+            use_source_bot: false,
+            bot_token: token.to_owned(),
+            chat_id,
+            api_url: Some(api_url),
+        }),
+    }
+}
+
+fn ntfy_channel(id: &str, cfg: NtfyNotificationConfig) -> NotificationChannelConfig {
+    NotificationChannelConfig {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        provider: NotificationProviderKind::Ntfy,
+        enabled: true,
+        settings: NotificationProviderSettings::Ntfy(cfg),
+    }
+}
+
 #[tokio::test]
-async fn reply_to_routes_to_source_telegram_while_async_notifications_route_to_channels() {
+async fn async_notifications_route_to_channels_independently_of_interactive_replies() {
     let mock_source = MockServer::start().await;
     let mock_notify = MockServer::start().await;
 
-    // Interactive reply goes strictly to source bot even if source polling is disabled
     Mock::given(method("POST"))
         .and(path("/bot111:source_tok/SendMessage"))
         .and(body_partial_json(json!({
             "chat_id": 1001,
-            "text": "interactive reply"
+            "text": "interactive reply",
+            "reply_parameters": { "message_id": 42 }
         })))
         .respond_with(ok_message_response(1001, "interactive reply"))
         .expect(1)
         .mount(&mock_source)
         .await;
 
-    // Reuse source bot channel delivers even when sources.telegram.enabled == false
     Mock::given(method("POST"))
         .and(path("/bot111:source_tok/SendMessage"))
         .and(body_partial_json(json!({
@@ -85,7 +124,6 @@ async fn reply_to_routes_to_source_telegram_while_async_notifications_route_to_c
         .mount(&mock_source)
         .await;
 
-    // Standalone notification channel also receives async alert on its negative group chat_id
     Mock::given(method("POST"))
         .and(path("/bot222:notify_tok/SendMessage"))
         .and(body_partial_json(json!({
@@ -117,39 +155,29 @@ async fn reply_to_routes_to_source_telegram_while_async_notifications_route_to_c
                 api_url: None,
             }),
         },
-        NotificationChannelConfig {
-            id: "tg-group".to_owned(),
-            name: "Group Notify".to_owned(),
-            provider: NotificationProviderKind::Telegram,
-            enabled: true,
-            settings: NotificationProviderSettings::Telegram(TelegramNotificationConfig {
-                use_source_bot: false,
-                bot_token: "222:notify_tok".to_owned(),
-                chat_id: -100999,
-                api_url: Some(mock_notify.uri()),
-            }),
-        },
+        tg_channel("tg-group", "222:notify_tok", -100999, mock_notify.uri()),
     ];
 
-    let (bus, _store) = test_bus().await;
+    let (_db, bus, _store) = test_bus().await;
     let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle.clone(), Arc::new(bus), &app_cfg);
+    let ctx = NotificationDeliveryContext::new(Arc::new(bus), &app_cfg);
 
-    on_deliver_notification(ctx.clone(), Message::new("interactive reply", Some(42)))
+    on_send_telegram_reply(handle, TelegramReply::new("interactive reply", 42))
         .await
         .unwrap();
-    on_deliver_notification(ctx.clone(), Message::new("async alert", None))
-        .await
-        .unwrap();
+    assert!(matches!(
+        on_deliver_notification(ctx.clone(), Message::new("async alert")).await,
+        EventOutcome::Ack
+    ));
 
-    // Reload clearing notification channels stops async alerts without affecting source handle
     let prev = app_cfg.clone();
     app_cfg.notifications.clear();
     ctx.on_section_updated(EditableSection::Notifications, &prev, &app_cfg)
         .await;
-    on_deliver_notification(ctx, Message::new("should skip", None))
-        .await
-        .unwrap();
+    assert!(matches!(
+        on_deliver_notification(ctx, Message::new("should skip")).await,
+        EventOutcome::Ack
+    ));
 
     mock_source.verify().await;
     mock_notify.verify().await;
@@ -161,7 +189,6 @@ async fn partial_delivery_failure_retries_only_failed_channel_without_duplicatin
     let mock_ok = MockServer::start().await;
     let mock_flaky = MockServer::start().await;
 
-    // Channel A succeeds once and must never receive a duplicate retry.
     Mock::given(method("POST"))
         .and(path("/bot111:ok_tok/SendMessage"))
         .and(body_partial_json(json!({
@@ -173,7 +200,6 @@ async fn partial_delivery_failure_retries_only_failed_channel_without_duplicatin
         .mount(&mock_ok)
         .await;
 
-    // Channel B fails once with retryable 429, then succeeds on targeted retry.
     Mock::given(method("POST"))
         .and(path("/bot222:flaky_tok/SendMessage"))
         .and(body_partial_json(json!({
@@ -198,42 +224,20 @@ async fn partial_delivery_failure_retries_only_failed_channel_without_duplicatin
 
     let app_cfg = AppConfig {
         notifications: vec![
-            NotificationChannelConfig {
-                id: "tg-ok".to_owned(),
-                name: "OK Channel".to_owned(),
-                provider: NotificationProviderKind::Telegram,
-                enabled: true,
-                settings: NotificationProviderSettings::Telegram(TelegramNotificationConfig {
-                    use_source_bot: false,
-                    bot_token: "111:ok_tok".to_owned(),
-                    chat_id: 1001,
-                    api_url: Some(mock_ok.uri()),
-                }),
-            },
-            NotificationChannelConfig {
-                id: "tg-flaky".to_owned(),
-                name: "Flaky Channel".to_owned(),
-                provider: NotificationProviderKind::Telegram,
-                enabled: true,
-                settings: NotificationProviderSettings::Telegram(TelegramNotificationConfig {
-                    use_source_bot: false,
-                    bot_token: "222:flaky_tok".to_owned(),
-                    chat_id: 2002,
-                    api_url: Some(mock_flaky.uri()),
-                }),
-            },
+            tg_channel("tg-ok", "111:ok_tok", 1001, mock_ok.uri()),
+            tg_channel("tg-flaky", "222:flaky_tok", 2002, mock_flaky.uri()),
         ],
         ..Default::default()
     };
 
-    let (bus, store) = test_bus().await;
-    let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus.clone()), &app_cfg);
+    let (_db, bus, store) = test_bus().await;
+    let ctx = NotificationDeliveryContext::new(Arc::new(bus.clone()), &app_cfg)
+        .with_cooldown_window(Duration::from_millis(30), Duration::from_millis(60));
 
-    bus.subscribe(ctx, on_deliver_notification).await.unwrap();
-    bus.publish(&Message::new("partial alert", None))
+    bus.subscribe_with_policy(ctx, fast_retry_policy(4), on_deliver_notification)
         .await
         .unwrap();
+    bus.publish(&Message::new("partial alert")).await.unwrap();
 
     for _ in 0..40 {
         let pending = store.list_pending(Message::NAME, 10).await.unwrap();
@@ -246,7 +250,7 @@ async fn partial_delivery_failure_retries_only_failed_channel_without_duplicatin
         if pending.is_empty() && reqs_ok >= 1 && reqs_flaky >= 2 {
             break;
         }
-        sleep(Duration::from_millis(25)).await;
+        sleep(Duration::from_millis(20)).await;
     }
 
     bus.shutdown().await;
@@ -262,7 +266,7 @@ async fn partial_delivery_failure_retries_only_failed_channel_without_duplicatin
 }
 
 #[tokio::test]
-async fn targeted_channel_failure_returns_err_without_re_publishing() {
+async fn targeted_channel_failure_returns_retry_without_re_publishing() {
     let mock_flaky = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/bot222:flaky_tok/SendMessage"))
@@ -272,29 +276,26 @@ async fn targeted_channel_failure_returns_err_without_re_publishing() {
         .await;
 
     let app_cfg = AppConfig {
-        notifications: vec![NotificationChannelConfig {
-            id: "tg-flaky".to_owned(),
-            name: "Flaky Channel".to_owned(),
-            provider: NotificationProviderKind::Telegram,
-            enabled: true,
-            settings: NotificationProviderSettings::Telegram(TelegramNotificationConfig {
-                use_source_bot: false,
-                bot_token: "222:flaky_tok".to_owned(),
-                chat_id: 2002,
-                api_url: Some(mock_flaky.uri()),
-            }),
-        }],
+        notifications: vec![tg_channel(
+            "tg-flaky",
+            "222:flaky_tok",
+            2002,
+            mock_flaky.uri(),
+        )],
         ..Default::default()
     };
 
-    let (bus, store) = test_bus().await;
-    let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus), &app_cfg);
+    let (_db, bus, store) = test_bus().await;
+    let ctx = NotificationDeliveryContext::new(Arc::new(bus), &app_cfg);
 
-    let err = on_deliver_notification(ctx, Message::for_channel("retry me", "tg-flaky"))
-        .await
-        .unwrap_err();
-    assert!(err.is_retryable());
+    let outcome = on_deliver_notification(ctx, Message::for_channel("retry me", "tg-flaky")).await;
+    assert!(matches!(
+        outcome,
+        EventOutcome::Retry {
+            min_retry_at: Some(_),
+            ..
+        }
+    ));
     assert!(
         store
             .list_pending(Message::NAME, 10)
@@ -329,42 +330,19 @@ async fn non_retryable_partial_failure_does_not_re_enqueue_targeted_event() {
 
     let app_cfg = AppConfig {
         notifications: vec![
-            NotificationChannelConfig {
-                id: "tg-ok".to_owned(),
-                name: "OK".to_owned(),
-                provider: NotificationProviderKind::Telegram,
-                enabled: true,
-                settings: NotificationProviderSettings::Telegram(TelegramNotificationConfig {
-                    use_source_bot: false,
-                    bot_token: "111:ok_tok".to_owned(),
-                    chat_id: 1001,
-                    api_url: Some(mock_ok.uri()),
-                }),
-            },
-            NotificationChannelConfig {
-                id: "tg-bad".to_owned(),
-                name: "Bad".to_owned(),
-                provider: NotificationProviderKind::Telegram,
-                enabled: true,
-                settings: NotificationProviderSettings::Telegram(TelegramNotificationConfig {
-                    use_source_bot: false,
-                    bot_token: "222:bad_tok".to_owned(),
-                    chat_id: -100999,
-                    api_url: Some(mock_bad.uri()),
-                }),
-            },
+            tg_channel("tg-ok", "111:ok_tok", 1001, mock_ok.uri()),
+            tg_channel("tg-bad", "222:bad_tok", -100999, mock_bad.uri()),
         ],
         ..Default::default()
     };
 
-    let (bus, store) = test_bus().await;
-    let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus), &app_cfg);
+    let (_db, bus, store) = test_bus().await;
+    let ctx = NotificationDeliveryContext::new(Arc::new(bus), &app_cfg);
 
-    on_deliver_notification(ctx, Message::new("alert", None))
-        .await
-        .unwrap();
-
+    assert!(matches!(
+        on_deliver_notification(ctx, Message::new("alert")).await,
+        EventOutcome::Ack
+    ));
     assert!(
         store
             .list_pending(Message::NAME, 10)
@@ -376,32 +354,12 @@ async fn non_retryable_partial_failure_does_not_re_enqueue_targeted_event() {
     mock_bad.verify().await;
 }
 
-fn ntfy_channel(id: &str, cfg: NtfyNotificationConfig) -> NotificationChannelConfig {
-    NotificationChannelConfig {
-        id: id.to_owned(),
-        name: id.to_owned(),
-        provider: NotificationProviderKind::Ntfy,
-        enabled: true,
-        settings: NotificationProviderSettings::Ntfy(cfg),
-    }
-}
-
 #[tokio::test]
-async fn mixed_telegram_and_ntfy_broadcast_excludes_reply_to_and_supports_hot_reload() {
+async fn mixed_telegram_and_ntfy_broadcast_supports_hot_reload() {
     let mock_source = MockServer::start().await;
     let mock_ntfy_bearer = MockServer::start().await;
     let mock_ntfy_basic = MockServer::start().await;
 
-    Mock::given(method("POST"))
-        .and(path("/bot111:source_tok/SendMessage"))
-        .and(body_partial_json(json!({
-            "chat_id": 1001,
-            "text": "interactive reply"
-        })))
-        .respond_with(ok_message_response(1001, "interactive reply"))
-        .expect(1)
-        .mount(&mock_source)
-        .await;
     Mock::given(method("POST"))
         .and(path("/bot111:source_tok/SendMessage"))
         .and(body_partial_json(json!({
@@ -490,19 +448,14 @@ async fn mixed_telegram_and_ntfy_broadcast_excludes_reply_to_and_supports_hot_re
         ),
     ];
 
-    let (bus, _store) = test_bus().await;
-    let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus), &app_cfg);
+    let (_db, bus, _store) = test_bus().await;
+    let ctx = NotificationDeliveryContext::new(Arc::new(bus), &app_cfg);
 
-    // Interactive reply must NEVER hit ntfy mocks (verified by expect(1) on broadcast message only)
-    on_deliver_notification(ctx.clone(), Message::new("interactive reply", Some(7)))
-        .await
-        .unwrap();
-    on_deliver_notification(ctx.clone(), Message::new("第一行\n导入完成", None))
-        .await
-        .unwrap();
+    assert!(matches!(
+        on_deliver_notification(ctx.clone(), Message::new("第一行\n导入完成")).await,
+        EventOutcome::Ack
+    ));
 
-    // Hot-reload removing ntfy channels prevents further pushes to them
     let prev = app_cfg.clone();
     app_cfg
         .notifications
@@ -519,9 +472,10 @@ async fn mixed_telegram_and_ntfy_broadcast_excludes_reply_to_and_supports_hot_re
         .expect(1)
         .mount(&mock_source)
         .await;
-    on_deliver_notification(ctx, Message::new("after reload", None))
-        .await
-        .unwrap();
+    assert!(matches!(
+        on_deliver_notification(ctx, Message::new("after reload")).await,
+        EventOutcome::Ack
+    ));
 
     mock_source.verify().await;
     mock_ntfy_bearer.verify().await;
@@ -564,18 +518,7 @@ async fn ntfy_transient_failure_retries_only_ntfy_while_permanent_error_is_dropp
 
     let app_cfg = AppConfig {
         notifications: vec![
-            NotificationChannelConfig {
-                id: "tg-ok".to_owned(),
-                name: "TG".to_owned(),
-                provider: NotificationProviderKind::Telegram,
-                enabled: true,
-                settings: NotificationProviderSettings::Telegram(TelegramNotificationConfig {
-                    use_source_bot: false,
-                    bot_token: "111:ok_tok".to_owned(),
-                    chat_id: 1001,
-                    api_url: Some(mock_tg.uri()),
-                }),
-            },
+            tg_channel("tg-ok", "111:ok_tok", 1001, mock_tg.uri()),
             ntfy_channel(
                 "ntfy-flaky",
                 NtfyNotificationConfig {
@@ -598,14 +541,14 @@ async fn ntfy_transient_failure_retries_only_ntfy_while_permanent_error_is_dropp
         ..Default::default()
     };
 
-    let (bus, store) = test_bus().await;
-    let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus.clone()), &app_cfg);
+    let (_db, bus, store) = test_bus().await;
+    let ctx = NotificationDeliveryContext::new(Arc::new(bus.clone()), &app_cfg)
+        .with_cooldown_window(Duration::from_millis(30), Duration::from_millis(60));
 
-    bus.subscribe(ctx, on_deliver_notification).await.unwrap();
-    bus.publish(&Message::new("mixed alert", None))
+    bus.subscribe_with_policy(ctx, fast_retry_policy(4), on_deliver_notification)
         .await
         .unwrap();
+    bus.publish(&Message::new("mixed alert")).await.unwrap();
 
     for _ in 0..40 {
         let pending = store.list_pending(Message::NAME, 10).await.unwrap();
@@ -618,7 +561,7 @@ async fn ntfy_transient_failure_retries_only_ntfy_while_permanent_error_is_dropp
         if pending.is_empty() && tg_count >= 1 && flaky_count >= 2 {
             break;
         }
-        sleep(Duration::from_millis(25)).await;
+        sleep(Duration::from_millis(20)).await;
     }
 
     bus.shutdown().await;
@@ -635,7 +578,7 @@ async fn ntfy_transient_failure_retries_only_ntfy_while_permanent_error_is_dropp
 }
 
 #[tokio::test]
-async fn single_ntfy_channel_permanent_error_is_non_retryable_and_redacted() {
+async fn single_ntfy_channel_permanent_error_is_dead_letter_and_redacted() {
     let mock_ntfy = MockServer::start().await;
     let secret = "tk_single_secret_abc";
     Mock::given(method("POST"))
@@ -658,13 +601,13 @@ async fn single_ntfy_channel_permanent_error_is_non_retryable_and_redacted() {
         ..Default::default()
     };
 
-    let (bus, _store) = test_bus().await;
-    let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus), &app_cfg);
+    let (_db, bus, _store) = test_bus().await;
+    let ctx = NotificationDeliveryContext::new(Arc::new(bus), &app_cfg);
 
-    let err = on_deliver_notification(ctx, Message::new("alert", None))
-        .await
-        .unwrap_err();
+    let outcome = on_deliver_notification(ctx, Message::new("alert")).await;
+    let EventOutcome::DeadLetter(err) = outcome else {
+        panic!("expected DeadLetter, got {outcome:?}");
+    };
     assert!(!err.is_retryable(), "expected non-retryable: {err}");
     assert!(!err.to_string().contains(secret), "secret leaked: {err}");
     mock_ntfy.verify().await;
@@ -715,18 +658,7 @@ async fn partial_failure_retry_preserves_structured_metadata_for_ntfy() {
 
     let app_cfg = AppConfig {
         notifications: vec![
-            NotificationChannelConfig {
-                id: "tg-ok".to_owned(),
-                name: "TG".to_owned(),
-                provider: NotificationProviderKind::Telegram,
-                enabled: true,
-                settings: NotificationProviderSettings::Telegram(TelegramNotificationConfig {
-                    use_source_bot: false,
-                    bot_token: "111:ok_tok".to_owned(),
-                    chat_id: 1001,
-                    api_url: Some(mock_tg.uri()),
-                }),
-            },
+            tg_channel("tg-ok", "111:ok_tok", 1001, mock_tg.uri()),
             ntfy_channel(
                 "ntfy-flaky",
                 NtfyNotificationConfig {
@@ -740,17 +672,19 @@ async fn partial_failure_retry_preserves_structured_metadata_for_ntfy() {
         ..Default::default()
     };
 
-    let (bus, store) = test_bus().await;
-    let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus.clone()), &app_cfg);
+    let (_db, bus, store) = test_bus().await;
+    let ctx = NotificationDeliveryContext::new(Arc::new(bus.clone()), &app_cfg)
+        .with_cooldown_window(Duration::from_millis(30), Duration::from_millis(60));
 
-    let payload = Message::new("电影入库失败详情", None)
+    let payload = Message::new("电影入库失败详情")
         .with_title("电影入库失败")
         .with_priority(NotificationPriority::High)
         .with_tags(["import", "error"])
         .with_click_url("https://t.me/test_channel/88");
 
-    bus.subscribe(ctx, on_deliver_notification).await.unwrap();
+    bus.subscribe_with_policy(ctx, fast_retry_policy(4), on_deliver_notification)
+        .await
+        .unwrap();
     bus.publish(&payload).await.unwrap();
 
     for _ in 0..40 {
@@ -764,7 +698,7 @@ async fn partial_failure_retry_preserves_structured_metadata_for_ntfy() {
         if pending.is_empty() && tg_count >= 1 && ntfy_count >= 2 {
             break;
         }
-        sleep(Duration::from_millis(25)).await;
+        sleep(Duration::from_millis(20)).await;
     }
 
     bus.shutdown().await;
@@ -780,12 +714,372 @@ async fn partial_failure_retry_preserves_structured_metadata_for_ntfy() {
 }
 
 #[tokio::test]
-async fn legacy_pending_event_migrates_and_delivers_while_acked_row_is_untouched() {
-    use bigbrother_infra::test_support::{
-        db_before_migration, insert_raw_event, list_all_event_states, run_latest_migrations,
+async fn dual_channel_burst_under_slow_ntfy_does_not_block_healthy_channel_or_interactive_reply() {
+    let mock_source = MockServer::start().await;
+    let mock_tg = MockServer::start().await;
+    let mock_ntfy_slow = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/bot333:src_tok/SendMessage"))
+        .and(body_partial_json(json!({
+            "chat_id": 3003,
+            "text": "dm reply",
+            "reply_parameters": { "message_id": 99 }
+        })))
+        .respond_with(ok_message_response(3003, "dm reply"))
+        .expect(1)
+        .mount(&mock_source)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/bot111:ok_tok/SendMessage"))
+        .respond_with(ok_message_response(1001, "ok"))
+        .expect(6)
+        .mount(&mock_tg)
+        .await;
+
+    // Slow failing ntfy: first call triggers cooldown; remaining 5 burst items must skip it!
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .set_body_string("slow unavailable")
+                .set_delay(Duration::from_millis(200)),
+        )
+        .expect(1)
+        .mount(&mock_ntfy_slow)
+        .await;
+
+    let mut app_cfg = AppConfig::default();
+    app_cfg.sources.telegram = TelegramSourceConfig {
+        enabled: true,
+        bot_token: "333:src_tok".to_owned(),
+        user_id: 3003,
+        api_url: Some(mock_source.uri()),
+    };
+    app_cfg.notifications = vec![
+        tg_channel("tg-ok", "111:ok_tok", 1001, mock_tg.uri()),
+        ntfy_channel(
+            "ntfy-slow",
+            NtfyNotificationConfig {
+                server_url: mock_ntfy_slow.uri(),
+                topic: "alerts".to_owned(),
+                ..Default::default()
+            },
+        ),
+    ];
+
+    let (_db, bus, _store) = test_bus().await;
+    let tg_handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
+    let ctx = NotificationDeliveryContext::new(Arc::new(bus.clone()), &app_cfg)
+        .with_cooldown_window(Duration::from_secs(10), Duration::from_secs(60));
+
+    bus.subscribe_with_policy(
+        ctx,
+        RetryPolicy::for_notifications(),
+        on_deliver_notification,
+    )
+    .await
+    .unwrap();
+    bus.subscribe_with_policy(
+        tg_handle,
+        RetryPolicy::for_interactive_replies(),
+        on_send_telegram_reply,
+    )
+    .await
+    .unwrap();
+
+    let started = Instant::now();
+    for idx in 0..6 {
+        bus.publish(&Message::new(format!("burst-{idx}")))
+            .await
+            .unwrap();
+    }
+    bus.publish(&TelegramReply::new("dm reply", 99))
+        .await
+        .unwrap();
+
+    for _ in 0..80 {
+        let tg_count = mock_tg.received_requests().await.unwrap_or_default().len();
+        let src_count = mock_source
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .len();
+        if tg_count == 6 && src_count == 1 {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    let elapsed = started.elapsed();
+
+    bus.shutdown().await;
+    assert!(
+        elapsed < Duration::from_millis(900),
+        "healthy channel + reply stalled behind slow ntfy: elapsed={elapsed:?}"
+    );
+    mock_source.verify().await;
+    mock_tg.verify().await;
+    mock_ntfy_slow.verify().await;
+}
+
+#[tokio::test]
+async fn cooldown_half_open_probe_and_fast_fail_converges_backlogged_events_to_dead_letter() {
+    let mock_tg = MockServer::start().await;
+    let mock_ntfy_down = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/bot111:ok_tok/SendMessage"))
+        .respond_with(ok_message_response(1001, "ok"))
+        .expect(3)
+        .mount(&mock_tg)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("down"))
+        .mount(&mock_ntfy_down)
+        .await;
+
+    let app_cfg = AppConfig {
+        notifications: vec![
+            tg_channel("tg-ok", "111:ok_tok", 1001, mock_tg.uri()),
+            ntfy_channel(
+                "ntfy-down",
+                NtfyNotificationConfig {
+                    server_url: mock_ntfy_down.uri(),
+                    topic: "alerts".to_owned(),
+                    ..Default::default()
+                },
+            ),
+        ],
+        ..Default::default()
     };
 
+    let (db, bus, store) = test_bus().await;
+    let ctx = NotificationDeliveryContext::new(Arc::new(bus.clone()), &app_cfg)
+        .with_cooldown_window(Duration::from_millis(80), Duration::from_millis(160));
+    let policy = RetryPolicy {
+        max_attempts: 3,
+        base_delay: Duration::ZERO,
+        max_delay: Duration::ZERO,
+        jitter_percent: 0,
+    };
+
+    bus.subscribe_with_policy(ctx, policy, on_deliver_notification)
+        .await
+        .unwrap();
+
+    for idx in 0..3 {
+        bus.publish(&Message::new(format!("msg-{idx}")))
+            .await
+            .unwrap();
+    }
+
+    for _ in 0..100 {
+        let pending = store.list_pending(Message::NAME, 10).await.unwrap();
+        let states = list_all_event_states(&db).await;
+        let dead_count = states
+            .iter()
+            .filter(|r| r.status == EventStatus::DeadLetter.as_str())
+            .count();
+        if pending.is_empty() && dead_count == 3 {
+            break;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+
+    bus.shutdown().await;
+    mock_tg.verify().await;
+
+    let states = list_all_event_states(&db).await;
+    let dead_rows: Vec<&EventRowState> = states
+        .iter()
+        .filter(|r| r.status == EventStatus::DeadLetter.as_str())
+        .collect();
+    assert_eq!(dead_rows.len(), 3, "states={states:?}");
+    for row in dead_rows {
+        assert_eq!(row.attempts, 3);
+        assert!(row.last_error.is_some());
+    }
+
+    // 1 initial probe + 3 half-open probes (one per cooldown window), never 3 * 3 = 9!
+    let ntfy_calls = mock_ntfy_down
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .len();
+    assert!(
+        ntfy_calls <= 4,
+        "expected cooldown to coalesce probes to <= 4 calls, got {ntfy_calls}"
+    );
+}
+
+#[tokio::test]
+async fn cooldown_clears_on_successful_probe_and_on_config_hot_reload() {
+    let mock_ntfy = MockServer::start().await;
+
+    // Part A: first call fails 503 (opens 120ms cooldown), next call after cooldown succeeds and clears it.
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("blip"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&mock_ntfy)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "recovered" })))
+        .expect(1)
+        .mount(&mock_ntfy)
+        .await;
+
+    let app_cfg = AppConfig {
+        notifications: vec![ntfy_channel(
+            "ntfy-main",
+            NtfyNotificationConfig {
+                server_url: mock_ntfy.uri(),
+                topic: "alerts".to_owned(),
+                ..Default::default()
+            },
+        )],
+        ..Default::default()
+    };
+    let (_db, bus, _store) = test_bus().await;
+    let ctx = NotificationDeliveryContext::new(Arc::new(bus.clone()), &app_cfg)
+        .with_cooldown_window(Duration::from_millis(80), Duration::from_millis(160));
+
+    assert!(matches!(
+        on_deliver_notification(ctx.clone(), Message::new("fail once")).await,
+        EventOutcome::Retry { .. }
+    ));
+    // Immediately inside cooldown -> fast-fail without hitting mock server.
+    assert!(matches!(
+        on_deliver_notification(ctx.clone(), Message::for_channel("fast fail", "ntfy-main")).await,
+        EventOutcome::Retry { .. }
+    ));
+    sleep(Duration::from_millis(100)).await;
+    // Probe succeeds and clears cooldown immediately.
+    assert!(matches!(
+        on_deliver_notification(ctx.clone(), Message::for_channel("probe ok", "ntfy-main")).await,
+        EventOutcome::Ack
+    ));
+    mock_ntfy.verify().await;
+
+    // Part B: long cooldown (30s) is cleared immediately by Notifications hot-reload.
+    let mock_reload = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("before reload"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&mock_reload)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "after-reload" })))
+        .expect(1)
+        .mount(&mock_reload)
+        .await;
+
+    let reload_cfg = AppConfig {
+        notifications: vec![ntfy_channel(
+            "ntfy-reload",
+            NtfyNotificationConfig {
+                server_url: mock_reload.uri(),
+                topic: "alerts".to_owned(),
+                ..Default::default()
+            },
+        )],
+        ..Default::default()
+    };
+    let reload_ctx = NotificationDeliveryContext::new(Arc::new(bus), &reload_cfg)
+        .with_cooldown_window(Duration::from_secs(30), Duration::from_secs(60));
+    assert!(matches!(
+        on_deliver_notification(reload_ctx.clone(), Message::new("trip cooldown")).await,
+        EventOutcome::Retry { .. }
+    ));
+    reload_ctx
+        .on_section_updated(EditableSection::Notifications, &reload_cfg, &reload_cfg)
+        .await;
+    assert!(matches!(
+        on_deliver_notification(reload_ctx, Message::new("after reload")).await,
+        EventOutcome::Ack
+    ));
+    mock_reload.verify().await;
+}
+
+#[tokio::test]
+async fn all_channels_in_cooldown_reschedules_broadcast_in_place_without_resetting_attempts() {
+    let mock_ntfy = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("still down"))
+        .mount(&mock_ntfy)
+        .await;
+
+    let app_cfg = AppConfig {
+        notifications: vec![ntfy_channel(
+            "ntfy-only",
+            NtfyNotificationConfig {
+                server_url: mock_ntfy.uri(),
+                topic: "alerts".to_owned(),
+                ..Default::default()
+            },
+        )],
+        ..Default::default()
+    };
+
+    let (db, bus, store) = test_bus().await;
+    let ctx = NotificationDeliveryContext::new(Arc::new(bus.clone()), &app_cfg)
+        .with_cooldown_window(Duration::from_millis(40), Duration::from_millis(80));
+    let policy = RetryPolicy {
+        max_attempts: 3,
+        base_delay: Duration::from_millis(10),
+        max_delay: Duration::from_millis(20),
+        jitter_percent: 0,
+    };
+
+    bus.subscribe_with_policy(ctx, policy, on_deliver_notification)
+        .await
+        .unwrap();
+    bus.publish(&Message::new("only broadcast")).await.unwrap();
+
+    for _ in 0..80 {
+        let pending = store.list_pending(Message::NAME, 10).await.unwrap();
+        if pending.is_empty() {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    bus.shutdown().await;
+    let states = list_all_event_states(&db).await;
+    assert_eq!(states.len(), 1, "must reschedule in place: {states:?}");
+    assert_eq!(states[0].status, EventStatus::DeadLetter.as_str());
+    assert_eq!(states[0].attempts, 3);
+}
+
+#[tokio::test]
+async fn legacy_pending_events_migrate_to_notification_and_reply_and_deliver_to_correct_targets() {
+    use bigbrother_infra::test_support::{
+        db_before_migration, insert_raw_event, run_latest_migrations,
+    };
+
+    let mock_source = MockServer::start().await;
     let mock_tg = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/bot222:src_tok/SendMessage"))
+        .and(body_partial_json(json!({
+            "chat_id": 2002,
+            "text": "legacy reply body",
+            "reply_parameters": { "message_id": 42 }
+        })))
+        .respond_with(ok_message_response(2002, "legacy reply body"))
+        .expect(1)
+        .mount(&mock_source)
+        .await;
+
     Mock::given(method("POST"))
         .and(path("/bot111:ok_tok/SendMessage"))
         .and(body_partial_json(json!({
@@ -808,6 +1102,13 @@ async fn legacy_pending_event_migrates_and_delivers_while_acked_row_is_untouched
     insert_raw_event(
         &db,
         "SendTelegramMessage",
+        r#"{"message":"legacy reply body","reply_to":42}"#,
+        false,
+    )
+    .await;
+    insert_raw_event(
+        &db,
+        "SendTelegramMessage",
         r#"{"message":"legacy acked body","reply_to":null}"#,
         true,
     )
@@ -815,33 +1116,45 @@ async fn legacy_pending_event_migrates_and_delivers_while_acked_row_is_untouched
 
     run_latest_migrations(&db).await;
 
-    let app_cfg = AppConfig {
-        notifications: vec![NotificationChannelConfig {
-            id: "tg-main".to_owned(),
-            name: "TG".to_owned(),
-            provider: NotificationProviderKind::Telegram,
-            enabled: true,
-            settings: NotificationProviderSettings::Telegram(TelegramNotificationConfig {
-                use_source_bot: false,
-                bot_token: "111:ok_tok".to_owned(),
-                chat_id: 1001,
-                api_url: Some(mock_tg.uri()),
-            }),
-        }],
-        ..Default::default()
+    let mut app_cfg = AppConfig::default();
+    app_cfg.sources.telegram = TelegramSourceConfig {
+        enabled: true,
+        bot_token: "222:src_tok".to_owned(),
+        user_id: 2002,
+        api_url: Some(mock_source.uri()),
     };
+    app_cfg.notifications = vec![tg_channel("tg-main", "111:ok_tok", 1001, mock_tg.uri())];
 
     let store = SeaOrmEventStore::new(db.clone());
     let bus = EventBus::new(db.clone());
-    let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
-    let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus.clone()), &app_cfg);
+    let tg_handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
+    let ctx = NotificationDeliveryContext::new(Arc::new(bus.clone()), &app_cfg);
 
-    bus.subscribe(ctx, on_deliver_notification).await.unwrap();
+    bus.subscribe_with_policy(
+        ctx,
+        RetryPolicy::for_notifications(),
+        on_deliver_notification,
+    )
+    .await
+    .unwrap();
+    bus.subscribe_with_policy(
+        tg_handle,
+        RetryPolicy::for_interactive_replies(),
+        on_send_telegram_reply,
+    )
+    .await
+    .unwrap();
 
     for _ in 0..40 {
-        let pending = store.list_pending(Message::NAME, 10).await.unwrap();
+        let pending_notif = store.list_pending(Message::NAME, 10).await.unwrap();
+        let pending_reply = store.list_pending(TelegramReply::NAME, 10).await.unwrap();
         let tg_count = mock_tg.received_requests().await.unwrap_or_default().len();
-        if pending.is_empty() && tg_count >= 1 {
+        let src_count = mock_source
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .len();
+        if pending_notif.is_empty() && pending_reply.is_empty() && tg_count >= 1 && src_count >= 1 {
             break;
         }
         sleep(Duration::from_millis(25)).await;
@@ -849,13 +1162,30 @@ async fn legacy_pending_event_migrates_and_delivers_while_acked_row_is_untouched
 
     bus.shutdown().await;
     mock_tg.verify().await;
+    mock_source.verify().await;
 
     let states = list_all_event_states(&db).await;
     assert_eq!(
         states,
         vec![
-            (Message::NAME.to_owned(), true),
-            ("SendTelegramMessage".to_owned(), true),
+            EventRowState {
+                name: Message::NAME.to_owned(),
+                status: EventStatus::Succeeded.as_str().to_owned(),
+                attempts: 0,
+                last_error: None,
+            },
+            EventRowState {
+                name: TelegramReply::NAME.to_owned(),
+                status: EventStatus::Succeeded.as_str().to_owned(),
+                attempts: 0,
+                last_error: None,
+            },
+            EventRowState {
+                name: "SendTelegramMessage".to_owned(),
+                status: EventStatus::Succeeded.as_str().to_owned(),
+                attempts: 0,
+                last_error: None,
+            },
         ]
     );
 }

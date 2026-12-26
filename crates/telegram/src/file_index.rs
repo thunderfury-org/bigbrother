@@ -5,10 +5,11 @@ use teloxide::types::{Chat, InlineKeyboardButtonKind, Message, MessageEntityKind
 use tracing::{error, info};
 use url::Url;
 
+use crate::reply::TelegramReply;
 use bigbrother_application::import::ImportedMedia;
 use bigbrother_application::ops::import_summary::{NO_NEW_MEDIA_MESSAGE, format_imported_media};
 use bigbrother_application::ports::{
-    Event, Message as OutboundMessage, MessageSender, NotificationPriority,
+    Event, EventPublisher, Message as OutboundMessage, NotificationPriority, publish_event,
 };
 use bigbrother_domain::{
     error::AppError,
@@ -320,7 +321,7 @@ fn imported_media_notification_metadata(media: &ImportedMedia) -> NotificationMe
 }
 
 pub async fn send_import_results(
-    notify_service: &impl MessageSender,
+    event_bus: &dyn EventPublisher,
     source_context: Option<&SourceContext>,
     reply_to: Option<i32>,
     imported: &[ImportedMedia],
@@ -329,7 +330,7 @@ pub async fn send_import_results(
     for media in imported {
         if let Some(summary) = format_imported_media(media) {
             send_notify(
-                notify_service,
+                event_bus,
                 source_context,
                 reply_to,
                 "import_result",
@@ -342,7 +343,7 @@ pub async fn send_import_results(
     }
     if !msg_sent {
         send_notify(
-            notify_service,
+            event_bus,
             source_context,
             reply_to,
             "no_new_media",
@@ -362,7 +363,7 @@ pub async fn send_import_results(
 mod notification_tests;
 
 pub async fn send_import_error(
-    notify_service: &impl MessageSender,
+    event_bus: &dyn EventPublisher,
     source_context: Option<&SourceContext>,
     reply_to: Option<i32>,
     prefix: &str,
@@ -378,7 +379,7 @@ pub async fn send_import_error(
         AppError::Internal(_) => format!("系统错误：{error}"),
     };
     send_notify(
-        notify_service,
+        event_bus,
         source_context,
         reply_to,
         "import_error",
@@ -393,14 +394,14 @@ pub async fn send_import_error(
 }
 
 pub(crate) async fn send_observation_notification(
-    notify_service: &impl MessageSender,
+    event_bus: &dyn EventPublisher,
     source_context: Option<&SourceContext>,
     reply_to: Option<i32>,
     notification_kind: &'static str,
     text: impl Into<String>,
 ) {
     send_notify(
-        notify_service,
+        event_bus,
         source_context,
         reply_to,
         notification_kind,
@@ -411,7 +412,7 @@ pub(crate) async fn send_observation_notification(
 }
 
 async fn send_notify(
-    notify_service: &impl MessageSender,
+    event_bus: &dyn EventPublisher,
     source_context: Option<&SourceContext>,
     reply_to: Option<i32>,
     notification_kind: &'static str,
@@ -431,12 +432,17 @@ async fn send_notify(
         has_source_message_link,
         "Sending observation notification"
     );
-    let payload = OutboundMessage::new(text, reply_to)
-        .with_optional_title(metadata.title)
-        .with_optional_priority(metadata.priority)
-        .with_tags(metadata.tags.iter().copied())
-        .with_optional_click_url(source_message_link);
-    if let Err(e) = notify_service.send(&payload).await {
+    let publish_res = if let Some(reply_to_id) = reply_to {
+        publish_event(event_bus, &TelegramReply::new(text, reply_to_id)).await
+    } else {
+        let payload = OutboundMessage::new(text)
+            .with_optional_title(metadata.title)
+            .with_optional_priority(metadata.priority)
+            .with_tags(metadata.tags.iter().copied())
+            .with_optional_click_url(source_message_link);
+        publish_event(event_bus, &payload).await
+    };
+    if let Err(e) = publish_res {
         tracing::error!(
             notification_kind,
             reply_to = ?reply_to,
