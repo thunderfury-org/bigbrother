@@ -679,11 +679,11 @@ async fn partial_failure_retry_preserves_structured_metadata_for_ntfy() {
         .and(path("/bot111:ok_tok/SendMessage"))
         .and(body_partial_json(json!({
             "chat_id": 1001,
-            "text": "电影入库完成\n\n🔗 https://t.me/test_channel/88"
+            "text": "电影入库失败详情\n\n🔗 https://t.me/test_channel/88"
         })))
         .respond_with(ok_message_response(
             1001,
-            "电影入库完成\n\n🔗 https://t.me/test_channel/88",
+            "电影入库失败详情\n\n🔗 https://t.me/test_channel/88",
         ))
         .expect(1)
         .mount(&mock_tg)
@@ -692,7 +692,7 @@ async fn partial_failure_retry_preserves_structured_metadata_for_ntfy() {
     let expected_ntfy_body = json!({
         "topic": "alerts",
         "title": "电影入库失败",
-        "message": "电影入库完成",
+        "message": "电影入库失败详情",
         "priority": 4,
         "tags": ["default", "import", "error"],
         "click": "https://t.me/test_channel/88"
@@ -744,7 +744,7 @@ async fn partial_failure_retry_preserves_structured_metadata_for_ntfy() {
     let handle = TelegramRuntimeHandle::from_config(&app_cfg.sources.telegram).unwrap();
     let ctx = NotificationDeliveryContext::new(handle, Arc::new(bus.clone()), &app_cfg);
 
-    let payload = Message::new("电影入库完成", None)
+    let payload = Message::new("电影入库失败详情", None)
         .with_title("电影入库失败")
         .with_priority(NotificationPriority::High)
         .with_tags(["import", "error"])
@@ -782,7 +782,7 @@ async fn partial_failure_retry_preserves_structured_metadata_for_ntfy() {
 #[tokio::test]
 async fn legacy_pending_event_migrates_and_delivers_while_acked_row_is_untouched() {
     use bigbrother_infra::test_support::{
-        db_before_latest_migration, insert_raw_event, list_all_event_states, run_latest_migrations,
+        db_before_migration, insert_raw_event, list_all_event_states, run_latest_migrations,
     };
 
     let mock_tg = MockServer::start().await;
@@ -797,7 +797,7 @@ async fn legacy_pending_event_migrates_and_delivers_while_acked_row_is_untouched
         .mount(&mock_tg)
         .await;
 
-    let db = db_before_latest_migration().await;
+    let db = db_before_migration("m20261226_000000_rename_pending_notification_event_name").await;
     insert_raw_event(
         &db,
         "SendTelegramMessage",

@@ -10,12 +10,16 @@ use crate::{
 
 pub use crate::db::connect_in_memory_test_db as fresh_db;
 
-pub async fn db_before_latest_migration() -> DatabaseConnection {
+pub async fn db_before_migration(target_name: &str) -> DatabaseConnection {
     let mut options = ConnectOptions::new("sqlite::memory:");
     options.sqlx_logging(false);
     let db = Database::connect(options).await.unwrap();
-    let total = Migrator::migrations().len() as u32;
-    Migrator::up(&db, Some(total - 1)).await.unwrap();
+    let migrations = Migrator::migrations();
+    let idx = migrations
+        .iter()
+        .position(|m| m.name() == target_name)
+        .unwrap_or_else(|| panic!("migration `{target_name}` not found"));
+    Migrator::up(&db, Some(idx as u32)).await.unwrap();
     db
 }
 

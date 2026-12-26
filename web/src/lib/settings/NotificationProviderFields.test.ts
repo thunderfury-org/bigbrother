@@ -18,7 +18,7 @@ describe('NotificationProviderFields (telegram)', () => {
       props: {
         draft,
         idPrefix: 'new-notify',
-        fieldErrors: { name: '渠道名称不能为空' },
+        fieldErrors: { name: '渠道名称不能为空', chat_id: 'Chat ID必须是整数' },
         isCreate: true,
         sourceTelegramBotConfigured: true,
       },
@@ -30,6 +30,8 @@ describe('NotificationProviderFields (telegram)', () => {
 
     const reuseToggle = screen.getByRole('checkbox', { name: '复用消息源机器人凭据' });
     const chatIdInput = screen.getByLabelText('目标 Chat ID');
+    expect(chatIdInput.classList.contains('is-invalid')).toBe(true);
+    expect(screen.getByText('Chat ID必须是整数')).toBeTruthy();
 
     // Order in create mode: name -> reuse switch -> chat ID
     expect(
@@ -42,6 +44,14 @@ describe('NotificationProviderFields (telegram)', () => {
         reuseToggle.compareDocumentPosition(chatIdInput) & Node.DOCUMENT_POSITION_FOLLOWING,
       ),
     ).toBe(true);
+
+    await rerender({
+      draft,
+      idPrefix: 'new-notify',
+      fieldErrors: { name: '渠道名称不能为空' },
+      isCreate: true,
+      sourceTelegramBotConfigured: true,
+    });
 
     expect(
       screen.getByText(/填 0 将默认发送给消息源中的操作者 User ID/),

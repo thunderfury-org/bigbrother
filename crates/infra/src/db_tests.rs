@@ -250,33 +250,40 @@ async fn migrations_create_media_library_tables_and_preserve_existing_tables() {
 #[tokio::test]
 async fn rename_pending_notification_event_migration_is_idempotent_and_preserves_acked_rows() {
     use bigbrother_application::ports::{Event, Message};
-    use sea_orm::{ConnectOptions, Database};
     use sea_orm_migration::{MigratorTrait, SchemaManager};
 
-    use crate::migration::Migrator;
+    use crate::{
+        migration::Migrator,
+        test_support::{db_before_migration, insert_raw_event, run_latest_migrations},
+    };
 
-    let mut options = ConnectOptions::new("sqlite::memory:");
-    options.sqlx_logging(false);
-    let db = Database::connect(options).await.unwrap();
+    const TARGET_MIGRATION: &str = "m20261226_000000_rename_pending_notification_event_name";
+    let db = db_before_migration(TARGET_MIGRATION).await;
 
-    let total = Migrator::migrations().len() as u32;
-    Migrator::up(&db, Some(total - 1)).await.unwrap();
-
-    db.execute_unprepared(
-        r#"INSERT INTO event (name, payload, ack, create_time, update_time)
-           VALUES
-             ('SendTelegramMessage', '{"message":"legacy pending","reply_to":null}', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-             ('SendTelegramMessage', '{"message":"legacy acked","reply_to":null}', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"#,
+    insert_raw_event(
+        &db,
+        "SendTelegramMessage",
+        r#"{"message":"legacy pending","reply_to":null}"#,
+        false,
     )
-    .await
-    .unwrap();
+    .await;
+    insert_raw_event(
+        &db,
+        "SendTelegramMessage",
+        r#"{"message":"legacy acked","reply_to":null}"#,
+        true,
+    )
+    .await;
 
-    Migrator::up(&db, None).await.unwrap();
+    run_latest_migrations(&db).await;
 
-    // Running the final migration again must remain idempotent.
-    let last_migration = Migrator::migrations().pop().unwrap();
+    // Running the target migration again must remain idempotent.
+    let target_migration = Migrator::migrations()
+        .into_iter()
+        .find(|m| m.name() == TARGET_MIGRATION)
+        .expect("target migration present");
     let manager = SchemaManager::new(&db);
-    last_migration.up(&manager).await.unwrap();
+    target_migration.up(&manager).await.unwrap();
 
     let rows = db
         .query_all_raw(Statement::from_string(
